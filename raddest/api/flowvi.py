@@ -71,7 +71,13 @@ class FlowVI:
         """Rebuild a saved FlowVI from its folder (flow + transfer dumps)."""
         att = joblib.load(os.path.join(path, "attribute"))
         if att["flow"]:
-            flow = Flow(file=os.path.join(path, "flow"))
+            # pzflow >= 4 replaced the Flow(file=...) constructor path with
+            # the from_file classmethod; raddest's python range spans both
+            # pzflow majors, so the loader uses whichever API is present.
+            if hasattr(Flow, "from_file"):
+                flow = Flow.from_file(os.path.join(path, "flow"))
+            else:
+                flow = Flow(file=os.path.join(path, "flow"))
             att["flow"] = flow
         else:
             flow = None

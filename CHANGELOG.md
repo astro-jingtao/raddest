@@ -37,6 +37,10 @@
 - `raddest.reg.ks` sample-generation and comparison functions take only the leading flow pair (or sample-array group) positionally; the four range tuples, model parameters, and options are keyword-only: `gen_xy_obs_prepare`, `loglinear_x2y`, `gen_xy_obs_loglinear(_neglogplus)`, `get_ks_reg_loglinear`, `compare_loglinear`. Type annotations and docstrings throughout.
 - Model-parameter functions in `raddest.reg.func` / `raddest.reg.func_jax` now take the input array positionally and every model parameter keyword-only: `saturated_linear`, `saturated_linear_smooth` (+ jax twins), `get_saturated_pars`, and the closures returned by `generate_piecewise_linear(_jax)`. In `raddest.reg.constructor`, the `trainer` loop's optimizer options (`lr`, `n_step`, `atol`, `rtol`, `verbose`), `generator_cond`'s `y_min`/`y_max`, and `construct_ks_compare`'s `x_obs`/`y_obs` become keyword-only; the `compare_constructor` subclass protocol documented in `raddest.api.fitter` is updated to match. All three modules gain type annotations and docstrings.
 
+### Fixed
+
+- `FlowVI.load` reads a saved flow through `Flow.from_file` when the installed pzflow provides it, falling back to the `Flow(file=...)` form otherwise: pzflow >= 4 removed the constructor's `file` keyword, which made every load of a saved `FlowVI` raise `TypeError` on python >= 3.10 environments (where pip resolves pzflow 4). Saved folders load on both pzflow majors.
+
 ## 0.10.0 - 2026-10-29
 
 ### Added
