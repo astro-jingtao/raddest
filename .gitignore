@@ -1,0 +1,11 @@
+.vscode
+.history
+.gitignore
+build
+scratch
+*.egg-info
+__pycache__/
+*.pyc
+*.so
+.pytest_cache/
+.coverage
