@@ -1,6 +1,5 @@
 .vscode
 .history
-.gitignore
 build
 scratch
 *.egg-info
