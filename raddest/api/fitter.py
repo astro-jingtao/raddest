@@ -1013,8 +1013,10 @@ class RegressorGrid(RegressorBase):
     The comparison statistic used to weight the grid is decided by
     ``compare_constructor``, which is called as
     ``compare_constructor(generator_cond, x_gen, x_obs_gen, y_kdt, y_err_kdt,
-    x_obs=..., y_obs=...)`` and must return ``compare(*params) -> (stat,
-    p_value)``.
+    x_obs=..., y_obs=..., y_min=..., y_max=...)`` and must return
+    ``compare(*params) -> (stat, p_value)``; ``y_min``/``y_max`` are the
+    configured y range, the clip bounds of the synthetic y at every grid
+    point.
     The base class binds none; statistic subclasses bind their own (the KS
     layer below, the permutation energy test, ...).
     """
@@ -1121,7 +1123,8 @@ class RegressorGrid(RegressorBase):
         x_err_range : array_like or None, optional
             Range of x observational errors. If None, an internal default is used.
         y_range : array_like or None, optional
-            Range of error-free y values to consider. If None, an internal default is used.
+            Range of error-free y values to consider; it also bounds the
+            synthetic y generated from the model. If None, an internal default is used.
         y_err_range : array_like or None, optional
             Range of y observational errors. If None, an internal default is used.
         num_process : int, default=10
@@ -1205,7 +1208,15 @@ class RegressorGrid(RegressorBase):
         # with the numpy backend each process in zoom_in_grid must not import
         # jax or it will OOM.
         compare = self.compare_constructor(
-            self.generator_cond, x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs=x_obs, y_obs=y_obs
+            self.generator_cond,
+            x_gen,
+            x_obs_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            y_min=y_range[0],
+            y_max=y_range[1],
         )
 
         batch_compare = None
@@ -1405,7 +1416,8 @@ class RegressorEnergyGrad(RegressorBase):
         x_err_range : array_like or None, optional
             Range of x observational errors. If None, an internal default is used.
         y_range : array_like or None, optional
-            Range of error-free y values to consider. If None, an internal default is used.
+            Range of error-free y values to consider; it also bounds the
+            synthetic y generated from the model. If None, an internal default is used.
         y_err_range : array_like or None, optional
             Range of y observational errors. If None, an internal default is used.
 

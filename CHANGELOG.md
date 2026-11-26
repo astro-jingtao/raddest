@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- The numpy grid backends (`LogLinearEnergyPT(backend='numpy')`, `LogLinearKS`, `LinearKS`) clip the synthetic y of every grid point to the configured y range — the bounds `sample`, `energy_test`, and the jax backend already used — instead of the min/max of the `y_kdt` draw: `fit` passes `y_min`/`y_max` through the `compare_constructor` protocol, and `construct_energy_compare` / `construct_ks_compare` forward them to the conditional generator (keyword-only; `None` keeps the generator's default, so direct callers see no change). The two energy backends disagreed by 17–21% in mean statistic on any well-fitted flow, whose samples stay inside the configured range; on python >= 3.10, where the resolved pzflow's default latent fits the test fixture well, the backend parity test failed. Grid points whose synthetic y ran beyond the `y_kdt` range get a different statistic in the numpy grid searches. The parity test's mean-statistic tolerance is recalibrated from both engines' own noise spread (8%, was 5%). A custom `compare_constructor` must accept the two keyword arguments.
 - `FlowVI.load` reads a saved flow through `Flow.from_file` when the installed pzflow provides it, falling back to the `Flow(file=...)` form otherwise: pzflow >= 4 removed the constructor's `file` keyword, which made every load of a saved `FlowVI` raise `TypeError` on python >= 3.10 environments (where pip resolves pzflow 4). Saved folders load on both pzflow majors.
 
 ## 0.10.0 - 2026-10-29

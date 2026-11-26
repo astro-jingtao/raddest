@@ -390,6 +390,8 @@ def construct_energy_compare(
     permutations: int = 200,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
+    y_min: float | None = None,
+    y_max: float | None = None,
 ) -> Callable[..., tuple[float, float]]:
     """Build a grid-search compare function based on the energy test.
 
@@ -403,7 +405,7 @@ def construct_energy_compare(
     ----------
     generator_cond : callable
         Conditional generator built by ``construct_generator_cond``;
-        ``generator_cond(x_gen, y_kdt, y_err_kdt, params) ->
+        ``generator_cond(x_gen, y_kdt, y_err_kdt, params, y_min=..., y_max=...) ->
         (y_pred, y_err_pred, y_obs_pred)``.
     x_gen : np.ndarray
         Latent x draws used as generator input.
@@ -425,6 +427,12 @@ def construct_energy_compare(
     chunk_iter : int or None, optional
         Chunked-estimation iterations per :func:`energy_test`. Default is
         None.
+    y_min : float or None, optional
+        Clip lower bound for the predicted y; the minimum of ``y_kdt`` when
+        None. Default is None.
+    y_max : float or None, optional
+        Clip upper bound for the predicted y; the maximum of ``y_kdt`` when
+        None. Default is None.
 
     Returns
     -------
@@ -436,7 +444,7 @@ def construct_energy_compare(
     x_obs_gen = np.asarray(x_obs_gen, dtype=float)
 
     def energy_compare(*params: float) -> tuple[float, float]:
-        _, _, y_obs_gen = generator_cond(x_gen, y_kdt, y_err_kdt, params)
+        _, _, y_obs_gen = generator_cond(x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max)
         gen = np.stack([x_obs_gen, np.asarray(y_obs_gen, dtype=float)], axis=1)
         return energy_test(
             gen, obs, permutations=permutations, chunk_size=chunk_size, chunk_iter=chunk_iter

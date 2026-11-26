@@ -318,14 +318,20 @@ def construct_ks_compare(
     *,
     x_obs: ArrayLike,
     y_obs: ArrayLike,
+    y_min: float | None = None,
+    y_max: float | None = None,
 ) -> Callable:
     """Build ``ks_compare(*params) -> (D, p_value)``: generate y from the
     conditional generator and score it with the 2D two-sample KS test
-    against the observed sample."""
+    against the observed sample.
+
+    ``y_min``/``y_max`` are the clip bounds of the generated y and reach
+    the generator as keyword arguments; None leaves the generator's own
+    default (the range of ``y_kdt``)."""
 
     def ks_compare(*params: ArrayLike) -> tuple:
 
-        _, _, y_obs_gen = generator_cond(x_gen, y_kdt, y_err_kdt, params)
+        _, _, y_obs_gen = generator_cond(x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max)
 
         return ks2d2s(x_obs_gen, y_obs_gen, x_obs, y_obs)
 

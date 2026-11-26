@@ -1,5 +1,6 @@
 import jax.numpy as jnp
 from jax.scipy.stats import norm
+from ndtest.ksnd import ks2d2s
 import numpy as np
 import pytest
 
@@ -17,6 +18,7 @@ from raddest.reg.constructor import (
     parse_piecewise_params,
     piecewise_linear_step_factory,
 )
+from raddest.reg.energy import construct_energy_compare
 from raddest.reg.func_jax import saturated_linear_smooth_jax as func_jax_saturated
 
 
@@ -226,6 +228,83 @@ class TestGeneratorCond:
         D_good, _p_good = compare(2.0, 1.0)
         D_bad, _p_bad = compare(5.0, 1.0)
         assert D_good < D_bad
+
+
+class TestCompareClipBounds:
+    """The numpy grid comparators clip the synthetic y to ``y_min``/``y_max``."""
+
+    @staticmethod
+    def _inputs() -> tuple:
+        # y_pred = 5x + 1 on x in [1, 3] runs to 16, above max(y_kdt) = 10; the
+        # matched errors are zero, so the observed sample is the unclipped model
+        rng = np.random.default_rng(3)
+        x_gen = rng.uniform(1, 3, size=50)
+        y_kdt = np.linspace(2, 10, 40)
+        y_err_kdt = np.zeros(40)
+        return x_gen, y_kdt, y_err_kdt, x_gen, 5 * x_gen + 1
+
+    @pytest.mark.parametrize("constructor", [construct_ks_compare, construct_energy_compare])
+    def test_bounds_reach_the_generator(self, constructor):
+        x_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._inputs()
+        calls = []
+
+        def generator_cond(x, y_kdt, y_err_kdt, params, *, y_min=None, y_max=None):
+            calls.append((y_min, y_max))
+            return None, None, np.asarray(x, dtype=float)
+
+        compare = constructor(
+            generator_cond,
+            x_gen,
+            x_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            y_min=1.5,
+            y_max=12.0,
+        )
+        compare(5.0, 1.0)
+        assert calls == [(1.5, 12.0)]
+
+        calls.clear()
+        compare = constructor(
+            generator_cond, x_gen, x_gen, y_kdt, y_err_kdt, x_obs=x_obs, y_obs=y_obs
+        )
+        compare(5.0, 1.0)
+        assert calls == [(None, None)]
+
+    @pytest.mark.parametrize(
+        ("constructor", "self_stat"),
+        [
+            (construct_ks_compare, lambda x, y: ks2d2s(x, y, x, y)[0]),
+            (construct_energy_compare, lambda x, y: 0.0),
+        ],
+        ids=["ks", "energy"],
+    )
+    def test_default_clips_to_y_kdt_and_wide_bounds_do_not(self, constructor, self_stat):
+        x_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._inputs()
+        generator_cond = construct_generator_cond(lambda x, params: params[0] * x + params[1])
+
+        compare_default = constructor(
+            generator_cond, x_gen, x_gen, y_kdt, y_err_kdt, x_obs=x_obs, y_obs=y_obs
+        )
+        compare_wide = constructor(
+            generator_cond,
+            x_gen,
+            x_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            y_min=2.0,
+            y_max=20.0,
+        )
+
+        # the wide bounds leave the synthetic sample equal to the observed one,
+        # whose statistic against itself is the floor of each comparator
+        floor = self_stat(x_obs, y_obs)
+        assert compare_default(5.0, 1.0)[0] > floor
+        assert compare_wide(5.0, 1.0)[0] == pytest.approx(floor, abs=1e-12)
 
 
 class TestPiecewiseStepBEqDefault:

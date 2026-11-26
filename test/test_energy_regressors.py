@@ -207,15 +207,25 @@ class TestRegressorEnergyGradValidation:
 class TestBackendFitParity:
     """The numpy and jax grid backends produce the same fit on shared inputs.
 
-    Both fits run on the same flows and observed data; the backends draw
-    their synthetic-sample noise and permutation streams independently (the
-    jax backend shares one fixed noise realization across the whole grid),
-    so parity holds to the fit-to-fit Monte-Carlo noise, not bitwise.
-    Calibrated on this fixture's data: stat-column correlation 0.999
-    (numpy-vs-numpy rerun of the same fit: 0.998), mean-statistic relative
-    difference 1.2% (numpy rerun: 0.1%), and params_mean/params_std
-    agreement within [0.012, 0.009, 0.004] (numpy rerun: [0.005, 0.002,
-    0.001]).
+    Both fits run on the same flows and observed data and clip the synthetic
+    y to the same configured y range; the backends draw their synthetic-sample
+    noise and permutation streams independently (the jax backend shares one
+    fixed noise realization across the whole grid), so parity holds to the
+    fit-to-fit Monte-Carlo noise, not bitwise.
+
+    Calibrated on this fixture's data (pzflow 3.1.3 stack, six noise seeds
+    per engine): stat-column correlation numpy-vs-jax 0.9980-0.9988 (seed 0,
+    used here: 0.9988) against the engines' own spread 0.9980-0.9985
+    (numpy-vs-numpy) and 0.9960-0.9998 (jax-vs-jax); mean-statistic relative
+    difference 0.9-2.6% (seed 0: 2.0%) against 0.02-0.22% and up to 4.6%;
+    params_mean / params_std agreement within [0.022, 0.007, 0.003] /
+    [0.008, 0.030, 0.002] against [0.025, 0.007, 0.003] / [0.009, 0.011,
+    0.001] and [0.029, 0.013, 0.004] / [0.012, 0.035, 0.003]. The band is
+    set by the jax engine's fixed realization (one noise draw shared by the
+    whole grid moves the mean level coherently), so the thresholds sit above
+    that spread. The inconsistent clip bounds this test guards against (the
+    numpy path clipping to the y_kdt draw's range instead of the configured
+    one) move the mean statistic by 17-21% on a well-fitted flow.
     """
 
     def test_jax_backend_fit_matches_numpy_backend_fit(self, fitted_regressors):
@@ -240,9 +250,60 @@ class TestBackendFitParity:
 
         stat_np, stat_jax = res_np[:, 3], res_jax[:, 3]
         assert np.corrcoef(stat_np, stat_jax)[0, 1] > 0.995
-        assert abs(stat_jax.mean() - stat_np.mean()) / stat_np.mean() < 0.05
+        assert abs(stat_jax.mean() - stat_np.mean()) / stat_np.mean() < 0.08
         assert np.all((res_np[:, 4] > 0) & (res_np[:, 4] <= 1))
         assert np.all((res_jax[:, 4] > 0) & (res_jax[:, 4] <= 1))
 
         assert np.all(np.abs(mean_jax - mean_np) < [0.05, 0.05, 0.02])
         assert np.all(np.abs(std_jax - std_np) < [0.05, 0.05, 0.02])
+
+
+@pytest.mark.slow
+class TestGridFitClipBounds:
+    """``fit`` hands the configured y range to the numpy compare constructor,
+    the same bounds ``sample`` and the jax backend clip the synthetic y to."""
+
+    PARAMS_LIST = [
+        np.linspace(1.6, 2.4, 2),
+        np.linspace(0.1, 0.9, 2),
+        np.linspace(0.05, 0.15, 2),
+    ]
+
+    @staticmethod
+    def _recorded_bounds(regressor, x_obs, y_obs, **fit_kwargs) -> tuple:
+        seen = {}
+
+        def recording_constructor(
+            generator_cond, x_gen, x_obs_gen, y_kdt, y_err_kdt, *, x_obs, y_obs, y_min, y_max
+        ):
+            seen["bounds"] = (float(y_min), float(y_max))
+            return lambda *params: (1.0, 1.0)
+
+        regressor.compare_constructor = recording_constructor
+        regressor.fit(
+            x_obs,
+            y_obs,
+            params_list=TestGridFitClipBounds.PARAMS_LIST,
+            N=50,
+            num_process=1,
+            max_i=1,
+            refine=False,
+            **fit_kwargs,
+        )
+        return seen["bounds"]
+
+    def test_default_bounds_are_the_y_flow_range(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        regressor = LogLinearEnergyPT(regressor_pt.xflow, regressor_pt.yflow)
+
+        bounds = self._recorded_bounds(regressor, x_obs, y_obs)
+
+        assert bounds == (regressor.yflow.x_min, regressor.yflow.x_max)
+
+    def test_explicit_y_range_is_forwarded(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        regressor = LogLinearEnergyPT(regressor_pt.xflow, regressor_pt.yflow)
+
+        bounds = self._recorded_bounds(regressor, x_obs, y_obs, y_range=(2.0, 30.0))
+
+        assert bounds == (2.0, 30.0)
