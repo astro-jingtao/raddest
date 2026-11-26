@@ -432,7 +432,7 @@ class RegressorML(RegressorBase):
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
         flow_batch_size: int | None = None,
-        kde_batch_size: int | None = None,
+        kde_batch_size: int | None = 10000,
         ignore_y_err_c_y: bool = False,
         int_method: str = "ghq",
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
