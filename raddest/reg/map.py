@@ -171,7 +171,7 @@ def get_xyw_trans(
     Here x_range, x_err_range, y_range, y_err_range are for original varibles, not transformed ones.
 
     get_w_add: callable, (x_ext, y_ext, x_err_ext, y_err_ext) -> w_add, additional weight for each point.
-    kde_batch_size: KDE evaluation batch (points per call); the default 10000 bounds the (n_points, n_dataset) pairwise buffer XLA materializes (~28 GB unbatched for the 20000-point KDE dataset against 176400 integration points) with identical math.
+    kde_batch_size: KDE evaluation batch (points per call); the default 10000 bounds the (n_points, n_dataset) pairwise buffer XLA materializes (~28 GB unbatched for the 20000-point KDE dataset against 176400 integration points) with identical math. None evaluates all points in one call (unbatched).
     """
 
     # x, x_err | y, y_err <-> u, v
@@ -258,9 +258,15 @@ def kde_pdf_batch(
     x: ArrayLike,
     batch_size: int = 100000,
 ) -> jax.Array:
-    """Evaluate a kde kernel on ``x`` in batches, keeping memory bounded."""
+    """Evaluate a kde kernel on ``x`` in batches, keeping memory bounded.
+
+    ``batch_size=None`` evaluates all points in one call.
+    """
     n = x.shape[0]
     pdf = jnp.zeros(n)
+
+    if batch_size is None:
+        batch_size = n
 
     # Calculate the number of batches
     num_batches = int(jnp.ceil(n / batch_size))  # This ensures we round up

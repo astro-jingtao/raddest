@@ -33,6 +33,15 @@ class FakeKernel:
         return jnp.exp(-jnp.abs(x))
 
 
+class CallCountingKernel(FakeKernel):
+    def __init__(self) -> None:
+        self.call_sizes: list[int] = []
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        self.call_sizes.append(len(x))
+        return super().__call__(x)
+
+
 class TestGetXYWTrans:
     def test_int_methods_all_shapes(self, obs_data, tiny_flows):
         x_obs, x_err, y_obs, y_err = obs_data
@@ -175,6 +184,22 @@ class TestGetXYWTrans:
         )
         assert x_ext.shape == w.shape
 
+    def test_kde_batch_size_none_matches_batched(self, obs_data, tiny_flows):
+        x_obs, x_err, y_obs, y_err = obs_data
+        xflow, yflow = tiny_flows
+        tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
+        common = dict(
+            flowx=xflow.flow,
+            flowy=yflow.flow,
+            **RANGES_KW,
+            int_method="ghq",
+            n=5,
+            **tkw,
+        )
+        _, _, w_batched = get_xyw_trans(x_obs, y_obs, x_err, y_err, kde_batch_size=512, **common)
+        _, _, w_unbatched = get_xyw_trans(x_obs, y_obs, x_err, y_err, kde_batch_size=None, **common)
+        np.testing.assert_allclose(w_batched, w_unbatched, rtol=1e-6, atol=0)
+
 
 class TestKdePdfBatch:
     def test_batching_matches_single_call(self):
@@ -183,6 +208,15 @@ class TestKdePdfBatch:
         pdf_one = kde_pdf_batch(FakeKernel(), x, batch_size=1000)
         pdf_batched = kde_pdf_batch(FakeKernel(), x, batch_size=100)
         np.testing.assert_allclose(pdf_one, pdf_batched, rtol=1e-6)
+
+    def test_none_batch_size_is_one_call_over_all_points(self):
+        rng = np.random.default_rng(2)
+        x = rng.normal(size=250)
+        kernel = CallCountingKernel()
+        pdf_unbatched = kde_pdf_batch(kernel, x, batch_size=None)
+        pdf_batched = kde_pdf_batch(FakeKernel(), x, batch_size=100)
+        assert kernel.call_sizes == [250]
+        np.testing.assert_allclose(pdf_unbatched, pdf_batched, rtol=1e-6)
 
 
 def test_get_w_add_lognorm():
