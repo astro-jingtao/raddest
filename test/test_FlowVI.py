@@ -7,6 +7,7 @@ import pytest
 
 from raddest.api.flowvi import FlowVI
 from raddest.transfer import NegLogPlus
+from raddest.x_xerr import flow_params_init
 
 pytestmark = pytest.mark.slow
 
@@ -56,6 +57,35 @@ class TestFlowVILogLikelihood:
         flow_vi, x_obs, x_err = fit_tiny_flowvi()
         res = flow_vi.log_likelihood(x_obs, x_err, qmc=True)
         assert jnp.isfinite(res)
+
+
+class TestFlowVILatent:
+    """A flow raddest builds pins its latent distribution instead of inheriting pzflow's default."""
+
+    def test_fit_pins_latent_and_save_load_keeps_it(self, tmp_path):
+        flow_vi, _, _ = fit_tiny_flowvi()
+        assert flow_vi.flow.latent.info == ("CentBeta13", (2, 5))
+
+        folder = str(tmp_path / "flowvi")
+        flow_vi.save(folder)
+        assert FlowVI.load(folder).flow.latent.info == ("CentBeta13", (2, 5))
+
+    def test_pinned_latent_with_derived_bounds(self):
+        rng = np.random.default_rng(0)
+        x_obs = rng.uniform(1, 3, size=50)
+        x_err = rng.uniform(0.1, 0.3, size=50)
+
+        flow, _params = flow_params_init(
+            x_obs,
+            x_err,
+            x_min=0.5,
+            x_max=4.0,
+            x_err_min=0.0,
+            x_err_max=0.5,
+            derive_uv_bounds=True,
+            n_pre=0,
+        )
+        assert flow.latent.info == ("CentBeta13", (2, 5))
 
 
 class TestFlowVISaveLoad:

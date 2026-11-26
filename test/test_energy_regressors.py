@@ -214,18 +214,18 @@ class TestBackendFitParity:
     fit-to-fit Monte-Carlo noise, not bitwise.
 
     Calibrated on this fixture's data (pzflow 3.1.3 stack, six noise seeds
-    per engine): stat-column correlation numpy-vs-jax 0.9980-0.9988 (seed 0,
-    used here: 0.9988) against the engines' own spread 0.9980-0.9985
-    (numpy-vs-numpy) and 0.9960-0.9998 (jax-vs-jax); mean-statistic relative
-    difference 0.9-2.6% (seed 0: 2.0%) against 0.02-0.22% and up to 4.6%;
-    params_mean / params_std agreement within [0.022, 0.007, 0.003] /
-    [0.008, 0.030, 0.002] against [0.025, 0.007, 0.003] / [0.009, 0.011,
-    0.001] and [0.029, 0.013, 0.004] / [0.012, 0.035, 0.003]. The band is
-    set by the jax engine's fixed realization (one noise draw shared by the
-    whole grid moves the mean level coherently), so the thresholds sit above
-    that spread. The inconsistent clip bounds this test guards against (the
-    numpy path clipping to the y_kdt draw's range instead of the configured
-    one) move the mean statistic by 17-21% on a well-fitted flow.
+    per engine): stat-column correlation numpy-vs-jax 0.9974-0.9988 (seed 0,
+    used here: 0.9988) against the engines' own spread 0.9978-0.9984
+    (numpy-vs-numpy) and 0.9952-0.9997 (jax-vs-jax); mean-statistic relative
+    difference 0.3-2.4% (seed 0: 0.9%) against 0.005-0.12% and up to 4.5%;
+    params_mean / params_std agreement within [0.037, 0.011, 0.004] /
+    [0.017, 0.019, 0.002] against [0.020, 0.007, 0.002] / [0.014, 0.009,
+    0.002] and [0.047, 0.014, 0.007] / [0.012, 0.029, 0.003]. Every
+    threshold sits outside the wider of the two engines' spreads, which the
+    jax engine sets: one noise draw shared by the whole grid moves the mean
+    level coherently. The inconsistent clip bounds this test guards against
+    (the numpy path clipping to the y_kdt draw's range instead of the
+    configured one) move the mean statistic by 17-21% on a well-fitted flow.
     """
 
     def test_jax_backend_fit_matches_numpy_backend_fit(self, fitted_regressors):
@@ -249,13 +249,13 @@ class TestBackendFitParity:
         np.testing.assert_allclose(res_np[:, :3], res_jax[:, :3])
 
         stat_np, stat_jax = res_np[:, 3], res_jax[:, 3]
-        assert np.corrcoef(stat_np, stat_jax)[0, 1] > 0.995
+        assert np.corrcoef(stat_np, stat_jax)[0, 1] > 0.99
         assert abs(stat_jax.mean() - stat_np.mean()) / stat_np.mean() < 0.08
         assert np.all((res_np[:, 4] > 0) & (res_np[:, 4] <= 1))
         assert np.all((res_jax[:, 4] > 0) & (res_jax[:, 4] <= 1))
 
-        assert np.all(np.abs(mean_jax - mean_np) < [0.05, 0.05, 0.02])
-        assert np.all(np.abs(std_jax - std_np) < [0.05, 0.05, 0.02])
+        assert np.all(np.abs(mean_jax - mean_np) < [0.08, 0.05, 0.02])
+        assert np.all(np.abs(std_jax - std_np) < [0.08, 0.05, 0.02])
 
 
 @pytest.mark.slow

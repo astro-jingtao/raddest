@@ -17,7 +17,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 import optax
 import pandas as pd
-from pzflow import Flow
+from pzflow import Flow, distributions
 from pzflow.bijectors import Chain, RollingSplineCoupling, ShiftBounds
 
 from raddest.shrink import shrink_data
@@ -238,6 +238,17 @@ def get_uv_min_max(
     return u_min, u_max, v_min, v_max
 
 
+def _default_latent() -> distributions.CentBeta13:
+    """Latent distribution of a flow raddest builds: a centered Beta(13, 13) on (-5, 5) per dimension.
+
+    Pinned explicitly: pzflow's own default changed from Uniform to
+    CentBeta13 between its 3.x and 4.x majors, and a fitted flow must not
+    depend on which major is installed. A flow passed in by the caller keeps
+    its own latent.
+    """
+    return distributions.CentBeta13(2, 5)
+
+
 # TODO: Tweedie's formula
 def flow_params_init(
     x_obs: ArrayLike,
@@ -261,8 +272,10 @@ def flow_params_init(
 
     With n_pre > 0 the (optionally recalibrated) shrinkage estimate seeds a
     short pre-training run on transformed data; derive_uv_bounds builds the
-    bijector with ShiftBounds from the transformed range grid. Returns
-    (flow, params) where params are the flow's trainable parameter entries.
+    bijector with ShiftBounds from the transformed range grid. A flow built
+    here (``flow=None``) gets raddest's pinned latent distribution,
+    ``pzflow.distributions.CentBeta13(2, 5)``. Returns (flow, params) where
+    params are the flow's trainable parameter entries.
     """
 
     if n_pre > 0:
@@ -302,9 +315,9 @@ def flow_params_init(
                 RollingSplineCoupling(2),
             )
 
-            flow = Flow(["x_obs", "x_err"], bijector=bijector)
+            flow = Flow(["x_obs", "x_err"], bijector=bijector, latent=_default_latent())
         else:
-            flow = Flow(["x_obs", "x_err"])
+            flow = Flow(["x_obs", "x_err"], latent=_default_latent())
 
     if n_pre > 0:
         _ = flow.train(data_pd, convolve_errs=False, epochs=n_pre, progress_bar=verbose)
