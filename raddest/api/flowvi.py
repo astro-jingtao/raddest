@@ -4,6 +4,7 @@ with an optional variable transform and the fit/sample/test interface."""
 from __future__ import annotations
 
 import os
+import pickle
 import shutil
 from typing import Literal
 
@@ -19,6 +20,30 @@ from raddest.reg.energy import energy_test
 from raddest.reg.mock import spawn_rngs
 from raddest.transfer import Transfer
 from raddest.x_xerr import construct_nf_fit_func, construct_x_xerr_w, gen_xobs_trans, nf_fit_general
+
+
+def _load_flow(flow_path: str) -> Flow:
+    """Read a saved pzflow flow file in either major's format.
+
+    pzflow >= 4 saves the ``Flow`` object itself (its state dictionary
+    through ``__getstate__``) and ``Flow.from_file`` reads both that and the
+    plain state dictionary of pzflow 3. pzflow 3's ``Flow(file=...)`` reads
+    the dictionary only and fails on the pickled object with ``TypeError``;
+    that object is then unpickled here — its instance dictionary is the state
+    dictionary — and the flow is rebuilt through ``Flow(_dictionary=...)``.
+    Unpickling needs the flow's arrays to load on the installed jax and numpy
+    (the file references their pickle helpers).
+    """
+    if hasattr(Flow, "from_file"):
+        return Flow.from_file(flow_path)
+    try:
+        return Flow(file=flow_path)
+    except TypeError:
+        with open(flow_path, "rb") as handle:
+            saved = pickle.load(handle)
+        if not isinstance(saved, Flow):
+            raise
+        return Flow(_dictionary=vars(saved))
 
 
 class FlowVI:
@@ -75,19 +100,14 @@ class FlowVI:
 
     @classmethod
     def load(cls, path: str) -> FlowVI:
-        """Rebuild a saved FlowVI from its folder (flow + transfer dumps)."""
+        """Rebuild a saved FlowVI from its folder (flow + transfer dumps).
+
+        A folder saved under either pzflow major loads under either: the
+        flow file is read through :func:`_load_flow`.
+        """
         att = joblib.load(os.path.join(path, "attribute"))
         if att["flow"]:
-            # pzflow >= 4 replaced the Flow(file=...) constructor path with
-            # the from_file classmethod; raddest's python range spans both
-            # pzflow majors, so the loader uses whichever API is present.
-            if hasattr(Flow, "from_file"):
-                flow = Flow.from_file(os.path.join(path, "flow"))
-            else:
-                flow = Flow(file=os.path.join(path, "flow"))
-            att["flow"] = flow
-        else:
-            flow = None
+            att["flow"] = _load_flow(os.path.join(path, "flow"))
 
         if att["transfer"]:
             transfer = Transfer.load(os.path.join(path, "transfer"))

@@ -112,6 +112,30 @@ class TestFlowVITestsSeeded:
         ) == xflow.energy_test(x_obs, x_err, N=150, M=100, K=2, permutations=50, seed=5)
 
 
+class TestFlowVILoadPzflow4Format:
+    """A FlowVI folder saved by pzflow 4.0.0 (the pickled Flow object) loads
+    under both pzflow majors and reproduces the saved flow's distribution."""
+
+    FIXTURE = os.path.join(os.path.dirname(__file__), "data", "flowvi_saved_by_pzflow4")
+
+    def test_loads_and_samples_the_saved_flow(self):
+        flow_vi = FlowVI.load(self.FIXTURE)
+        assert flow_vi.fitted
+        assert flow_vi.flow.latent.info[0] == "CentBeta13"
+        assert flow_vi.x_min == 0.5
+
+        x_gen, x_err_gen, x_obs_gen = flow_vi.sample(4000, seed=0, return_numpy=True)
+        # quantiles of the same flow sampled under pzflow 4 (50000 draws);
+        # the tolerance covers the 4000-draw quantile noise
+        np.testing.assert_allclose(
+            np.quantile(x_gen, [0.05, 0.5, 0.95]), [1.5501, 2.0541, 2.5802], rtol=0.05
+        )
+        np.testing.assert_allclose(
+            np.quantile(x_err_gen, [0.05, 0.5, 0.95]), [0.0776, 0.1027, 0.1265], rtol=0.05
+        )
+        assert np.all(x_obs_gen != x_gen)
+
+
 class TestFlowVILatent:
     """A flow raddest builds pins its latent distribution instead of inheriting pzflow's default."""
 
