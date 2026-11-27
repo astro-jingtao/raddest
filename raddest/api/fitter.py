@@ -1155,6 +1155,7 @@ class RegressorGrid(RegressorBase):
         refine: bool = True,
         gen_new_grid_kwargs: dict | None = None,
         gen_new_grid_refine_kwargs: dict | None = None,
+        seed: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Fit model parameters to observed data using grid-based search and refinement.
@@ -1207,6 +1208,13 @@ class RegressorGrid(RegressorBase):
             grid generation.
         gen_new_grid_refine_kwargs : dict or None, optional
             Keyword arguments passed to ``gen_new_grid`` during the refinement step.
+        seed : int or None, optional
+            Seed of the synthetic-side inputs shared by every grid point (the
+            x draw with its observation noise and the y error-matching
+            table); None draws fresh randomness. The per-grid-point noise is
+            not affected: the numpy backend draws it from numpy's global RNG,
+            the jax backend from the seed given at construction. Default is
+            None.
 
         Returns
         -------
@@ -1262,6 +1270,7 @@ class RegressorGrid(RegressorBase):
             y_transfer_params=self.yflow.transfer_params,
             n=N,
             return_numpy=True,
+            seed=seed,
         )
 
         # Build the compare closure here, not as a module-level jax-using function:
@@ -1610,6 +1619,10 @@ class RegressorEnergyPT(RegressorGrid):
         backend. Default is 'numpy'.
     gen_new_grid : str, optional
         Zoom-in grid regeneration scheme. Default is 'mean_std'.
+    seed : int, optional
+        Seed of the jax backend's noise draws and permutation masks (the
+        numpy backend draws its per-grid-point noise from numpy's global
+        RNG). Default is 0.
     """
 
     def __init__(
@@ -1626,6 +1639,7 @@ class RegressorEnergyPT(RegressorGrid):
         chunk_iter: int | None = None,
         backend: str = "numpy",
         gen_new_grid: str | Callable = "mean_std",
+        seed: int = 0,
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -1653,7 +1667,7 @@ class RegressorEnergyPT(RegressorGrid):
         )
         if backend == "jax":
             self.compare_batch_constructor = partial(
-                construct_energy_compare_jax, permutations=permutations, seed=0
+                construct_energy_compare_jax, permutations=permutations, seed=seed
             )
 
 
@@ -1675,6 +1689,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         chunk_iter: int | None = None,
         backend: str = "numpy",
         gen_new_grid: str | Callable = "mean_std",
+        seed: int = 0,
     ) -> None:
         """Assembles the loglinear scatter pair with the energy strategy."""
 
@@ -1690,6 +1705,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
             chunk_iter=chunk_iter,
             backend=backend,
             gen_new_grid=gen_new_grid,
+            seed=seed,
         )
 
 

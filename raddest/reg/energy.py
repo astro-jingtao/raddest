@@ -603,9 +603,10 @@ def construct_energy_compare_jax(
     generated differentiably-style from fixed reparameterized noise draws
     (exactly as in :func:`construct_energy_loss`), and the permutation test
     of each grid point runs through the vectorized mask form of
-    :func:`energy_test_jax`. Grid points share one set of permutation draws
-    (common random numbers), which reduces the noise of comparing p-values
-    across the grid.
+    :func:`energy_test_jax`. Every grid point gets its own scatter and
+    observation noise draw (a fresh block per call, reproducible from
+    ``seed``), as the numpy backend does, so no single noise realization
+    shifts the whole grid; the permutation masks are shared across the grid.
 
     Running in a single process is what avoids the per-worker GPU-context
     OOM of the multiprocess numpy backend; the parallelism comes from the
@@ -638,8 +639,8 @@ def construct_energy_compare_jax(
     permutations : int, optional
         Number of permutations per grid point. Default is 200.
     seed : int, optional
-        Seed of the fixed noise draws and of the shared permutation masks.
-        Default is 0.
+        Seed of the noise draws (a fresh block per grid point and per call)
+        and of the shared permutation masks. Default is 0.
 
     Returns
     -------
@@ -653,8 +654,7 @@ def construct_energy_compare_jax(
         y_max = float(np.max(y_kdt))
 
     rng = np.random.default_rng(seed)
-    eps_scatter = jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32)
-    eps_obs = jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32)
+    n_gen = len(x_gen)
 
     obs_2d = jnp.stack(
         [jnp.asarray(x_obs, dtype=jnp.float32), jnp.asarray(y_obs, dtype=jnp.float32)],
@@ -668,7 +668,8 @@ def construct_energy_compare_jax(
 
     masks = _permutation_masks(obs_2d.shape[0] + len(x_gen), len(x_gen), permutations, seed)
 
-    def _one_grid_point(params: jax.Array) -> jax.Array:
+    def _one_grid_point(inputs: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        params, eps_scatter, eps_obs = inputs
         y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
         y_pred = jnp.clip(y_pred, y_min, y_max)
         y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
@@ -685,14 +686,17 @@ def construct_energy_compare_jax(
     # one jitted call evaluates the whole grid: lax.map walks the grid points
     # sequentially on the device, so peak memory stays at one point's
     # distance matrix and permutation intermediates.
-    run_grid = jax.jit(lambda params_grid: jax.lax.map(_one_grid_point, params_grid))
+    def run_grid(params_grid: jax.Array, eps: jax.Array) -> jax.Array:
+        return jax.lax.map(_one_grid_point, (params_grid, eps[0], eps[1]))
+
+    run_grid = jax.jit(run_grid)
 
     def energy_compare_batch(params_grid: np.ndarray) -> np.ndarray:
         params_grid = jnp.asarray(params_grid, dtype=jnp.float32)
         if params_grid.ndim != 2:
             raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
-        res = run_grid(params_grid)
-        return np.asarray(res)
+        eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
+        return np.asarray(run_grid(params_grid, eps))
 
     return energy_compare_batch
 

@@ -254,23 +254,23 @@ class TestRegressorEnergyGradValidation:
 class TestBackendFitParity:
     """The numpy and jax grid backends produce the same fit on shared inputs.
 
-    Both fits run on the same flows and observed data and clip the synthetic
-    y to the same configured y range; the backends draw their synthetic-sample
-    noise and permutation streams independently (the jax backend shares one
-    fixed noise realization across the whole grid), so parity holds to the
-    fit-to-fit Monte-Carlo noise, not bitwise.
+    Both fits run on the same flows, observed data, and synthetic-side inputs
+    (``fit(seed=...)`` fixes the x draw and the y error-matching table for
+    both), and clip the synthetic y to the same configured y range; the
+    backends draw their per-grid-point noise and permutation streams
+    independently (the jax backend shares its permutation masks across the
+    grid), so parity holds to the fit-to-fit Monte-Carlo noise, not bitwise.
 
     Calibrated on this fixture's data (pzflow 3.1.3 stack, six noise seeds
-    per engine): stat-column correlation numpy-vs-jax 0.9974-0.9988 (seed 0,
-    used here: 0.9988) against the engines' own spread 0.9978-0.9984
-    (numpy-vs-numpy) and 0.9952-0.9997 (jax-vs-jax); mean-statistic relative
-    difference 0.3-2.4% (seed 0: 0.9%) against 0.005-0.12% and up to 4.5%;
-    params_mean / params_std agreement within [0.037, 0.011, 0.004] /
-    [0.017, 0.019, 0.002] against [0.020, 0.007, 0.002] / [0.014, 0.009,
-    0.002] and [0.047, 0.014, 0.007] / [0.012, 0.029, 0.003]. Every
-    threshold sits outside the wider of the two engines' spreads, which the
-    jax engine sets: one noise draw shared by the whole grid moves the mean
-    level coherently. The inconsistent clip bounds this test guards against
+    per engine, shared synthetic-side inputs): stat-column correlation
+    numpy-vs-jax 0.9981-0.9984 (seed 0, used here: 0.9981) against the
+    engines' own spread 0.9980-0.9984 (numpy-vs-numpy) and 0.9979-0.9985
+    (jax-vs-jax); mean-statistic relative difference 0.03-0.28% (seed 0:
+    0.16%) against 0.02-0.33% and 0.01-0.45%; params_mean / params_std
+    agreement within [0.011, 0.004, 0.003] / [0.011, 0.011, 0.002] against
+    [0.008, 0.005, 0.002] / [0.009, 0.011, 0.002] and [0.019, 0.006, 0.002] /
+    [0.008, 0.013, 0.002]. Every threshold sits about twice outside the wider
+    engine's spread. The inconsistent clip bounds this test guards against
     (the numpy path clipping to the y_kdt draw's range instead of the
     configured one) move the mean statistic by 17-21% on a well-fitted flow.
     """
@@ -285,10 +285,24 @@ class TestBackendFitParity:
 
         np.random.seed(7)
         mean_np, std_np, res_np = regressor_pt.fit(
-            x_obs, y_obs, params_list=params_list, N=300, num_process=2, max_i=1, refine=False
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=2,
+            max_i=1,
+            refine=False,
+            seed=0,
         )
         mean_jax, std_jax, res_jax = regressor_pt_jax.fit(
-            x_obs, y_obs, params_list=params_list, N=300, num_process=1, max_i=1, refine=False
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=1,
+            max_i=1,
+            refine=False,
+            seed=0,
         )
 
         # same grid points in the same order
@@ -296,13 +310,57 @@ class TestBackendFitParity:
         np.testing.assert_allclose(res_np[:, :3], res_jax[:, :3])
 
         stat_np, stat_jax = res_np[:, 3], res_jax[:, 3]
-        assert np.corrcoef(stat_np, stat_jax)[0, 1] > 0.99
-        assert abs(stat_jax.mean() - stat_np.mean()) / stat_np.mean() < 0.08
+        assert np.corrcoef(stat_np, stat_jax)[0, 1] > 0.995
+        assert abs(stat_jax.mean() - stat_np.mean()) / stat_np.mean() < 0.01
         assert np.all((res_np[:, 4] > 0) & (res_np[:, 4] <= 1))
         assert np.all((res_jax[:, 4] > 0) & (res_jax[:, 4] <= 1))
 
-        assert np.all(np.abs(mean_jax - mean_np) < [0.08, 0.05, 0.02])
-        assert np.all(np.abs(std_jax - std_np) < [0.08, 0.05, 0.02])
+        assert np.all(np.abs(mean_jax - mean_np) < [0.04, 0.03, 0.01])
+        assert np.all(np.abs(std_jax - std_np) < [0.04, 0.03, 0.01])
+
+    def test_fit_seed_fixes_the_shared_synthetic_inputs(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        params_list = [
+            np.linspace(1.8, 2.2, 2),
+            np.linspace(0.3, 0.7, 2),
+            np.linspace(0.05, 0.15, 2),
+        ]
+        np.random.seed(3)
+        _, _, res_a = regressor_pt.fit(
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=1,
+            max_i=1,
+            refine=False,
+            seed=5,
+        )
+        np.random.seed(3)
+        _, _, res_b = regressor_pt.fit(
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=1,
+            max_i=1,
+            refine=False,
+            seed=5,
+        )
+        _, _, res_c = regressor_pt.fit(
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=1,
+            max_i=1,
+            refine=False,
+            seed=6,
+        )
+        # same global RNG seed and same shared inputs: identical statistics
+        # (the permutation draws of the p-values are unseeded on this backend)
+        np.testing.assert_allclose(res_a[:, :4], res_b[:, :4])
+        assert not np.allclose(res_a[:, 3], res_c[:, 3])
 
 
 @pytest.mark.slow

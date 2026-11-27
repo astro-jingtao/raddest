@@ -563,10 +563,10 @@ class TestConstructEnergyCompareJax:
         res = compare(params)
         assert res.shape == (2, 2)
 
-        rng = np.random.default_rng(seed)
-        eps_scatter = rng.standard_normal(len(x_gen))
-        eps_obs = rng.standard_normal(len(x_gen))
+        # one noise block for the whole call, one row per grid point
+        eps = np.random.default_rng(seed).standard_normal((2, len(params), len(x_gen)))
         for i, p in enumerate(params):
+            eps_scatter, eps_obs = eps[0, i], eps[1, i]
             y_pred = p[0] * x_gen + p[1] + p[2] * eps_scatter
             y_pred = np.clip(y_pred, y_kdt.min(), y_kdt.max())
             y_err_matched = y_err_kdt[np.argmin(np.abs(y_kdt[:, None] - y_pred[None, :]), axis=0)]
