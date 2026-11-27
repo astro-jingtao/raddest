@@ -66,6 +66,10 @@ class FlowVI:
         self.fitted = False
         self.loss = None
 
+        # compiled log-likelihood of `self.flow`, built on first use
+        self._log_likelihood_fn = None
+        self._log_likelihood_flow = None
+
     @classmethod
     def load(cls, path: str) -> FlowVI:
         """Rebuild a saved FlowVI from its folder (flow + transfer dumps)."""
@@ -315,10 +319,16 @@ class FlowVI:
             int_method="qmc" if qmc else "ghq",
         )
 
-        # to have a separate function for log_likelihood
-        _, log_likelihood = construct_nf_fit_func(optax.adam(1e-3), self.flow)
+        # building the jitted likelihood compiles it; the compilation depends
+        # on the flow object (its bijector structure and bounds) but not on
+        # the data, so it is reused while the flow object stays the same
+        if self._log_likelihood_fn is None or self._log_likelihood_flow is not self.flow:
+            _, self._log_likelihood_fn = construct_nf_fit_func(optax.adam(1e-3), self.flow)
+            self._log_likelihood_flow = self.flow
 
-        return log_likelihood([self.flow._params[0], self.flow._params[1]], u_ext, v_ext, w)
+        return self._log_likelihood_fn(
+            [self.flow._params[0], self.flow._params[1]], u_ext, v_ext, w
+        )
 
     def ks_test(
         self,

@@ -27,6 +27,7 @@ The flavors are parity-tested against the ``pted`` package (see
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Callable
 
 import jax
@@ -374,6 +375,19 @@ def _masked_energy_stats(d: jax.Array, nx: int, masks: jax.Array) -> jax.Array:
     return stats  # row 0: observed split; rows 1..: permuted splits
 
 
+@partial(jax.jit, static_argnames=("permutations",))
+def _energy_test_jax_kernel(x: jax.Array, y: jax.Array, permutations: int, seed: int) -> jax.Array:
+    """The whole permutation test of :func:`energy_test_jax` in one jitted
+    call: compiled once per sample shapes and permutation count."""
+    z = jnp.concatenate([x, y], axis=0)
+    d = _jax_cdist(z, z)
+    masks = _permutation_masks(z.shape[0], x.shape[0], permutations, seed)
+    stats = _masked_energy_stats(d, x.shape[0], masks)
+    count = jnp.sum(stats[1:] >= stats[0])
+    p_value = (1 + count) / (1 + permutations)
+    return jnp.stack([stats[0], p_value])
+
+
 def energy_test_jax(
     x: ArrayLike,
     y: ArrayLike,
@@ -414,17 +428,7 @@ def energy_test_jax(
     if x.shape[1:] != y.shape[1:]:
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
 
-    @jax.jit
-    def run() -> jax.Array:
-        z = jnp.concatenate([x, y], axis=0)
-        d = _jax_cdist(z, z)
-        masks = _permutation_masks(z.shape[0], x.shape[0], permutations, seed)
-        stats = _masked_energy_stats(d, x.shape[0], masks)
-        count = jnp.sum(stats[1:] >= stats[0])
-        p_value = (1 + count) / (1 + permutations)
-        return jnp.stack([stats[0], p_value])
-
-    test_stat, p_value = run()
+    test_stat, p_value = _energy_test_jax_kernel(x, y, permutations, seed)
     return float(test_stat), float(p_value)
 
 
@@ -661,20 +665,8 @@ def match_y_err_jax(
     return matched.reshape(-1)[:n]
 
 
-def construct_energy_loss(
-    func_x2y_jax: Callable,
-    x_obs: np.ndarray,
-    y_obs: np.ndarray,
-    x_gen: np.ndarray,
-    x_obs_gen: np.ndarray,
-    *,
-    y_kdt: np.ndarray,
-    y_err_kdt: np.ndarray,
-    y_min: float | None = None,
-    y_max: float | None = None,
-    seed: int | np.random.Generator | None = 0,
-) -> Callable[..., jax.Array]:
-    """Build a differentiable energy-distance loss for gradient-based fitting.
+class EnergyLoss:
+    """Differentiable energy-distance loss on a fixed synthetic-side design.
 
     A synthetic sample is generated differentiably from the parameters as
     ``y_obs_gen = clip(func_x2y_jax(x_gen, params, eps_scatter)) +
@@ -689,6 +681,11 @@ def construct_energy_loss(
     respect to ``params`` are finite (differentiating the V-statistic
     :func:`energy_distance_jax` hits the zero self-distances on the diagonal
     of the distance matrix and yields NaN gradients).
+
+    Calling the instance evaluates the loss; :meth:`value_and_grad` returns
+    the loss and its gradient. Both run through module-level jitted kernels
+    that take the fixed inputs as arguments, so they compile once per input
+    shapes and scatter function, not once per instance or call.
 
     Parameters
     ----------
@@ -717,38 +714,117 @@ def construct_energy_loss(
     seed : int, numpy.random.Generator or None, optional
         Seed or generator for the two fixed unit-normal draws; 0 when the
         default. Default is 0.
-
-    Returns
-    -------
-    callable
-        ``loss(params) -> scalar jax.Array``, differentiable in ``params``.
     """
-    if y_min is None:
-        y_min = float(np.min(y_kdt))
-    if y_max is None:
-        y_max = float(np.max(y_kdt))
 
-    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
-    eps_scatter = jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32)
-    eps_obs = jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32)
+    def __init__(
+        self,
+        *,
+        func_x2y_jax: Callable,
+        x_obs: np.ndarray,
+        y_obs: np.ndarray,
+        x_gen: np.ndarray,
+        x_obs_gen: np.ndarray,
+        y_kdt: np.ndarray,
+        y_err_kdt: np.ndarray,
+        y_min: float | None = None,
+        y_max: float | None = None,
+        seed: int | np.random.Generator | None = 0,
+    ) -> None:
+        """Resolve the clip bounds, draw the fixed noise, store the loss inputs."""
+        if y_min is None:
+            y_min = float(np.min(y_kdt))
+        if y_max is None:
+            y_max = float(np.max(y_kdt))
 
-    obs_2d = jnp.stack(
-        [jnp.asarray(x_obs, dtype=jnp.float32), jnp.asarray(y_obs, dtype=jnp.float32)],
-        axis=1,
+        rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+        self.func_x2y_jax = func_x2y_jax
+        self._inputs = (
+            jnp.stack(
+                [jnp.asarray(x_obs, dtype=jnp.float32), jnp.asarray(y_obs, dtype=jnp.float32)],
+                axis=1,
+            ),
+            jnp.asarray(x_gen, dtype=jnp.float32),
+            jnp.asarray(x_obs_gen, dtype=jnp.float32),
+            jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32),
+            jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32),
+            jnp.asarray(y_kdt, dtype=jnp.float32),
+            jnp.asarray(y_err_kdt, dtype=jnp.float32),
+            y_min,
+            y_max,
+            jnp.asarray(np.mean(y_kdt), dtype=jnp.float32),
+        )
+
+    def __call__(self, params: jax.Array) -> jax.Array:
+        """Scalar energy distance at ``params``; differentiable in ``params``."""
+        return _energy_loss_jit(params, self._inputs, func_x2y_jax=self.func_x2y_jax)
+
+    def value_and_grad(self, params: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """``(loss, grad)`` of the energy distance with respect to ``params``."""
+        return _energy_loss_value_and_grad(params, self._inputs, func_x2y_jax=self.func_x2y_jax)
+
+
+def _energy_loss(
+    params: jax.Array,
+    inputs: tuple[jax.Array, ...],
+    *,
+    func_x2y_jax: Callable,
+) -> jax.Array:
+    """The loss of :class:`EnergyLoss` over its fixed inputs (``EnergyLoss._inputs``)."""
+    obs_2d, x_gen, x_obs_gen, eps_scatter, eps_obs, y_kdt, y_err_kdt, y_min, y_max, y_fill = inputs
+    y_pred = func_x2y_jax(x_gen, params, eps_scatter)
+    y_pred = jnp.clip(y_pred, y_min, y_max)
+    y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
+    y_err_matched = match_y_err_jax(y_pred, y_kdt, y_err_kdt)
+    y_obs_gen = y_pred + eps_obs * y_err_matched
+    gen_2d = jnp.stack([x_obs_gen, y_obs_gen], axis=1)
+    return _energy_distance_u_jax(obs_2d, gen_2d)
+
+
+_energy_loss_jit = jax.jit(_energy_loss, static_argnames=("func_x2y_jax",))
+_energy_loss_value_and_grad = jax.jit(
+    jax.value_and_grad(_energy_loss, argnums=0), static_argnames=("func_x2y_jax",)
+)
+
+
+def construct_energy_loss(
+    func_x2y_jax: Callable,
+    x_obs: np.ndarray,
+    y_obs: np.ndarray,
+    x_gen: np.ndarray,
+    x_obs_gen: np.ndarray,
+    *,
+    y_kdt: np.ndarray,
+    y_err_kdt: np.ndarray,
+    y_min: float | None = None,
+    y_max: float | None = None,
+    seed: int | np.random.Generator | None = 0,
+) -> EnergyLoss:
+    """Build a differentiable energy-distance loss for gradient-based fitting.
+
+    A synthetic sample is generated differentiably from the parameters as
+    ``y_obs_gen = clip(func_x2y_jax(x_gen, params, eps_scatter)) +
+    eps_obs * y_err_matched`` with the unit-normal draws ``eps_scatter`` and
+    ``eps_obs`` fixed at construction (reparameterization), exactly mirroring
+    ``construct_generator_cond`` composed with a scatter function whose noise
+    is injected from outside.
+
+    The loss is the U-statistic energy distance between the 2D points
+    ``(x_obs, y_obs)`` and ``(x_obs_gen, y_obs_gen)``: within-sample means run
+    over off-diagonal pairs and every ``sqrt`` is floored, so gradients with
+    respect to ``params`` are finite (differentiating the V-statistic
+    :func:`energy_distance_jax` hits the zero self-distances on the diagonal
+    of the distance matrix and yields NaN gradients). See :class:`EnergyLoss`
+    for the parameters and the ``value_and_grad`` companion.
+    """
+    return EnergyLoss(
+        func_x2y_jax=func_x2y_jax,
+        x_obs=x_obs,
+        y_obs=y_obs,
+        x_gen=x_gen,
+        x_obs_gen=x_obs_gen,
+        y_kdt=y_kdt,
+        y_err_kdt=y_err_kdt,
+        y_min=y_min,
+        y_max=y_max,
+        seed=seed,
     )
-    x_gen_j = jnp.asarray(x_gen, dtype=jnp.float32)
-    x_obs_gen_j = jnp.asarray(x_obs_gen, dtype=jnp.float32)
-    y_kdt_j = jnp.asarray(y_kdt, dtype=jnp.float32)
-    y_err_kdt_j = jnp.asarray(y_err_kdt, dtype=jnp.float32)
-    y_fill = jnp.asarray(np.mean(y_kdt), dtype=jnp.float32)
-
-    def loss(params: jax.Array) -> jax.Array:
-        y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
-        y_pred = jnp.clip(y_pred, y_min, y_max)
-        y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
-        y_err_matched = match_y_err_jax(y_pred, y_kdt_j, y_err_kdt_j)
-        y_obs_gen = y_pred + eps_obs * y_err_matched
-        gen_2d = jnp.stack([x_obs_gen_j, y_obs_gen], axis=1)
-        return _energy_distance_u_jax(obs_2d, gen_2d)
-
-    return loss

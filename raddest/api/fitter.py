@@ -1464,8 +1464,6 @@ class RegressorEnergyGrad(RegressorBase):
             seed=seed,
         )
 
-        loss_and_grad = jit(jax.value_and_grad(loss))
-
         params = jnp.asarray(params_0, dtype=jnp.float32)
         if optimizer is None:
             optimizer = optax.adam(lr)
@@ -1475,7 +1473,7 @@ class RegressorEnergyGrad(RegressorBase):
         params_old = params
 
         for i in range(n_step):
-            loss_value, grads = loss_and_grad(params)
+            loss_value, grads = loss.value_and_grad(params)
             updates, opt_state = optimizer.update(grads, opt_state, params)
             params = optax.apply_updates(params, updates)
 
