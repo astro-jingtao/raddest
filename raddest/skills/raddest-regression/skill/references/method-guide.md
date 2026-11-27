@@ -152,12 +152,18 @@ against the observed data:
 
 ```python
 D, p = regressor.ks_test((k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000)
-E, p = regressor.energy_test((k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000, permutations=200)
+E, p, overfit = regressor.energy_test((k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000, permutations=200)
 ```
 
-`energy_test` also accepts `M` (subsample size of the observed data) and
-`K` (repeat count, returning lists). Prefer comparing p-values between
-candidate parameter sets over reading one absolute p-value as verdict.
+`energy_test` is two-tailed by default: `p` is small both when the synthetic
+sample differs from the data and when it is too similar, and `overfit` is True
+when the statistic lies in the lower tail at level `alpha` (default 0.05) — a
+flag raised by parameters fitted to this same data with the energy distance,
+so a goodness-of-fit p-value at such parameters is not a verdict. Pass
+`two_tailed=False` for the one-tailed p-value alone. `energy_test` also
+accepts `M` (subsample size of the observed data) and `K` (repeat count,
+returning lists). Prefer comparing p-values between candidate parameter sets
+over reading one absolute p-value as verdict.
 
 ## 7. Ranges
 

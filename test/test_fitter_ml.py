@@ -104,7 +104,7 @@ class TestLogLinearMLFit:
         _D, _p = ml_regressor.ks_test(
             (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]), x_obs, y_obs, N=200
         )
-        _E, _p = ml_regressor.energy_test(
+        _E, _p, _overfit = ml_regressor.energy_test(
             (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]),
             x_obs,
             y_obs,
@@ -112,7 +112,7 @@ class TestLogLinearMLFit:
             permutations=50,
         )
 
-        E, p = ml_regressor.energy_test(
+        E, p, overfit = ml_regressor.energy_test(
             (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]),
             x_obs,
             y_obs,
@@ -123,8 +123,9 @@ class TestLogLinearMLFit:
         )
         assert E >= 0
         assert 0 < p <= 1
+        assert isinstance(overfit, bool)
 
-        E_lst, p_lst = ml_regressor.energy_test(
+        E_lst, p_lst, overfit_lst = ml_regressor.energy_test(
             (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]),
             x_obs,
             y_obs,
@@ -133,7 +134,18 @@ class TestLogLinearMLFit:
             K=2,
             permutations=50,
         )
-        assert len(E_lst) == len(p_lst) == 2
+        assert len(E_lst) == len(p_lst) == len(overfit_lst) == 2
+
+        _E1, p1 = ml_regressor.energy_test(
+            (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]),
+            x_obs,
+            y_obs,
+            N=200,
+            M=100,
+            permutations=50,
+            two_tailed=False,
+        )
+        assert 0 < p1 <= 1
 
     def test_ks_test_m_too_large_warns(self, ml_regressor, obs_data, capsys):
         x_obs, _, y_obs, _ = obs_data
@@ -290,7 +302,7 @@ class TestRegressorBaseBranches:
     def test_energy_test_m_too_large_warns(self, ml_regressor, obs_data, capsys):
         x_obs, _, y_obs, _ = obs_data
         np.random.seed(4)
-        _E, _p = ml_regressor.energy_test(
+        _E, _p, _overfit = ml_regressor.energy_test(
             (2.0, 0.5, 0.1), x_obs, y_obs, N=100, M=10**6, permutations=10
         )
         assert "Warning" in capsys.readouterr().out

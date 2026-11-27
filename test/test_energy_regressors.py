@@ -12,6 +12,7 @@ from raddest.api.fitter import (
     RegressorGrid,
 )
 from raddest.api.flowvi import FlowVI
+from raddest.reg import energy
 from raddest.transfer import NegLogPlus
 
 TRUE_PARAMS = {"k": 2.0, "b": 0.5, "sig": 0.1}
@@ -98,7 +99,7 @@ class TestLogLinearEnergyPT:
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         np.random.seed(1)
 
-        _, p_good = regressor_pt.energy_test(
+        _, p_good, overfit_good = regressor_pt.energy_test(
             (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]),
             x_obs,
             y_obs,
@@ -106,11 +107,40 @@ class TestLogLinearEnergyPT:
             M=300,
             permutations=100,
         )
-        _, p_bad = regressor_pt.energy_test(
+        _, p_bad, overfit_bad = regressor_pt.energy_test(
             (4.0, 2.0, 0.4), x_obs, y_obs, N=300, M=300, permutations=100
         )
 
         assert p_good > p_bad
+        assert isinstance(overfit_good, bool)
+        assert isinstance(overfit_bad, bool)
+        assert overfit_bad is False
+
+    def test_energy_test_weights_stay_one_tailed(self, fitted_regressors, monkeypatch):
+        # the grid compare calls energy_test without the two-tailed option
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        calls = []
+        real_energy_test = energy.energy_test
+
+        def spy(x, y, **kwargs):
+            calls.append(kwargs)
+            return real_energy_test(x, y, **kwargs)
+
+        monkeypatch.setattr(energy, "energy_test", spy)
+        np.random.seed(3)
+        stat, p = regressor_pt.compare_constructor(
+            regressor_pt.generator_cond,
+            np.linspace(1, 3, 50),
+            np.linspace(1, 3, 50),
+            np.linspace(5, 40, 100),
+            np.full(100, 0.5),
+            x_obs=x_obs,
+            y_obs=y_obs,
+        )(TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
+        assert len(calls) == 1
+        assert "two_tailed" not in calls[0]
+        assert isinstance(stat, float)
+        assert isinstance(p, float)
 
 
 @pytest.mark.slow

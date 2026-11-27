@@ -14,6 +14,7 @@ from numpy.typing import ArrayLike
 import optax
 from pzflow import Flow
 
+from raddest.reg.energy import energy_test
 from raddest.transfer import Transfer
 from raddest.x_xerr import construct_nf_fit_func, construct_x_xerr_w, gen_xobs_trans, nf_fit_general
 
@@ -408,6 +409,123 @@ class FlowVI:
             p_lst.append(p)
 
         return (D_lst[0], p_lst[0]) if K == 1 else (D_lst, p_lst)
+
+    def energy_test(
+        self,
+        x_obs: ArrayLike,
+        x_err: ArrayLike,
+        *,
+        N: int = 10000,
+        M: int | None = None,
+        K: int = 1,
+        permutations: int = 200,
+        two_tailed: bool = True,
+        alpha: float = 0.05,
+        x_min: float | None = None,
+        x_max: float | None = None,
+        x_err_min: float | None = None,
+        x_err_max: float | None = None,
+    ) -> tuple[float, float, bool] | tuple[float, float] | tuple[list, list, list]:
+        """Two-sample energy-distance test between the flow and the data.
+
+        ``N`` points are drawn from the flow (as in :meth:`sample`) and
+        compared with ``M`` selected data points on the ``(x_obs, x_err)``
+        plane through the energy permutation test
+        (:func:`raddest.reg.energy.energy_test`), ``K`` times. The energy
+        distance depends on the coordinate scales, so ``x_obs`` dominates
+        ``x_err`` unless the data are rescaled by the caller.
+
+        Parameters
+        -----------
+        x_obs : array_like
+            Observed x values.
+        x_err : array_like
+            Observed x errors.
+        N : int, optional
+            Number of points to generate for the test. Default is 10000.
+        M : int, optional
+            Number of data points to select for the test. If None, M is set to
+            the number of x_obs. Default is None.
+        K : int, optional
+            Number of iterations for the test. Default is 1.
+        permutations : int, optional
+            Number of permutations per iteration; the p-value resolution is
+            ``1 / (1 + permutations)``. Default is 200.
+        two_tailed : bool, optional
+            Two-tailed p-value plus the overfit flag (the generated sample is
+            closer to the data than random splits of the pooled sample are,
+            at level ``alpha``) — the signature of a flow that reproduces the
+            data it was fitted on too closely. Default is True.
+        alpha : float, optional
+            Lower-tail level of the overfit flag. Default is 0.05.
+        x_min : float, optional
+            Minimum x value for the generated data. Default is None.
+        x_max : float, optional
+            Maximum x value for the generated data. Default is None.
+        x_err_min : float, optional
+            Minimum x error value for the generated data. Default is None.
+        x_err_max : float, optional
+            Maximum x error value for the generated data. Default is None.
+
+        Returns
+        --------
+        E or E_lst : float or list of float
+            Energy distance(s) between the generated and the observed sample.
+        p or p_lst : float or list of float
+            Permutation p-value(s); two-tailed by default.
+        overfit or overfit_lst : bool or list of bool
+            Only with ``two_tailed``: True when the generated sample lies in
+            the lower tail of the permutation null at level ``alpha``.
+
+        Notes
+        ------
+        If M is larger than the number of data points, M is set to the number
+        of data points, and a warning is issued. Each iteration costs
+        ``O((N + M)^2 permutations)``; reduce N or permutations for large
+        samples.
+        """
+
+        N_data = x_obs.size
+
+        if M is None:
+            M = N_data
+
+        if N_data < M:
+            print(
+                "Warning: M is larger than the number of data points, M is set to the number of data points."
+            )
+            M = N_data
+
+        E_lst, p_lst, overfit_lst = [], [], []
+
+        for _ in range(K):
+            _, x_err_gen, x_obs_gen = self.sample(
+                N,
+                x_min=x_min,
+                x_max=x_max,
+                x_err_min=x_err_min,
+                x_err_max=x_err_max,
+                return_numpy=True,
+            )
+
+            selected = np.random.choice(N_data, M, replace=False)
+            gen = np.stack([x_obs_gen, x_err_gen], axis=1)
+            obs = np.stack([x_obs[selected], x_err[selected]], axis=1)
+            result = energy_test(
+                gen, obs, permutations=permutations, two_tailed=two_tailed, alpha=alpha
+            )
+            E_lst.append(result[0])
+            p_lst.append(result[1])
+            if two_tailed:
+                overfit_lst.append(result[2])
+
+        if K == 1:
+            result = (E_lst[0], p_lst[0])
+        else:
+            result = (E_lst, p_lst)
+        if two_tailed:
+            result = (*result, overfit_lst[0] if K == 1 else overfit_lst)
+        return result
 
     def save(self, folder: str, force: bool = False) -> None:
         """Dump the flow, transfer, and attributes into a folder; force

@@ -59,6 +59,39 @@ class TestFlowVILogLikelihood:
         assert jnp.isfinite(res)
 
 
+class TestFlowVIEnergyTest:
+    def test_two_tailed_default_and_one_tailed(self, tiny_flows, obs_data):
+        xflow, _ = tiny_flows
+        x_obs, x_err, _, _ = obs_data
+
+        E, p, overfit = xflow.energy_test(x_obs, x_err, N=200, M=150, permutations=50)
+        assert E >= 0
+        assert 0 < p <= 1
+        assert isinstance(overfit, bool)
+
+        E1, p1 = xflow.energy_test(x_obs, x_err, N=200, M=150, permutations=50, two_tailed=False)
+        assert E1 >= 0
+        assert 0 < p1 <= 1
+
+        E_lst, p_lst, overfit_lst = xflow.energy_test(
+            x_obs, x_err, N=200, M=150, permutations=50, K=2
+        )
+        assert len(E_lst) == len(p_lst) == len(overfit_lst) == 2
+
+    def test_overfit_flag_when_the_sample_is_the_data(self, tiny_flows, obs_data, monkeypatch):
+        # a generator that returns the data themselves is maximally
+        # "overfitted": zero distance, deep in the lower tail
+        xflow, _ = tiny_flows
+        x_obs, x_err, _, _ = obs_data
+        monkeypatch.setattr(FlowVI, "sample", lambda self, N, **kwargs: (x_obs, x_err, x_obs))
+
+        E, p, overfit = xflow.energy_test(x_obs, x_err, N=len(x_obs), permutations=50)
+
+        assert pytest.approx(0.0, abs=1e-9) == E
+        assert p == pytest.approx(1 / 51)
+        assert overfit is True
+
+
 class TestFlowVILatent:
     """A flow raddest builds pins its latent distribution instead of inheriting pzflow's default."""
 

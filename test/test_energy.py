@@ -173,6 +173,106 @@ class TestEnergyTest:
         assert res_many_blocks[1] == res_one_block[1]
 
 
+class TestEnergyTestTwoTailed:
+    """Two-tailed mode: the p-value doubles the smaller tail (capped at the
+    permutation count) and the overfit flag is the lower-tail rejection at
+    level alpha."""
+
+    @staticmethod
+    def _force_permuted(monkeypatch, permuted) -> None:
+        monkeypatch.setattr(
+            energy,
+            "_permuted_energy_stats",
+            lambda d, nx, permutations, rng: np.asarray(permuted, dtype=float),
+        )
+
+    def test_counts_to_pvalue_and_flag(self, monkeypatch):
+        x, y = make_samples(n_x=50, n_y=50)
+        P = 99
+        kwargs = {"permutations": P, "rng": np.random.default_rng(0)}
+        # observed above 79 of 99 permuted statistics
+        self._force_permuted(monkeypatch, [-1.0] * 79 + [5.0] * 20)
+        stat, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
+        assert stat == pytest.approx(energy_distance_numpy(x, y))
+        assert p == pytest.approx((1 + 2 * 20) / (1 + P))
+        assert overfit is False
+        assert energy_test(x, y, **kwargs) == (
+            pytest.approx(stat),
+            pytest.approx((1 + 20) / (1 + P)),
+        )
+        # both tails sizable
+        self._force_permuted(monkeypatch, [-1.0] * 49 + [5.0] * 50)
+        _, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
+        assert p == pytest.approx((1 + 2 * 49) / (1 + P))
+        assert overfit is False
+        # observed at the bottom of the null: the overfit flag
+        self._force_permuted(monkeypatch, [5.0] * P)
+        _, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
+        assert p == pytest.approx(1 / (1 + P))
+        assert overfit is True
+        # ties count in both tails: the doubled tail is capped at P
+        self._force_permuted(monkeypatch, [energy_distance_numpy(x, y)] * P)
+        _, p, overfit = energy_test(x, y, two_tailed=True, **kwargs)
+        assert p == pytest.approx(1.0)
+        assert overfit is False
+
+    def test_flag_follows_alpha(self, monkeypatch):
+        x, y = make_samples(n_x=50, n_y=50)
+        # lower-tail p-value (1 + 9) / (1 + 99) = 0.1
+        self._force_permuted(monkeypatch, [-1.0] * 9 + [5.0] * 90)
+        assert energy_test(x, y, permutations=99, two_tailed=True, alpha=0.05)[2] is False
+        assert energy_test(x, y, permutations=99, two_tailed=True, alpha=0.1)[2] is True
+
+    def test_alpha_validated_in_two_tailed_mode(self):
+        x, y = make_samples(n_x=20, n_y=20)
+        with pytest.raises(ValueError, match="alpha"):
+            energy_test(x, y, two_tailed=True, alpha=1.0)
+        energy_test(x, y, alpha=1.0)  # unused one-tailed: accepted
+
+    def test_identical_samples_flag_overfit(self):
+        x, _ = make_samples(n_x=120, n_y=120)
+        stat, p, overfit = energy_test(
+            x, x, permutations=200, rng=np.random.default_rng(0), two_tailed=True
+        )
+        assert stat == pytest.approx(0.0, abs=1e-12)
+        assert p == pytest.approx(1 / 201)
+        assert overfit is True
+        # chunked mode compares random sub-samples, so even an identical pair
+        # has a non-zero statistic and only a weak lower-tail signal: assert
+        # the plumbing, not the flag
+        stat, p, overfit = energy_test(
+            x,
+            x,
+            permutations=200,
+            rng=np.random.default_rng(0),
+            chunk_size=50,
+            chunk_iter=5,
+            two_tailed=True,
+        )
+        assert stat >= 0
+        assert 0 < p <= 1
+        assert isinstance(overfit, bool)
+
+    def test_shifted_samples_small_p_no_overfit(self):
+        x, y = make_samples(n_x=300, n_y=300, shift=1.0)
+        _, p, overfit = energy_test(
+            x, y, permutations=200, rng=np.random.default_rng(0), two_tailed=True
+        )
+        assert p == pytest.approx(1 / 201)
+        assert overfit is False
+
+    def test_overfit_flag_false_positive_rate_under_null(self):
+        # under H0 the lower tail rejects at level alpha; 100 replicates give
+        # a binomial sd of about 2 percentage points
+        rng = np.random.default_rng(3)
+        flagged = 0
+        for _ in range(100):
+            x = rng.normal(size=(100, 2))
+            y = rng.normal(size=(100, 2))
+            flagged += energy_test(x, y, permutations=99, rng=rng, two_tailed=True)[2]
+        assert 0 <= flagged <= 12
+
+
 class TestEnergyTestChunked:
     """Chunked estimation mode (pted's chunk_size/chunk_iter)."""
 
@@ -279,6 +379,31 @@ class TestEnergyTestJax:
         res_1 = energy_test_jax(x, y, permutations=50, seed=1)
         assert res_0 == res_0_again
         assert res_0[0] == pytest.approx(res_1[0], rel=RTOL_JAX, abs=1e-4)
+
+    def test_two_tailed_identical_samples_flag_overfit(self):
+        x, _ = make_samples(n_x=120, n_y=120)
+        stat, p, overfit = energy_test_jax(x, x, permutations=200, two_tailed=True)
+        assert stat == pytest.approx(0.0, abs=1e-4)
+        assert p == pytest.approx(1 / 201)
+        assert overfit is True
+
+    def test_two_tailed_shifted_and_null(self):
+        x, y = make_samples(n_x=300, n_y=300, shift=1.0)
+        _, p, overfit = energy_test_jax(x, y, permutations=200, two_tailed=True)
+        assert p == pytest.approx(1 / 201)
+        assert overfit is False
+        x, y = make_samples(n_x=300, n_y=300)
+        _, p_np, overfit_np = energy_test(
+            x, y, permutations=200, rng=np.random.default_rng(0), two_tailed=True
+        )
+        _, p_jax, overfit_jax = energy_test_jax(x, y, permutations=200, seed=1, two_tailed=True)
+        assert abs(p_np - p_jax) < 0.25
+        assert overfit_np is overfit_jax is False
+
+    def test_two_tailed_alpha_validated(self):
+        x, y = make_samples(n_x=20, n_y=20)
+        with pytest.raises(ValueError, match="alpha"):
+            energy_test_jax(x, y, two_tailed=True, alpha=0.0)
 
     def test_input_validation(self):
         with pytest.raises(ValueError, match="at least 2D"):

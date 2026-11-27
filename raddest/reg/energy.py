@@ -205,11 +205,11 @@ def _energy_test_full(
     z: np.ndarray,
     permutations: int,
     rng: np.random.Generator,
-) -> tuple[float, int]:
+) -> tuple[np.float64, int, int]:
     """Full-sample permutation test on the precomputed pooled distance matrix.
 
-    Returns the observed statistic and the number of permuted statistics at
-    least as large.
+    Returns the observed statistic, the number of permuted statistics at least
+    as large, and the number at most as large.
     """
     nx = len(x)
     n_all = z.shape[0]
@@ -222,8 +222,7 @@ def _energy_test_full(
     test_stat = _energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny)
 
     permuted = _permuted_energy_stats(d, nx, permutations, rng)
-    count = int(np.sum(permuted >= test_stat))
-    return test_stat, count
+    return test_stat, int(np.sum(permuted >= test_stat)), int(np.sum(permuted <= test_stat))
 
 
 def _energy_test_chunked(
@@ -235,7 +234,7 @@ def _energy_test_chunked(
     *,
     chunk_size: int,
     chunk_iter: int,
-) -> tuple[float, int]:
+) -> tuple[float, int, int]:
     """Chunked permutation loop: every statistic is estimated on sub-samples.
 
     Follows ``pted.utils.pted_chunk_numpy``: each estimate averages
@@ -254,12 +253,39 @@ def _energy_test_chunked(
         return est / chunk_iter
 
     test_stat = chunk_estimate(x, y)
-    count = 0
+    count_ge = 0
+    count_le = 0
     for _ in range(permutations):
         zp = z[rng.permutation(n_all)]
-        if chunk_estimate(zp[:nx], zp[nx:]) >= test_stat:
-            count += 1
-    return test_stat, count
+        stat = chunk_estimate(zp[:nx], zp[nx:])
+        count_ge += stat >= test_stat
+        count_le += stat <= test_stat
+    return test_stat, count_ge, count_le
+
+
+def _assemble_pvalue(
+    test_stat: float,
+    count_ge: int,
+    count_le: int,
+    *,
+    permutations: int,
+    two_tailed: bool,
+    alpha: float,
+) -> tuple[float, float] | tuple[float, float, bool]:
+    """Permutation p-value from the two tail counts (same formulas as ``pted``).
+
+    One-tailed: ``(1 + count_ge) / (1 + permutations)``. Two-tailed:
+    ``(1 + min(2 min(count_ge, count_le), permutations)) / (1 + permutations)``,
+    plus the overfit flag: the observed statistic lies in the lower tail of
+    the permutation null at level ``alpha``, i.e. the lower-tail p-value
+    ``(1 + count_le) / (1 + permutations)`` is at most ``alpha``.
+    """
+    if not two_tailed:
+        return float(test_stat), (1 + count_ge) / (1 + permutations)
+    q = min(2 * min(count_ge, count_le), permutations)
+    p_value = (1 + q) / (1 + permutations)
+    overfit = (1 + count_le) / (1 + permutations) <= alpha
+    return float(test_stat), float(p_value), bool(overfit)
 
 
 def energy_test(
@@ -270,15 +296,22 @@ def energy_test(
     *,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
-) -> tuple[float, float]:
+    two_tailed: bool = False,
+    alpha: float = 0.05,
+) -> tuple[float, float] | tuple[float, float, bool]:
     """Two-sample permutation test on the energy distance (numpy, jax-free).
 
     The pooled distance matrix is computed once; every permutation is a
     membership mask and its statistic is the mask quadratic form
     ``masks @ d``, evaluated a block of permutations per matmul (the same
-    statistic and permutation scheme as ``pted.pted`` with
-    ``two_tailed=False``): the p-value is the right-tail fraction
-    ``(1 + #{permuted stats >= observed stat}) / (1 + permutations)``.
+    statistic, permutation scheme, and p-value formulas as ``pted.pted``).
+    One-tailed (default), the p-value is the right-tail fraction
+    ``(1 + #{permuted stats >= observed stat}) / (1 + permutations)``: small
+    when the samples differ. Two-tailed, the p-value doubles the smaller tail
+    and a third value, the overfit flag, is returned: True when the statistic
+    falls in the lower tail of the permutation null at level ``alpha`` — the
+    two samples are closer than random splits of the pooled sample, the
+    signature of a generator that reproduces the data it was fitted on.
 
     With ``chunk_size``/``chunk_iter`` given, each energy distance (observed
     and permuted) is instead *estimated* on random sub-samples of
@@ -307,14 +340,32 @@ def energy_test(
     chunk_iter : int or None, optional
         Number of chunked estimates averaged per energy distance. Default is
         None.
+    two_tailed : bool, optional
+        Two-tailed p-value plus the overfit flag instead of the one-tailed
+        p-value. Default is False.
+    alpha : float, optional
+        Lower-tail level of the overfit flag (two-tailed mode only). Default
+        is 0.05.
 
     Returns
     -------
     test_stat : float
         Energy distance between ``x`` and ``y``.
     p_value : float
-        One-tailed permutation p-value; small when the samples differ.
+        Permutation p-value; one-tailed (small when the samples differ), or
+        two-tailed when ``two_tailed`` (small also when the samples are too
+        similar).
+    overfit : bool
+        Only with ``two_tailed``: True when ``test_stat`` lies in the lower
+        tail of the permutation null at level ``alpha``.
+
+    Raises
+    ------
+    ValueError
+        If ``alpha`` is not strictly between 0 and 1 (two-tailed mode).
     """
+    if two_tailed and not 0 < alpha < 1:
+        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     if x.ndim < 2 or y.ndim < 2:
@@ -335,13 +386,15 @@ def energy_test(
     z = np.concatenate((x, y), axis=0)
 
     if chunk_size is None:
-        test_stat, count = _energy_test_full(x, y, z, permutations, rng)
+        test_stat, count_ge, count_le = _energy_test_full(x, y, z, permutations, rng)
     else:
-        test_stat, count = _energy_test_chunked(
+        test_stat, count_ge, count_le = _energy_test_chunked(
             x, y, z, permutations, rng, chunk_size=chunk_size, chunk_iter=chunk_iter
         )
 
-    return float(test_stat), float((1 + count) / (1 + permutations))
+    return _assemble_pvalue(
+        test_stat, count_ge, count_le, permutations=permutations, two_tailed=two_tailed, alpha=alpha
+    )
 
 
 def _permutation_masks(n: int, nx: int, permutations: int, seed: int) -> jax.Array:
@@ -377,15 +430,15 @@ def _masked_energy_stats(d: jax.Array, nx: int, masks: jax.Array) -> jax.Array:
 
 @partial(jax.jit, static_argnames=("permutations",))
 def _energy_test_jax_kernel(x: jax.Array, y: jax.Array, permutations: int, seed: int) -> jax.Array:
-    """The whole permutation test of :func:`energy_test_jax` in one jitted
-    call: compiled once per sample shapes and permutation count."""
+    """Observed statistic and the two tail counts of :func:`energy_test_jax` in
+    one jitted call: compiled once per sample shapes and permutation count."""
     z = jnp.concatenate([x, y], axis=0)
     d = _jax_cdist(z, z)
     masks = _permutation_masks(z.shape[0], x.shape[0], permutations, seed)
     stats = _masked_energy_stats(d, x.shape[0], masks)
-    count = jnp.sum(stats[1:] >= stats[0])
-    p_value = (1 + count) / (1 + permutations)
-    return jnp.stack([stats[0], p_value])
+    count_ge = jnp.sum(stats[1:] >= stats[0])
+    count_le = jnp.sum(stats[1:] <= stats[0])
+    return jnp.stack([stats[0], count_ge, count_le])
 
 
 def energy_test_jax(
@@ -394,11 +447,14 @@ def energy_test_jax(
     *,
     permutations: int = 200,
     seed: int = 0,
-) -> tuple[float, float]:
+    two_tailed: bool = False,
+    alpha: float = 0.05,
+) -> tuple[float, float] | tuple[float, float, bool]:
     """Vectorized two-sample permutation test on the energy distance (jax).
 
-    Same statistic, permutation scheme, and p-value definition as
-    :func:`energy_test`, computed on the jax default device with the
+    Same statistic, permutation scheme, and p-value definition (including the
+    two-tailed mode and its overfit flag) as :func:`energy_test`, computed on
+    the jax default device with the
     permutations batched through a mask quadratic form instead of a python
     loop over matrix re-indexing. Used by the jax backend of the energy
     grid-search regressor; standalone use gives a fast single-pair test.
@@ -413,14 +469,25 @@ def energy_test_jax(
         Number of permutations. Default is 200.
     seed : int, optional
         Seed of the permutation draws. Default is 0.
+    two_tailed : bool, optional
+        Two-tailed p-value plus the overfit flag, as in :func:`energy_test`.
+        Default is False.
+    alpha : float, optional
+        Lower-tail level of the overfit flag (two-tailed mode only). Default
+        is 0.05.
 
     Returns
     -------
     test_stat : float
         Energy distance between ``x`` and ``y``.
     p_value : float
-        One-tailed permutation p-value; small when the samples differ.
+        Permutation p-value; one-tailed or two-tailed as requested.
+    overfit : bool
+        Only with ``two_tailed``: the statistic lies in the lower tail of the
+        permutation null at level ``alpha``.
     """
+    if two_tailed and not 0 < alpha < 1:
+        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     x = jnp.asarray(x, dtype=jnp.float32)
     y = jnp.asarray(y, dtype=jnp.float32)
     if x.ndim < 2 or y.ndim < 2:
@@ -428,8 +495,15 @@ def energy_test_jax(
     if x.shape[1:] != y.shape[1:]:
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
 
-    test_stat, p_value = _energy_test_jax_kernel(x, y, permutations, seed)
-    return float(test_stat), float(p_value)
+    test_stat, count_ge, count_le = _energy_test_jax_kernel(x, y, permutations, seed)
+    return _assemble_pvalue(
+        test_stat,
+        int(count_ge),
+        int(count_le),
+        permutations=permutations,
+        two_tailed=two_tailed,
+        alpha=alpha,
+    )
 
 
 def construct_energy_compare(

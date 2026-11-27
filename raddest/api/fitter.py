@@ -286,15 +286,22 @@ class RegressorBase:
         M: int | None = None,
         K: int = 1,
         permutations: int = 200,
+        two_tailed: bool = True,
+        alpha: float = 0.05,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
-    ) -> tuple[float, float] | tuple[list[float], list[float]]:
+    ) -> tuple[float, float, bool] | tuple[float, float] | tuple[list, list, list]:
         """
         Run the energy two-sample test with K iterations between synthetic data
         generated from `params` and the observed data. N data points are
         generated, and M observed data points are selected for each iteration.
+        Two-tailed by default: besides the statistic and the p-value, each
+        iteration returns the overfit flag (the synthetic sample is closer to
+        the observed sample than random splits are, at level `alpha`), which
+        parameters fitted to this very data with the energy distance itself
+        raise; the grid fitters' weights stay one-tailed.
 
         Parameters
         ----------
@@ -313,6 +320,10 @@ class RegressorBase:
         permutations : int, optional
             Number of permutations per iteration; the p-value resolution is
             1 / (1 + permutations). Default is 200.
+        two_tailed : bool, optional
+            Two-tailed p-value plus the overfit flag. Default is True.
+        alpha : float, optional
+            Lower-tail level of the overfit flag. Default is 0.05.
         x_range : tuple of (float, float), optional
             Range (min, max) for generating x values. Default is None.
             If None, the range is set from the flows (see `sample`).
@@ -329,6 +340,9 @@ class RegressorBase:
             Single energy distance if K=1, otherwise list of energy distances.
         p or p_lst : float or list of float
             Single p value if K=1, otherwise list of p values.
+        overfit or overfit_lst : bool or list of bool
+            Only with `two_tailed`: True when the synthetic sample lies in the
+            lower tail of the permutation null at level `alpha`.
         Notes
         ------
         If M is larger than the number of data points, M is set to the number of data points, and a warning is issued.
@@ -351,7 +365,7 @@ class RegressorBase:
 
         obs = np.stack([x_obs, y_obs], axis=1)
 
-        E_lst, p_lst = [], []
+        E_lst, p_lst, overfit_lst = [], [], []
 
         for _ in range(K):
             x_obs_gen, y_obs_gen, _, _, _, _ = self.sample(
@@ -365,12 +379,18 @@ class RegressorBase:
 
             selected = np.random.choice(N_data, M, replace=False)
             gen = np.stack([x_obs_gen, y_obs_gen], axis=1)
-            E, p = energy_test(gen, obs[selected], permutations=permutations)
+            result = energy_test(
+                gen, obs[selected], permutations=permutations, two_tailed=two_tailed, alpha=alpha
+            )
+            E_lst.append(result[0])
+            p_lst.append(result[1])
+            if two_tailed:
+                overfit_lst.append(result[2])
 
-            E_lst.append(E)
-            p_lst.append(p)
-
-        return (E_lst[0], p_lst[0]) if K == 1 else (E_lst, p_lst)
+        result = (E_lst[0], p_lst[0]) if K == 1 else (E_lst, p_lst)
+        if two_tailed:
+            result = (*result, overfit_lst[0] if K == 1 else overfit_lst)
+        return result
 
 
 # TODO: cache x_ext, y_ext, w ?
