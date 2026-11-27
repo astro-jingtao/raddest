@@ -152,7 +152,9 @@ against the observed data:
 
 ```python
 D, p = regressor.ks_test((k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000)
-E, p, overfit = regressor.energy_test((k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000, permutations=200)
+E, p, overfit = regressor.energy_test(
+    (k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000, permutations=200
+)
 ```
 
 `energy_test` is two-tailed by default: `p` is small both when the synthetic
