@@ -146,6 +146,58 @@ def energy_distance_numpy(x: np.ndarray, y: np.ndarray) -> float:
     return float(2 * e_xy - e_xx - e_yy)
 
 
+_PERM_BLOCK_BYTES = 2**28
+# One block of permutations materializes three (block, n) arrays (the
+# permutation indices, the membership masks and the masks @ d product); the
+# block size keeps them together within this budget.
+
+
+def _energy_from_block_sums(
+    s_xx: np.ndarray, s_yy: np.ndarray, s_xy: np.ndarray, nx: int, ny: int
+) -> np.ndarray | np.float64:
+    """Energy distance(s) from the within- and cross-block distance sums."""
+    return 2 * s_xy / (nx * ny) - s_xx / nx**2 - s_yy / ny**2
+
+
+def _masked_energy_stats_numpy(d: np.ndarray, nx: int, masks: np.ndarray) -> np.ndarray:
+    """Energy distance of every membership mask row, via the mask quadratic form.
+
+    ``masks`` has shape ``(P, n_all)``; row ``p`` is 1 where the pooled point
+    joins the first sample (``nx`` ones). The three block sums of a row ``a``
+    are ``a @ d @ a``, ``a @ d @ (1 - a)`` and the remainder of ``d.sum()``,
+    so all rows cost one ``masks @ d`` matmul instead of a re-indexing of
+    ``d`` per permutation. Returns shape ``(P,)``.
+    """
+    n_all = d.shape[0]
+    left = masks @ d
+    s_xx = np.einsum("ij,ij->i", left, masks)
+    s_xy = np.einsum("ij,ij->i", left, 1.0 - masks)
+    s_yy = d.sum() - s_xx - 2 * s_xy
+    return _energy_from_block_sums(s_xx, s_yy, s_xy, nx, n_all - nx)
+
+
+def _permuted_energy_stats(
+    d: np.ndarray, nx: int, permutations: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Energy distances of ``permutations`` random splits of the pooled sample.
+
+    Each split is a random shuffle of the membership pattern (``nx`` ones,
+    rest zeros); the permutations are evaluated a block at a time so the
+    ``(block, n_all)`` masks and their ``masks @ d`` product stay within
+    ``_PERM_BLOCK_BYTES``.
+    """
+    n_all = d.shape[0]
+    block = max(1, _PERM_BLOCK_BYTES // (3 * 8 * n_all))
+    split = np.zeros(n_all)
+    split[:nx] = 1.0
+    stats = np.empty(permutations)
+    for start in range(0, permutations, block):
+        size = min(block, permutations - start)
+        masks = rng.permuted(np.broadcast_to(split, (size, n_all)), axis=1)
+        stats[start : start + size] = _masked_energy_stats_numpy(d, nx, masks)
+    return stats
+
+
 def _energy_test_full(
     x: np.ndarray,
     y: np.ndarray,
@@ -153,27 +205,23 @@ def _energy_test_full(
     permutations: int,
     rng: np.random.Generator,
 ) -> tuple[float, int]:
-    """Full-sample permutation loop on the precomputed pooled distance matrix.
+    """Full-sample permutation test on the precomputed pooled distance matrix.
 
     Returns the observed statistic and the number of permuted statistics at
     least as large.
     """
     nx = len(x)
     n_all = z.shape[0]
+    ny = n_all - nx
     d = cdist(z, z)
 
-    def stat_from_matrix(d_matrix: np.ndarray) -> float:
-        e_xx = d_matrix[:nx, :nx].sum() / nx**2
-        e_yy = d_matrix[nx:, nx:].sum() / (n_all - nx) ** 2
-        e_xy = d_matrix[:nx, nx:].sum() / (nx * (n_all - nx))
-        return 2 * e_xy - e_xx - e_yy
+    s_xx = d[:nx, :nx].sum()
+    s_yy = d[nx:, nx:].sum()
+    s_xy = d[:nx, nx:].sum()
+    test_stat = _energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny)
 
-    test_stat = stat_from_matrix(d)
-    count = 0
-    for _ in range(permutations):
-        idx = rng.permutation(n_all)
-        if stat_from_matrix(d[idx][:, idx]) >= test_stat:
-            count += 1
+    permuted = _permuted_energy_stats(d, nx, permutations, rng)
+    count = int(np.sum(permuted >= test_stat))
     return test_stat, count
 
 
@@ -224,9 +272,11 @@ def energy_test(
 ) -> tuple[float, float]:
     """Two-sample permutation test on the energy distance (numpy, jax-free).
 
-    The pooled distance matrix is computed once and each permutation only
-    re-indexes it, following the same algorithm as ``pted.pted`` with
-    ``two_tailed=False``: the p-value is the right-tail fraction
+    The pooled distance matrix is computed once; every permutation is a
+    membership mask and its statistic is the mask quadratic form
+    ``masks @ d``, evaluated a block of permutations per matmul (the same
+    statistic and permutation scheme as ``pted.pted`` with
+    ``two_tailed=False``): the p-value is the right-tail fraction
     ``(1 + #{permuted stats >= observed stat}) / (1 + permutations)``.
 
     With ``chunk_size``/``chunk_iter`` given, each energy distance (observed

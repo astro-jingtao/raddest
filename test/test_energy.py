@@ -7,11 +7,13 @@ from pted import pted as pted_fn
 from pted.utils import pted_chunk_numpy
 import pytest
 from scipy.spatial import KDTree
+from scipy.spatial.distance import cdist
 
 from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond
 from raddest.reg.energy import (
     _energy_distance_u_jax,
+    _masked_energy_stats_numpy,
     construct_energy_compare,
     construct_energy_compare_jax,
     construct_energy_loss,
@@ -130,6 +132,45 @@ class TestEnergyTest:
             energy_test(np.zeros((10, 2)), np.zeros((10, 3)))
         with pytest.raises(ValueError, match="NaN or Inf"):
             energy_test(np.full((10, 2), np.nan), np.zeros((10, 2)))
+
+    def test_masked_stats_match_reindexed_block_sums(self):
+        # the mask quadratic form and the block sums of the re-indexed matrix
+        # are the same statistic for the same split
+        x, y = make_samples(n_x=37, n_y=53, shift=0.3)
+        z = np.concatenate([x, y])
+        d = cdist(z, z)
+        split = np.zeros(len(z))
+        split[:37] = 1.0
+        masks = np.random.default_rng(1).permuted(np.broadcast_to(split, (20, len(z))), axis=1)
+        expected = []
+        for mask in masks:
+            sel = mask.astype(bool)
+            expected.append(
+                2 * d[np.ix_(sel, ~sel)].sum() / (37 * 53)
+                - d[np.ix_(sel, sel)].sum() / 37**2
+                - d[np.ix_(~sel, ~sel)].sum() / 53**2
+            )
+        np.testing.assert_allclose(
+            _masked_energy_stats_numpy(d, 37, masks), expected, rtol=RTOL_NUMPY, atol=1e-14
+        )
+
+    def test_masked_stat_of_observed_split_is_the_statistic(self):
+        x, y = make_samples(n_x=37, n_y=53, shift=0.3)
+        z = np.concatenate([x, y])
+        d = cdist(z, z)
+        m0 = np.zeros((1, len(z)))
+        m0[0, :37] = 1.0
+        assert _masked_energy_stats_numpy(d, 37, m0)[0] == pytest.approx(
+            energy_distance_numpy(x, y), rel=RTOL_NUMPY
+        )
+
+    def test_permutation_block_size_does_not_change_the_result(self, monkeypatch):
+        x, y = make_samples(n_x=300, n_y=400, shift=0.3)
+        res_one_block = energy_test(x, y, permutations=500, rng=np.random.default_rng(5))
+        monkeypatch.setattr(energy, "_PERM_BLOCK_BYTES", 2**16)
+        res_many_blocks = energy_test(x, y, permutations=500, rng=np.random.default_rng(5))
+        assert res_many_blocks[0] == pytest.approx(res_one_block[0], rel=RTOL_NUMPY)
+        assert res_many_blocks[1] == res_one_block[1]
 
 
 class TestEnergyTestChunked:
