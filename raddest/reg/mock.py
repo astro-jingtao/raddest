@@ -5,7 +5,7 @@ of axis flows."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import jax
 import numpy as np
@@ -34,6 +34,7 @@ def gen_xy_obs_prepare(
     y_transfer: Transfer | None = None,
     y_transfer_params: ArrayLike | None = None,
     return_numpy: bool = False,
+    on_short: Literal["truncate", "raise"] = "truncate",
 ) -> tuple[
     jax.Array | np.ndarray,
     jax.Array | np.ndarray,
@@ -44,7 +45,8 @@ def gen_xy_obs_prepare(
     """Draw the x sample and the y KDTree tables from the two flows.
 
     Returns (x_gen, x_err_gen, x_obs_gen, y_gen_kdt, y_err_gen_kdt), as numpy
-    arrays when return_numpy is set.
+    arrays when return_numpy is set. ``on_short`` is forwarded to both
+    :func:`raddest.x_xerr.gen_xobs_trans` draws.
     """
     x_min, x_max = x_range
     x_err_min, x_err_max = x_err_range
@@ -58,6 +60,7 @@ def gen_xy_obs_prepare(
         x_err_max=x_err_max,
         transfer=x_transfer,
         transfer_params=x_transfer_params,
+        on_short=on_short,
     )
 
     y_min, y_max = y_range
@@ -72,6 +75,7 @@ def gen_xy_obs_prepare(
         x_err_max=y_err_max,
         transfer=y_transfer,
         transfer_params=y_transfer_params,
+        on_short=on_short,
     )
 
     if return_numpy:

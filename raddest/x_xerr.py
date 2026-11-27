@@ -6,7 +6,7 @@ transform-aware sample generation."""
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Literal
 
 import jax
 from jax import grad, jit
@@ -483,10 +483,20 @@ def gen_xobs_trans(
     transfer: Transfer | None = None,
     transfer_params: ArrayLike | None = None,
     return_numpy: bool = False,
+    on_short: Literal["truncate", "raise"] = "truncate",
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
+    """Draw ``N`` in-range ``(x, x_err, x_obs)`` triples from a fitted flow.
+
+    ``2 N`` samples are drawn and filtered to the open range given by
+    ``x_min``, ``x_max``, ``x_err_min``, ``x_err_max`` (original variables);
+    the first ``N`` survivors are returned. When fewer than ``N`` samples
+    survive — more than half of the draws fell outside the range —
+    ``on_short`` decides: ``"truncate"`` returns the fewer points silently,
+    ``"raise"`` raises ValueError.
     """
-    Here x_min, x_max, xerr_min, xerr_max are for original varible (x, x_err)
-    """
+
+    if on_short not in ("truncate", "raise"):
+        raise ValueError(f"on_short must be 'truncate' or 'raise', not {on_short!r}")
 
     samples = flow.sample(2 * N, seed=0)
     u_all = samples["x_obs"].to_numpy()
@@ -500,6 +510,15 @@ def gen_xobs_trans(
     # We can have this because this is used to fit theta
     # The normalization constant do not affect results
     is_in_range = (x > x_min) & (x < x_max) & (x_err > x_err_min) & (x_err < x_err_max)
+
+    n_in_range = int(np.sum(is_in_range))
+    if on_short == "raise" and n_in_range < N:
+        raise ValueError(
+            f"Only {n_in_range} of the {2 * N} flow samples lie inside the range "
+            f"({x_min}, {x_max}) x ({x_err_min}, {x_err_max}); fewer than N = {N} points "
+            "remain. The flow samples run outside the configured range: refit the "
+            "flow or widen the range (or keep on_short='truncate' to accept fewer points)."
+        )
 
     x = x[is_in_range][:N]
     x_err = x_err[is_in_range][:N]
@@ -524,6 +543,7 @@ def gen_xobs_trans_log_rotation(
     x_err_max: float,
     transfer_params: ArrayLike,
     return_numpy: bool = False,
+    on_short: Literal["truncate", "raise"] = "truncate",
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """
     return:
@@ -539,6 +559,7 @@ def gen_xobs_trans_log_rotation(
         transfer=LogRotation(),
         transfer_params=transfer_params,
         return_numpy=return_numpy,
+        on_short=on_short,
     )
 
 
@@ -552,6 +573,7 @@ def gen_xobs_trans_neglogplus(
     x_err_max: float,
     transfer_params: ArrayLike,
     return_numpy: bool = False,
+    on_short: Literal["truncate", "raise"] = "truncate",
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """
     return:
@@ -567,6 +589,7 @@ def gen_xobs_trans_neglogplus(
         transfer=NegLogPlus(),
         transfer_params=transfer_params,
         return_numpy=return_numpy,
+        on_short=on_short,
     )
 
 
@@ -580,6 +603,7 @@ def gen_xobs_trans_neglogplus_xshift(
     x_err_max: float,
     transfer_params: ArrayLike,
     return_numpy: bool = False,
+    on_short: Literal["truncate", "raise"] = "truncate",
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """gen_xobs_trans with the NegLogPlusXShift transform:
     log(x/x_median + 1) + shift."""
@@ -595,6 +619,7 @@ def gen_xobs_trans_neglogplus_xshift(
         transfer=NegLogPlusXShift(),
         transfer_params=transfer_params,
         return_numpy=return_numpy,
+        on_short=on_short,
     )
 
 
@@ -608,6 +633,7 @@ def gen_xobs_trans_xshift_neglogplus(
     x_err_max: float,
     transfer_params: ArrayLike,
     return_numpy: bool = False,
+    on_short: Literal["truncate", "raise"] = "truncate",
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """gen_xobs_trans with the XShiftNegLogPlus transform:
     log((x + shift)/x_median + 1)."""
@@ -623,4 +649,5 @@ def gen_xobs_trans_xshift_neglogplus(
         transfer=XShiftNegLogPlus(),
         transfer_params=transfer_params,
         return_numpy=return_numpy,
+        on_short=on_short,
     )

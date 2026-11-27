@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from typing import Literal
 
 import jax.numpy as jnp
 import joblib
@@ -268,6 +269,7 @@ class FlowVI:
         x_err_min: float | None = None,
         x_err_max: float | None = None,
         return_numpy: bool = False,
+        on_short: Literal["truncate", "raise"] = "truncate",
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """
 
@@ -275,6 +277,10 @@ class FlowVI:
             x_gen: generated x values
             x_err_gen: generated x error values
             x_obs_gen: generated x observation values
+        on_short:
+            'truncate' (default) returns fewer than N points when fewer than N
+            of the 2N drawn samples lie inside the range; 'raise' raises
+            ValueError instead.
         """
 
         self.check_fit()
@@ -298,6 +304,7 @@ class FlowVI:
             transfer=self.transfer,
             transfer_params=self.transfer_params,
             return_numpy=return_numpy,
+            on_short=on_short,
         )
 
     def log_likelihood(

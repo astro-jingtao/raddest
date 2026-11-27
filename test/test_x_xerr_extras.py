@@ -4,6 +4,7 @@ import optax
 import pytest
 
 from raddest.api.flowvi import FlowVI
+from raddest.reg.mock import gen_xy_obs_prepare
 from raddest.transfer import NegLogPlus, XShiftNegLogPlus
 from raddest.x_xerr import (
     construct_x_xerr_w,
@@ -92,6 +93,71 @@ class TestGenXobsTransWrappers:
 
 
 @pytest.mark.slow
+class TestGenXobsTransOnShort:
+    """on_short: fewer than N of the 2N drawn samples inside the range."""
+
+    @staticmethod
+    def _narrow_x_max(xflow, q=0.2) -> float:
+        # a bound at a low quantile of the flow's x leaves about q * 2N < N samples
+        x_gen = xflow.sample(20000, return_numpy=True)[0]
+        return float(np.quantile(x_gen, q))
+
+    def test_truncate_is_the_default(self, tiny_flows):
+        xflow, _ = tiny_flows
+        x_max = self._narrow_x_max(xflow)
+        x, x_err, x_obs = xflow.sample(200, x_max=x_max, return_numpy=True)
+        assert 0 < len(x) < 200
+        assert len(x) == len(x_err) == len(x_obs)
+
+    def test_raise_mode(self, tiny_flows):
+        xflow, _ = tiny_flows
+        x_max = self._narrow_x_max(xflow)
+        with pytest.raises(ValueError, match="lie inside the range"):
+            xflow.sample(200, x_max=x_max, return_numpy=True, on_short="raise")
+        x, _, _ = xflow.sample(200, return_numpy=True, on_short="raise")
+        assert len(x) == 200
+
+    def test_invalid_mode(self, tiny_flows):
+        xflow, _ = tiny_flows
+        with pytest.raises(ValueError, match="on_short"):
+            xflow.sample(50, on_short="warn")
+
+    def test_wrappers_and_prepare_forward_the_mode(self, tiny_flows):
+        xflow, yflow = tiny_flows
+        x_max = self._narrow_x_max(xflow)
+        with pytest.raises(ValueError, match="lie inside the range"):
+            gen_xobs_trans_neglogplus(
+                xflow.flow,
+                100,
+                x_min=0.5,
+                x_max=x_max,
+                x_err_min=0,
+                x_err_max=0.5,
+                transfer_params=xflow.transfer_params,
+                on_short="raise",
+            )
+        ranges = {
+            "x_range": (0.5, x_max),
+            "x_err_range": (0, 0.5),
+            "y_range": (1.0, 45.0),
+            "y_err_range": (0, 3.0),
+        }
+        with pytest.raises(ValueError, match="lie inside the range"):
+            gen_xy_obs_prepare(xflow.flow, yflow.flow, n=100, on_short="raise", **ranges)
+        out = gen_xy_obs_prepare(
+            xflow.flow,
+            yflow.flow,
+            n=100,
+            x_transfer=xflow.transfer,
+            x_transfer_params=xflow.transfer_params,
+            y_transfer=yflow.transfer,
+            y_transfer_params=yflow.transfer_params,
+            return_numpy=True,
+            **ranges,
+        )
+        assert len(out[0]) < 100
+
+
 class TestFlowVIFitOptions:
     def test_skip_fitting_if_init_good(self):
         x_obs, x_err = make_data(200)
