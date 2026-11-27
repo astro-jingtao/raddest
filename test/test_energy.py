@@ -1,10 +1,10 @@
 import itertools
+import json
+import os
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from pted import pted as pted_fn
-from pted.utils import pted_chunk_numpy
 import pytest
 from scipy.spatial import KDTree
 from scipy.spatial.distance import cdist
@@ -37,13 +37,21 @@ def make_samples(seed=42, n_x=200, n_y=150, shift=0.0):
     return x, y
 
 
-class TestEnergyDistanceParity:
-    """Differential parity against the pted reference implementation."""
+# Reference statistics of the make_samples pairs, recorded from the reference
+# implementation the energy statistic was calibrated against (pted 1.4.1);
+# the header of the file carries the exact generating recipe.
+with open(os.path.join(os.path.dirname(__file__), "data", "energy_reference_pted.json")) as _f:
+    REFERENCE = json.load(_f)
 
-    def test_numpy_matches_pted_statistic(self):
+
+class TestEnergyDistanceParity:
+    """The statistic against the recorded reference values."""
+
+    def test_numpy_matches_reference_statistic(self):
         x, y = make_samples(shift=0.3)
-        t, _, _ = pted_fn(x, y, permutations=10, return_all=True)
-        assert energy_distance_numpy(x, y) == pytest.approx(t, rel=RTOL_NUMPY)
+        assert energy_distance_numpy(x, y) == pytest.approx(
+            REFERENCE["statistic_shift_0.3"], rel=RTOL_NUMPY
+        )
 
     def test_jax_matches_numpy(self):
         x, y = make_samples(shift=0.3)
@@ -54,15 +62,14 @@ class TestEnergyDistanceParity:
         )
         assert e_jax == pytest.approx(energy_distance_numpy(x, y), rel=RTOL_JAX, abs=1e-4)
 
-    def test_jax_matches_pted_same_distribution(self):
+    def test_jax_matches_reference_same_distribution(self):
         x, y = make_samples()
-        t, _, _ = pted_fn(x, y, permutations=10, return_all=True)
         e_jax = float(
             energy_distance_jax(
                 jnp.asarray(x, dtype=jnp.float32), jnp.asarray(y, dtype=jnp.float32)
             )
         )
-        assert e_jax == pytest.approx(t, rel=RTOL_JAX, abs=1e-4)
+        assert e_jax == pytest.approx(REFERENCE["statistic_shift_0.0"], rel=RTOL_JAX, abs=1e-4)
 
     def test_zero_for_identical_samples(self):
         x = np.random.default_rng(1).normal(size=(50, 2))
@@ -274,13 +281,13 @@ class TestEnergyTestTwoTailed:
 
 
 class TestEnergyTestChunked:
-    """Chunked estimation mode (pted's chunk_size/chunk_iter)."""
+    """Chunked estimation mode (chunk_size/chunk_iter)."""
 
     # Tolerances calibrated above the measured Monte-Carlo noise floor of the
     # chunk estimator (c=100, I=10 on n=200/150: bias ~+0.02, std ~0.016,
     # max observed |chunk - full| = 0.046).
     ABS_CHUNK_VS_FULL = 0.09
-    ABS_CHUNK_VS_PTED = 0.1
+    ABS_CHUNK_VS_REFERENCE = 0.1
 
     def test_chunk_covering_sample_reproduces_full_statistic(self):
         # With chunk_size >= max(N, M) and chunk_iter=1 every draw uses the
@@ -302,15 +309,17 @@ class TestEnergyTestChunked:
         )
         assert stat_chunk == pytest.approx(stat_full, abs=self.ABS_CHUNK_VS_FULL)
 
-    def test_chunk_matches_pted_chunk_algorithm(self):
+    def test_chunk_estimate_matches_recorded_reference(self):
         x, y = make_samples(shift=0.3)
         stat_ours, _ = energy_test(
             x, y, permutations=5, rng=np.random.default_rng(3), chunk_size=100, chunk_iter=10
         )
-        stat_pted, _ = pted_chunk_numpy(x, y, permutations=5, chunk_size=100, chunk_iter=10)
-        # Both are Monte-Carlo estimates of the same expected chunk statistic
-        # (bias included); the tolerance covers the two independent noise.
-        assert stat_ours == pytest.approx(stat_pted, abs=self.ABS_CHUNK_VS_PTED)
+        # Our estimate and the recorded reference estimate are two Monte-Carlo
+        # draws of the same expected chunk statistic (bias included); the
+        # tolerance covers the two independent noise.
+        assert stat_ours == pytest.approx(
+            REFERENCE["chunk_estimate_shift_0.3"], abs=self.ABS_CHUNK_VS_REFERENCE
+        )
 
     def test_chunk_retains_discriminating_power(self):
         x_same, y_same = make_samples(n_x=300, n_y=300)

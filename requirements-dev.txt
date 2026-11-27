@@ -1,17 +1,10 @@
 # Development and test dependencies (not needed to install or use raddest).
-# pted is the reference implementation the energy-distance parity tests run
-# against (raddest/reg/energy.py). A reference implementation is pinned to the
-# exact version the parity tests were calibrated against — its API AND numbers
-# are the contract. Checked against pted 2.0.0 (latest): it has no equivalent
-# of the chunked mode (pted_chunk_numpy, chunk_size/chunk_iter are gone; the
-# large-sample path became the landmark approximation, a different algorithm),
-# and the core statistic switched from the V form (self-distances included) to
-# the U form, so even the full-mode parity numbers would move — an upgrade
-# needs its own parity-test recalibration first.
+# The energy statistic is checked against recorded reference values in
+# test/data/energy_reference_pted.json (its header names the generator and
+# version), so the reference package itself is not a dependency here.
 pytest
 pytest-cov
 ruff
-pted==1.4.1
 # fitter.py imports ndtest unconditionally; it is not on PyPI.
 ndtest @ git+https://github.com/astro-jingtao/ndtest
 # git filter that normalizes *.ipynb on add (keep code+outputs); see README.

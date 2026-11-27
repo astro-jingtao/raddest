@@ -66,13 +66,13 @@ jobs:
         # installed). Everything therefore builds with --no-build-isolation
         # against the pre-installed tools: numpy, charset_normalizer, meson and
         # ninja for the f2py extension (meson backend on py3.12+ /
-        # setuptools>=74; the Fortran compiler comes from the runner image),
-        # and pted's hatchling build requirements. pip >= 25.3 rebuilds the
-        # direct-URL ndtest requirement from requirements-dev.txt even after the
-        # pre-install, so the last command must carry the flag too.
+        # setuptools>=74; the Fortran compiler comes from the runner image).
+        # pip >= 25.3 rebuilds the direct-URL ndtest requirement from
+        # requirements-dev.txt even after the pre-install, so the last command
+        # must carry the flag too.
         run: |
           python -m pip install --upgrade pip
-          pip install numpy setuptools wheel meson ninja charset_normalizer hatchling hatch-requirements-txt hatch-vcs
+          pip install numpy setuptools wheel meson ninja charset_normalizer
           pip install --no-build-isolation "ndtest @ git+https://github.com/astro-jingtao/ndtest"
           pip install --no-build-isolation -e . -r requirements-dev.txt
       - name: Run fast test subset

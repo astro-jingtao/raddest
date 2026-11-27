@@ -21,7 +21,7 @@ Three flavors are provided for the fitting optimizers:
   a whole parameter grid in one jax process — the GPU-parallel alternative to
   the multiprocess numpy path.
 
-The flavors are parity-tested against the ``pted`` package (see
+The flavors' statistics are checked against recorded reference values (see
 ``test/test_energy.py``).
 """
 
