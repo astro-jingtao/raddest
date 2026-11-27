@@ -116,6 +116,23 @@ class TestLogLinearEnergyPT:
         assert isinstance(overfit_bad, bool)
         assert overfit_bad is False
 
+    def test_grad_fit_reproducible_under_seed(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"N": 200, "n_step": 300, "check_per_step": 100}
+
+        p_a, h_a = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
+        p_b, h_b = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
+        p_c, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=1, **kw)
+        np.testing.assert_array_equal(p_a, p_b)
+        np.testing.assert_array_equal(h_a, h_b)
+        assert not np.allclose(p_a, p_c)
+
+        p_d, h_d = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, n_seeds=2, **kw)
+        assert p_d.shape == (3,)
+        assert len(h_d) == len(h_a)
+        with pytest.raises(ValueError, match="n_seeds"):
+            regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, n_seeds=0, **kw)
+
     def test_energy_test_weights_stay_one_tailed(self, fitted_regressors, monkeypatch):
         # the grid compare calls energy_test without the two-tailed option
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors

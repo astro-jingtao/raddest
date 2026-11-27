@@ -147,6 +147,26 @@ class TestLogLinearMLFit:
         )
         assert 0 < p1 <= 1
 
+    def test_seed_makes_sample_and_tests_reproducible(self, ml_regressor, obs_data):
+        x_obs, _, y_obs, _ = obs_data
+        params = (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
+
+        a = ml_regressor.sample(params, N=100, seed=1)
+        b = ml_regressor.sample(params, N=100, seed=1)
+        c = ml_regressor.sample(params, N=100, seed=2)
+        for u, v in zip(a, b):
+            np.testing.assert_array_equal(u, v)
+        assert not np.array_equal(np.asarray(a[0]), np.asarray(c[0]))
+
+        assert ml_regressor.ks_test(params, x_obs, y_obs, N=150, M=100, K=2, seed=5) == (
+            ml_regressor.ks_test(params, x_obs, y_obs, N=150, M=100, K=2, seed=5)
+        )
+        assert ml_regressor.energy_test(
+            params, x_obs, y_obs, N=150, M=100, K=2, permutations=50, seed=5
+        ) == ml_regressor.energy_test(
+            params, x_obs, y_obs, N=150, M=100, K=2, permutations=50, seed=5
+        )
+
     def test_ks_test_m_too_large_warns(self, ml_regressor, obs_data, capsys):
         x_obs, _, y_obs, _ = obs_data
         np.random.seed(3)

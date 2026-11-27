@@ -3,6 +3,7 @@ steps with parameter clipping, conditional generators, and KS comparators."""
 
 from __future__ import annotations
 
+import inspect
 from typing import Callable
 
 from jax import grad, jacrev, jit
@@ -276,9 +277,28 @@ def construct_log_likelihood(
     return log_likelihood, d_log_likelihood, dd_log_likelihood
 
 
+def _accepts_rng(func: Callable) -> bool:
+    """Whether ``func`` takes an ``rng`` (or ``**kwargs``) parameter."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    return "rng" in parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+    )
+
+
 def construct_generator_cond(func_x2y: Callable) -> Callable:
     """Build the conditional y generator: predict y from x, match each
-    prediction to the nearest KDTree y_err, and add that noise."""
+    prediction to the nearest KDTree y_err, and add that noise.
+
+    The generator takes an optional keyword ``rng`` (a numpy Generator) that
+    seeds both noise draws: it is handed to ``func_x2y`` when the scatter
+    function accepts an ``rng`` parameter (the library scatter functions in
+    :mod:`raddest.reg.mock` do) and it draws the observational noise. A
+    scatter function without ``rng`` keeps drawing from numpy's global RNG.
+    """
+    scatter_takes_rng = _accepts_rng(func_x2y)
 
     def generator_cond(
         x: ArrayLike,
@@ -288,6 +308,7 @@ def construct_generator_cond(func_x2y: Callable) -> Callable:
         *,
         y_min: float | None = None,
         y_max: float | None = None,
+        rng: np.random.Generator | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
         if y_min is None:
@@ -297,12 +318,18 @@ def construct_generator_cond(func_x2y: Callable) -> Callable:
 
         tree = KDTree(y_kdt.reshape(-1, 1))
 
-        y_pred = func_x2y(x, params)
+        if rng is not None and scatter_takes_rng:
+            y_pred = func_x2y(x, params, rng=rng)
+        else:
+            y_pred = func_x2y(x, params)
         y_pred = np.clip(y_pred, y_min, y_max)
         y_pred = np.nan_to_num(y_pred, nan=np.mean(y_kdt))  # nan to mean
         _, y_err_match_index = tree.query(y_pred.reshape(-1, 1))
         y_err_pred = y_err_kdt[y_err_match_index]
-        y_obs_pred = y_pred + np.random.normal(scale=y_err_pred)
+        if rng is not None:
+            y_obs_pred = y_pred + rng.normal(scale=y_err_pred)
+        else:
+            y_obs_pred = y_pred + np.random.normal(scale=y_err_pred)
 
         return y_pred, y_err_pred, y_obs_pred
 

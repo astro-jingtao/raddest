@@ -484,6 +484,7 @@ def gen_xobs_trans(
     transfer_params: ArrayLike | None = None,
     return_numpy: bool = False,
     on_short: Literal["truncate", "raise"] = "truncate",
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """Draw ``N`` in-range ``(x, x_err, x_obs)`` triples from a fitted flow.
 
@@ -493,12 +494,16 @@ def gen_xobs_trans(
     survive — more than half of the draws fell outside the range —
     ``on_short`` decides: ``"truncate"`` returns the fewer points silently,
     ``"raise"`` raises ValueError.
+
+    ``seed`` seeds both random draws (the flow sample and the Gaussian
+    observation noise); None draws fresh randomness.
     """
 
     if on_short not in ("truncate", "raise"):
         raise ValueError(f"on_short must be 'truncate' or 'raise', not {on_short!r}")
 
-    samples = flow.sample(2 * N, seed=0)
+    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+    samples = flow.sample(2 * N, seed=int(rng.integers(2**31 - 1)))
     u_all = samples["x_obs"].to_numpy()
     v_all = samples["x_err"].to_numpy()
 
@@ -523,7 +528,7 @@ def gen_xobs_trans(
     x = x[is_in_range][:N]
     x_err = x_err[is_in_range][:N]
 
-    x_obs = x + np.random.normal(0, x_err)
+    x_obs = x + rng.normal(0, x_err)
 
     if return_numpy:
         x = np.array(x)
@@ -544,6 +549,7 @@ def gen_xobs_trans_log_rotation(
     transfer_params: ArrayLike,
     return_numpy: bool = False,
     on_short: Literal["truncate", "raise"] = "truncate",
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """
     return:
@@ -560,6 +566,7 @@ def gen_xobs_trans_log_rotation(
         transfer_params=transfer_params,
         return_numpy=return_numpy,
         on_short=on_short,
+        seed=seed,
     )
 
 
@@ -574,6 +581,7 @@ def gen_xobs_trans_neglogplus(
     transfer_params: ArrayLike,
     return_numpy: bool = False,
     on_short: Literal["truncate", "raise"] = "truncate",
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """
     return:
@@ -590,6 +598,7 @@ def gen_xobs_trans_neglogplus(
         transfer_params=transfer_params,
         return_numpy=return_numpy,
         on_short=on_short,
+        seed=seed,
     )
 
 
@@ -604,6 +613,7 @@ def gen_xobs_trans_neglogplus_xshift(
     transfer_params: ArrayLike,
     return_numpy: bool = False,
     on_short: Literal["truncate", "raise"] = "truncate",
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """gen_xobs_trans with the NegLogPlusXShift transform:
     log(x/x_median + 1) + shift."""
@@ -620,6 +630,7 @@ def gen_xobs_trans_neglogplus_xshift(
         transfer_params=transfer_params,
         return_numpy=return_numpy,
         on_short=on_short,
+        seed=seed,
     )
 
 
@@ -634,6 +645,7 @@ def gen_xobs_trans_xshift_neglogplus(
     transfer_params: ArrayLike,
     return_numpy: bool = False,
     on_short: Literal["truncate", "raise"] = "truncate",
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """gen_xobs_trans with the XShiftNegLogPlus transform:
     log((x + shift)/x_median + 1)."""
@@ -650,4 +662,5 @@ def gen_xobs_trans_xshift_neglogplus(
         transfer_params=transfer_params,
         return_numpy=return_numpy,
         on_short=on_short,
+        seed=seed,
     )

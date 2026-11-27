@@ -16,6 +16,7 @@ import optax
 from pzflow import Flow
 
 from raddest.reg.energy import energy_test
+from raddest.reg.mock import spawn_rngs
 from raddest.transfer import Transfer
 from raddest.x_xerr import construct_nf_fit_func, construct_x_xerr_w, gen_xobs_trans, nf_fit_general
 
@@ -270,6 +271,7 @@ class FlowVI:
         x_err_max: float | None = None,
         return_numpy: bool = False,
         on_short: Literal["truncate", "raise"] = "truncate",
+        seed: int | np.random.Generator | None = None,
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """
 
@@ -281,6 +283,9 @@ class FlowVI:
             'truncate' (default) returns fewer than N points when fewer than N
             of the 2N drawn samples lie inside the range; 'raise' raises
             ValueError instead.
+        seed:
+            Seeds the flow draw and the observation noise; None draws fresh
+            randomness. Default is None.
         """
 
         self.check_fit()
@@ -305,6 +310,7 @@ class FlowVI:
             transfer_params=self.transfer_params,
             return_numpy=return_numpy,
             on_short=on_short,
+            seed=seed,
         )
 
     def log_likelihood(
@@ -350,6 +356,7 @@ class FlowVI:
         x_max: float | None = None,
         x_err_min: float | None = None,
         x_err_max: float | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float] | tuple[list[float], list[float]]:
         """
         Perform 2D-KS test.
@@ -374,6 +381,9 @@ class FlowVI:
             Minimum x error value for the generated data. Default is None.
         x_err_max : float, optional
             Maximum x error value for the generated data. Default is None.
+        seed : int, numpy.random.Generator or None, optional
+            Seeds each iteration's generated sample and observed-subset
+            selection; None draws fresh randomness. Default is None.
 
         Returns
         --------
@@ -398,8 +408,9 @@ class FlowVI:
             M = N_data
 
         D_lst, p_lst = [], []
+        rngs = spawn_rngs(seed, K) if seed is not None else [None] * K
 
-        for _ in range(K):
+        for rng in rngs:
             _, x_err_gen, x_obs_gen = self.sample(
                 N,
                 x_min=x_min,
@@ -407,9 +418,14 @@ class FlowVI:
                 x_err_min=x_err_min,
                 x_err_max=x_err_max,
                 return_numpy=True,
+                seed=rng,
             )
 
-            selected = np.random.choice(N_data, M, replace=False)
+            selected = (
+                rng.choice(N_data, M, replace=False)
+                if rng is not None
+                else np.random.choice(N_data, M, replace=False)
+            )
             D, p = ks2d2s(x_obs[selected], x_err[selected], x_obs_gen, x_err_gen)
 
             D_lst.append(D)
@@ -432,6 +448,7 @@ class FlowVI:
         x_max: float | None = None,
         x_err_min: float | None = None,
         x_err_max: float | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float, bool] | tuple[float, float] | tuple[list, list, list]:
         """Two-sample energy-distance test between the flow and the data.
 
@@ -473,6 +490,10 @@ class FlowVI:
             Minimum x error value for the generated data. Default is None.
         x_err_max : float, optional
             Maximum x error value for the generated data. Default is None.
+        seed : int, numpy.random.Generator or None, optional
+            Seeds each iteration's generated sample, observed-subset
+            selection, and permutation draws; None draws fresh randomness.
+            Default is None.
 
         Returns
         --------
@@ -504,8 +525,9 @@ class FlowVI:
             M = N_data
 
         E_lst, p_lst, overfit_lst = [], [], []
+        rngs = spawn_rngs(seed, K) if seed is not None else [None] * K
 
-        for _ in range(K):
+        for rng in rngs:
             _, x_err_gen, x_obs_gen = self.sample(
                 N,
                 x_min=x_min,
@@ -513,13 +535,23 @@ class FlowVI:
                 x_err_min=x_err_min,
                 x_err_max=x_err_max,
                 return_numpy=True,
+                seed=rng,
             )
 
-            selected = np.random.choice(N_data, M, replace=False)
+            selected = (
+                rng.choice(N_data, M, replace=False)
+                if rng is not None
+                else np.random.choice(N_data, M, replace=False)
+            )
             gen = np.stack([x_obs_gen, x_err_gen], axis=1)
             obs = np.stack([x_obs[selected], x_err[selected]], axis=1)
             result = energy_test(
-                gen, obs, permutations=permutations, two_tailed=two_tailed, alpha=alpha
+                gen,
+                obs,
+                permutations=permutations,
+                rng=rng,
+                two_tailed=two_tailed,
+                alpha=alpha,
             )
             E_lst.append(result[0])
             p_lst.append(result[1])

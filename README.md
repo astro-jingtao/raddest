@@ -71,6 +71,8 @@ regressor = LogLinearEnergyGrad(xflow, yflow)
 params_hat, loss_history = regressor.fit(x_obs, y_obs, jnp.asarray([k0, b0, sig0]), N=1000)
 ```
 
+`fit` fixes its whole synthetic sample by `seed` (default 0), so repeated fits are identical and the estimate targets a seed-specific value: the estimator's variance has a data part (scaling as `1 / M`) and a simulation part (scaling as `1 / (n_seeds * N)`). With few data, pass several `n_seeds` (independent synthetic samples whose losses are averaged; the cost per step grows linearly) or a large `N`. `sample`, `ks_test`, and `energy_test` (on the regressors and on `FlowVI`) take `seed` for reproducible draws.
+
 Both regressors also provide `energy_test(params, x_obs, y_obs)`, which evaluates the fitted model against the observed data with a fresh synthetic sample. It returns the energy distance, its two-tailed permutation p-value, and an overfit flag: True when the synthetic sample is closer to the data than random splits of the two are, which parameters fitted to this same data with the energy distance itself produce. `two_tailed=False` returns the one-tailed p-value (small only when the samples differ) without the flag. The same test is available for a fitted flow as `FlowVI.energy_test(x_obs, x_err)`. Each evaluation costs `O((N + M)^2 * permutations)`; reduce `N` or `permutations` for large datasets.
 
 ## Development

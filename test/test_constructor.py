@@ -20,6 +20,7 @@ from raddest.reg.constructor import (
 )
 from raddest.reg.energy import construct_energy_compare
 from raddest.reg.func_jax import saturated_linear_smooth_jax as func_jax_saturated
+from raddest.reg.mock import loglinear_scatter
 
 
 def make_1d_data(n=50, n_ext=7, seed=0):
@@ -195,6 +196,24 @@ class TestPiecewiseParse:
 
 
 class TestGeneratorCond:
+    def test_rng_seeds_both_noise_draws(self):
+        args = (np.linspace(1, 3, 60), np.linspace(5, 40, 100), np.full(100, 0.5))
+        # the library scatter takes rng: scatter and observation noise are seeded
+        gen_cond = construct_generator_cond(loglinear_scatter)
+        a = gen_cond(*args, (2.0, 0.5, 0.1), rng=np.random.default_rng(3))
+        b = gen_cond(*args, (2.0, 0.5, 0.1), rng=np.random.default_rng(3))
+        c = gen_cond(*args, (2.0, 0.5, 0.1), rng=np.random.default_rng(4))
+        np.testing.assert_array_equal(a[0], b[0])
+        np.testing.assert_array_equal(a[2], b[2])
+        assert not np.array_equal(a[0], c[0])
+        assert not np.array_equal(a[2], c[2])
+        # a scatter without rng keeps its own (global) noise source; the
+        # observation noise still follows rng
+        gen_cond = construct_generator_cond(lambda x, params: params[0] * x + params[1])
+        d = gen_cond(*args, (3.0, 1.0, 0.0), rng=np.random.default_rng(3))
+        e = gen_cond(*args, (3.0, 1.0, 0.0), rng=np.random.default_rng(3))
+        np.testing.assert_array_equal(d[2], e[2])
+
     def test_nan_clip_and_match(self):
         func_x2y = lambda x, params: params[0] * x + params[1]  # noqa: E731
         generator_cond = construct_generator_cond(func_x2y)

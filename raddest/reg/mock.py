@@ -20,6 +20,17 @@ if TYPE_CHECKING:
     from pzflow import Flow
 
 
+def spawn_rngs(seed: int | np.random.Generator | None, n: int) -> list[np.random.Generator]:
+    """``n`` independent generators from a seed, a generator, or None.
+
+    An int or None goes through ``np.random.SeedSequence(seed).spawn(n)``;
+    a generator is advanced by ``n`` integer draws that seed the children.
+    """
+    if isinstance(seed, np.random.Generator):
+        return [np.random.default_rng(s) for s in seed.integers(0, 2**32, size=n)]
+    return [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(n)]
+
+
 def gen_xy_obs_prepare(
     flowx: Flow,
     flowy: Flow,
@@ -35,6 +46,7 @@ def gen_xy_obs_prepare(
     y_transfer_params: ArrayLike | None = None,
     return_numpy: bool = False,
     on_short: Literal["truncate", "raise"] = "truncate",
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[
     jax.Array | np.ndarray,
     jax.Array | np.ndarray,
@@ -46,8 +58,10 @@ def gen_xy_obs_prepare(
 
     Returns (x_gen, x_err_gen, x_obs_gen, y_gen_kdt, y_err_gen_kdt), as numpy
     arrays when return_numpy is set. ``on_short`` is forwarded to both
-    :func:`raddest.x_xerr.gen_xobs_trans` draws.
+    :func:`raddest.x_xerr.gen_xobs_trans` draws; ``seed`` seeds both draws
+    through two independent child generators (None draws fresh randomness).
     """
+    rng_x, rng_y = spawn_rngs(seed, 2)
     x_min, x_max = x_range
     x_err_min, x_err_max = x_err_range
 
@@ -61,6 +75,7 @@ def gen_xy_obs_prepare(
         transfer=x_transfer,
         transfer_params=x_transfer_params,
         on_short=on_short,
+        seed=rng_x,
     )
 
     y_min, y_max = y_range
@@ -76,6 +91,7 @@ def gen_xy_obs_prepare(
         transfer=y_transfer,
         transfer_params=y_transfer_params,
         on_short=on_short,
+        seed=rng_y,
     )
 
     if return_numpy:
@@ -87,19 +103,29 @@ def gen_xy_obs_prepare(
     return x_gen, x_err_gen, x_obs_gen, y_gen_kdt, y_err_gen_kdt
 
 
-def loglinear_scatter(x: ArrayLike, params: ArrayLike) -> np.ndarray:
-    """Draw y ~ 10^(k log10 x + b + N(0, sig)) for params = (k, b, sig)."""
+def loglinear_scatter(
+    x: ArrayLike, params: ArrayLike, rng: np.random.Generator | None = None
+) -> np.ndarray:
+    """Draw y ~ 10^(k log10 x + b + N(0, sig)) for params = (k, b, sig).
+
+    The noise comes from ``rng`` when given, else from numpy's global RNG.
+    """
     k, b, sig = params
-    return np.power(10, k * np.log10(x) + b + np.random.normal(scale=sig, size=x.shape))
+    eps = rng.standard_normal(x.shape) if rng is not None else np.random.normal(size=x.shape)
+    return np.power(10, k * np.log10(x) + b + sig * eps)
 
 
 loglinear_generator_cond = construct_generator_cond(loglinear_scatter)
 
 
-def linear_scatter(x: ArrayLike, params: ArrayLike) -> np.ndarray:
-    """Draw y ~ k x + b + N(0, sig) for params = (k, b, sig)."""
+def linear_scatter(
+    x: ArrayLike, params: ArrayLike, rng: np.random.Generator | None = None
+) -> np.ndarray:
+    """Draw y ~ k x + b + N(0, sig) for params = (k, b, sig); ``rng`` as in
+    :func:`loglinear_scatter`."""
     k, b, sig = params
-    return k * x + b + np.random.normal(scale=sig, size=x.shape)
+    eps = rng.standard_normal(x.shape) if rng is not None else np.random.normal(size=x.shape)
+    return k * x + b + sig * eps
 
 
 linear_generator_cond = construct_generator_cond(linear_scatter)
@@ -108,10 +134,15 @@ linear_generator_cond = construct_generator_cond(linear_scatter)
 def loglinear_scatter_student_t(
     x: ArrayLike,
     params: ArrayLike,
+    rng: np.random.Generator | None = None,
 ) -> np.ndarray:
-    """Draw y ~ 10^(k log10 x + b + sig * t_df) for params = (k, b, df, sig)."""
+    """Draw y ~ 10^(k log10 x + b + sig * t_df) for params = (k, b, df, sig).
+
+    The noise comes from ``rng`` when given, else from scipy's global RNG.
+    """
     k, b, df, sig = params
-    return np.power(10, k * np.log10(x) + b + student_t.rvs(df, scale=sig, size=x.shape))
+    eps = rng.standard_t(df, size=x.shape) if rng is not None else student_t.rvs(df, size=x.shape)
+    return np.power(10, k * np.log10(x) + b + sig * eps)
 
 
 loglinear_generator_cond_student_t = construct_generator_cond(loglinear_scatter_student_t)

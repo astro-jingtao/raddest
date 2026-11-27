@@ -60,6 +60,7 @@ from raddest.reg.mock import (
     linear_scatter,
     loglinear_scatter,
     loglinear_scatter_student_t,
+    spawn_rngs,
 )
 
 if TYPE_CHECKING:
@@ -124,6 +125,7 @@ class RegressorBase:
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
         Generate N data points.
@@ -146,6 +148,10 @@ class RegressorBase:
         y_err_range : tuple of (float, float), optional
             Range (min, max) for y errors. Default is None.
             If None, y_err_range is set to [self.yflow.x_err_min, self.yflow.x_err_max].
+        seed : int, numpy.random.Generator or None, optional
+            Seeds every random draw of the synthetic sample (both flow draws,
+            their observation noise, the scatter, and the y observation
+            noise); None draws fresh randomness. Default is None.
 
         Returns
         --------
@@ -169,6 +175,7 @@ class RegressorBase:
             x_range, x_err_range, y_range, y_err_range
         )
 
+        rng_design, rng_scatter = spawn_rngs(seed, 2) if seed is not None else (None, None)
         x_gen, x_err_gen, x_obs_gen, y_gen_kdt, y_err_gen_kdt = gen_xy_obs_prepare(
             self.xflow.flow,
             self.yflow.flow,
@@ -182,10 +189,17 @@ class RegressorBase:
             y_transfer_params=self.yflow.transfer_params,
             n=N,
             return_numpy=True,
+            seed=rng_design,
         )
 
         y_gen, y_err_gen, y_obs_gen = self.generator_cond(
-            x_gen, y_gen_kdt, y_err_gen_kdt, params, y_min=y_range[0], y_max=y_range[-1]
+            x_gen,
+            y_gen_kdt,
+            y_err_gen_kdt,
+            params,
+            y_min=y_range[0],
+            y_max=y_range[-1],
+            rng=rng_scatter,
         )
 
         return x_obs_gen, y_obs_gen, x_err_gen, y_err_gen, x_gen, y_gen
@@ -203,6 +217,7 @@ class RegressorBase:
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float] | tuple[list[float], list[float]]:
         """
         Perform 2D-KS test with K times of iterations. N data points are generated, and M observed data points are selected for each iteration.
@@ -229,6 +244,9 @@ class RegressorBase:
             Range (min, max) for generating y values. Default is None.
         y_err_range : tuple of (float, float), optional
             Range (min, max) for generating y errors. Default is None.
+        seed : int, numpy.random.Generator or None, optional
+            Seeds each iteration's synthetic sample and observed-subset
+            selection; None draws fresh randomness. Default is None.
 
         Returns
         --------
@@ -257,8 +275,9 @@ class RegressorBase:
         # TODO: parallelize this loop
 
         D_lst, p_lst = [], []
+        rngs = spawn_rngs(seed, K) if seed is not None else [None] * K
 
-        for _ in range(K):
+        for rng in rngs:
             x_obs_gen, y_obs_gen, _, _, _, _ = self.sample(
                 params,
                 N=N,
@@ -266,9 +285,14 @@ class RegressorBase:
                 x_err_range=x_err_range,
                 y_range=y_range,
                 y_err_range=y_err_range,
+                seed=rng,
             )
 
-            selected = np.random.choice(N_data, M, replace=False)
+            selected = (
+                rng.choice(N_data, M, replace=False)
+                if rng is not None
+                else np.random.choice(N_data, M, replace=False)
+            )
             D, p = ks2d2s(x_obs[selected], y_obs[selected], x_obs_gen, y_obs_gen)
 
             D_lst.append(D)
@@ -292,6 +316,7 @@ class RegressorBase:
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float, bool] | tuple[float, float] | tuple[list, list, list]:
         """
         Run the energy two-sample test with K iterations between synthetic data
@@ -324,6 +349,10 @@ class RegressorBase:
             Two-tailed p-value plus the overfit flag. Default is True.
         alpha : float, optional
             Lower-tail level of the overfit flag. Default is 0.05.
+        seed : int, numpy.random.Generator or None, optional
+            Seeds each iteration's synthetic sample, observed-subset
+            selection, and permutation draws; None draws fresh randomness.
+            Default is None.
         x_range : tuple of (float, float), optional
             Range (min, max) for generating x values. Default is None.
             If None, the range is set from the flows (see `sample`).
@@ -366,8 +395,9 @@ class RegressorBase:
         obs = np.stack([x_obs, y_obs], axis=1)
 
         E_lst, p_lst, overfit_lst = [], [], []
+        rngs = spawn_rngs(seed, K) if seed is not None else [None] * K
 
-        for _ in range(K):
+        for rng in rngs:
             x_obs_gen, y_obs_gen, _, _, _, _ = self.sample(
                 params,
                 N=N,
@@ -375,12 +405,22 @@ class RegressorBase:
                 x_err_range=x_err_range,
                 y_range=y_range,
                 y_err_range=y_err_range,
+                seed=rng,
             )
 
-            selected = np.random.choice(N_data, M, replace=False)
+            selected = (
+                rng.choice(N_data, M, replace=False)
+                if rng is not None
+                else np.random.choice(N_data, M, replace=False)
+            )
             gen = np.stack([x_obs_gen, y_obs_gen], axis=1)
             result = energy_test(
-                gen, obs[selected], permutations=permutations, two_tailed=two_tailed, alpha=alpha
+                gen,
+                obs[selected],
+                permutations=permutations,
+                rng=rng,
+                two_tailed=two_tailed,
+                alpha=alpha,
             )
             E_lst.append(result[0])
             p_lst.append(result[1])
@@ -1388,7 +1428,8 @@ class RegressorEnergyGrad(RegressorBase):
         atol: float = 1e-4,
         rtol: float = 1e-4,
         check_per_step: int = 100,
-        seed: int = 0,
+        seed: int | np.random.Generator = 0,
+        n_seeds: int = 1,
         optimizer: optax.GradientTransformation | None = None,
         verbose: bool = False,
         x_range: tuple[float, float] | None = None,
@@ -1408,8 +1449,8 @@ class RegressorEnergyGrad(RegressorBase):
         params_0 : array_like
             Initial parameters.
         N : int, optional
-            Number of synthetic samples generated once and reused (with
-            fixed noise) throughout the optimization. Default is 1000.
+            Number of synthetic samples in each of the ``n_seeds`` fixed
+            designs. Default is 1000.
         lr : float, optional
             Learning rate of the default adam optimizer. Default is 1e-2.
         n_step : int, optional
@@ -1422,9 +1463,16 @@ class RegressorEnergyGrad(RegressorBase):
             Default is 1e-4.
         check_per_step : int, optional
             The convergence check runs every this many steps. Default is 100.
-        seed : int, optional
-            Seed of the fixed noise draws (scatter and observational).
-            Default is 0.
+        seed : int or numpy.random.Generator, optional
+            Seed of the whole synthetic side of every design: the two flow
+            draws with their observation noise, the scatter, and the y
+            observation noise. Default is 0.
+        n_seeds : int, optional
+            Number of independent synthetic designs (each drawn from
+            ``seed``) whose energy losses are averaged. The simulation part
+            of the estimator variance scales as ``1 / (n_seeds * N)`` and the
+            cost per step as ``n_seeds``; the data part scales as ``1 / M``.
+            Default is 1.
         optimizer : optax.GradientTransformation or None, optional
             Optimizer to use instead of the default `optax.adam(lr)`.
             Default is None.
@@ -1446,8 +1494,10 @@ class RegressorEnergyGrad(RegressorBase):
         params : ndarray
             Fitted parameters.
         loss_history : ndarray
-            Loss values recorded at every convergence check.
+            The averaged loss recorded at every convergence check.
         """
+        if n_seeds < 1:
+            raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
 
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
@@ -1456,33 +1506,42 @@ class RegressorEnergyGrad(RegressorBase):
             x_range, x_err_range, y_range, y_err_range
         )
 
-        x_gen, _, x_obs_gen, y_kdt, y_err_kdt = gen_xy_obs_prepare(
-            self.xflow.flow,
-            self.yflow.flow,
-            x_range=x_range,
-            x_err_range=x_err_range,
-            y_range=y_range,
-            y_err_range=y_err_range,
-            x_transfer=self.xflow.transfer,
-            x_transfer_params=self.xflow.transfer_params,
-            y_transfer=self.yflow.transfer,
-            y_transfer_params=self.yflow.transfer_params,
-            n=N,
-            return_numpy=True,
-        )
+        losses = []
+        rngs = spawn_rngs(seed, 2 * n_seeds)
+        for rng_design, rng_eps in zip(rngs[0::2], rngs[1::2]):
+            x_gen, _, x_obs_gen, y_kdt, y_err_kdt = gen_xy_obs_prepare(
+                self.xflow.flow,
+                self.yflow.flow,
+                x_range=x_range,
+                x_err_range=x_err_range,
+                y_range=y_range,
+                y_err_range=y_err_range,
+                x_transfer=self.xflow.transfer,
+                x_transfer_params=self.xflow.transfer_params,
+                y_transfer=self.yflow.transfer,
+                y_transfer_params=self.yflow.transfer_params,
+                n=N,
+                return_numpy=True,
+                seed=rng_design,
+            )
+            losses.append(
+                construct_energy_loss(
+                    self.func_x2y_jax,
+                    x_obs,
+                    y_obs,
+                    x_gen,
+                    x_obs_gen,
+                    y_kdt=y_kdt,
+                    y_err_kdt=y_err_kdt,
+                    y_min=y_range[0],
+                    y_max=y_range[1],
+                    seed=rng_eps,
+                )
+            )
 
-        loss = construct_energy_loss(
-            self.func_x2y_jax,
-            x_obs,
-            y_obs,
-            x_gen,
-            x_obs_gen,
-            y_kdt=y_kdt,
-            y_err_kdt=y_err_kdt,
-            y_min=y_range[0],
-            y_max=y_range[1],
-            seed=seed,
-        )
+        def loss_and_grad(params: jax.Array) -> tuple[jax.Array, jax.Array]:
+            values, grads = zip(*(loss.value_and_grad(params) for loss in losses))
+            return jnp.mean(jnp.stack(values), axis=0), jnp.mean(jnp.stack(grads), axis=0)
 
         params = jnp.asarray(params_0, dtype=jnp.float32)
         if optimizer is None:
@@ -1493,7 +1552,7 @@ class RegressorEnergyGrad(RegressorBase):
         params_old = params
 
         for i in range(n_step):
-            loss_value, grads = loss.value_and_grad(params)
+            loss_value, grads = loss_and_grad(params)
             updates, opt_state = optimizer.update(grads, opt_state, params)
             params = optax.apply_updates(params, updates)
 

@@ -138,12 +138,17 @@ params_hat, loss_history = regressor.fit(
 )
 ```
 
-The synthetic sample is generated differentiably from the parameters with
-fixed noise draws (seed via `seed=`), and adam minimizes the energy
-distance to the observed sample. `loss_history` holds the loss at every
+The synthetic sample is generated differentiably from the parameters with a
+fixed sample: `seed=` (default 0) fixes every draw (flow samples, noise), so
+repeated fits are identical and the estimate targets a seed-specific value.
+The estimator's variance has a data part scaling as `1 / M` and a simulation
+part scaling as `1 / (n_seeds * N)`: with few data pass several `n_seeds`
+(independent synthetic samples whose losses are averaged; the cost per step
+grows linearly) or a large `N`. adam minimizes the energy distance to the
+observed sample. `loss_history` holds the averaged loss at every
 `check_per_step` steps — a flat tail means convergence, a constant high
 loss means a bad start or a too-small `N`. There is no Hessian covariance
-here; propagate uncertainty by bootstrap if needed.
+here; propagate uncertainty by bootstrap over both the data and the seed.
 
 ## 6. Evaluation
 

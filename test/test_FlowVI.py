@@ -92,6 +92,26 @@ class TestFlowVIEnergyTest:
         assert overfit is True
 
 
+class TestFlowVITestsSeeded:
+    def test_sample_and_tests_reproducible_under_seed(self, tiny_flows, obs_data):
+        xflow, _ = tiny_flows
+        x_obs, x_err, _, _ = obs_data
+
+        a = xflow.sample(100, seed=4, return_numpy=True)
+        b = xflow.sample(100, seed=4, return_numpy=True)
+        c = xflow.sample(100, seed=5, return_numpy=True)
+        for u, v in zip(a, b):
+            np.testing.assert_array_equal(u, v)
+        assert not np.array_equal(a[0], c[0])
+
+        assert xflow.ks_test(x_obs, x_err, N=150, M=100, K=2, seed=5) == xflow.ks_test(
+            x_obs, x_err, N=150, M=100, K=2, seed=5
+        )
+        assert xflow.energy_test(
+            x_obs, x_err, N=150, M=100, K=2, permutations=50, seed=5
+        ) == xflow.energy_test(x_obs, x_err, N=150, M=100, K=2, permutations=50, seed=5)
+
+
 class TestFlowVILatent:
     """A flow raddest builds pins its latent distribution instead of inheriting pzflow's default."""
 
