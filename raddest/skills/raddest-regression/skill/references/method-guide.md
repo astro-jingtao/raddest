@@ -118,6 +118,16 @@ params_mean, params_std, res_arr = regressor.fit(
 Same grid machinery as the KS family; each grid point's weight is the
 one-tailed permutation p-value of the two-sample energy distance between
 generated and observed 2D points. `res_arr` rows are `(k, b, sig, E, p)`.
+
+Read the p-values with their floor in mind: a permutation p-value cannot
+fall below `1 / (permutations + 1)`, so every grid point far from the optimum
+shares the same p and carries no information as a weight — the weights
+discriminate only inside the window around the optimum where p stays above
+the floor, and `params_std` is a width within that window, not a confidence
+interval. If the whole grid sits at the floor, widen nothing — the
+p-weighted mean is then just the grid's center; raise `permutations` or use
+the gradient fitter (next section), which minimizes the statistic itself and
+keeps its full discrimination.
 The p-value resolution is `1 / (1 + permutations)`; each point costs
 O((N + M)^2 × permutations), so lower `N` or `permutations` first when the
 grid is large.
