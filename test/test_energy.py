@@ -1,6 +1,7 @@
 import itertools
 import json
 import os
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -236,6 +237,32 @@ class TestEnergyTestTwoTailed:
             energy_test(x, y, two_tailed=True, alpha=1.0)
         energy_test(x, y, alpha=1.0)  # unused one-tailed: accepted
 
+    def test_too_few_permutations_for_alpha_warns(self, monkeypatch):
+        x, y = make_samples(n_x=20, n_y=20)
+        # the smallest lower-tail p-value is 1 / (1 + P): at alpha = 0.05 the
+        # flag can fire from P = 19 on; below that it cannot, even when every
+        # permuted statistic is larger, and a warning says so
+        self._force_permuted(monkeypatch, [5.0] * 30)
+        with pytest.warns(UserWarning, match=r"permutations=18 .*>= 19"):
+            _, _, overfit = energy_test(
+                x, y, permutations=18, two_tailed=True, rng=np.random.default_rng(0)
+            )
+        assert overfit is False
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _, _, overfit = energy_test(
+                x, y, permutations=19, two_tailed=True, rng=np.random.default_rng(0)
+            )
+            assert overfit is True
+            # one-tailed mode computes no flag: no requirement on P
+            energy_test(x, y, permutations=1)
+        # the bound follows alpha: alpha = 0.1 needs P >= 9
+        with pytest.warns(UserWarning, match=r"permutations=8 .*>= 9"):
+            energy_test(x, y, permutations=8, two_tailed=True, alpha=0.1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            energy_test(x, y, permutations=9, two_tailed=True, alpha=0.1)
+
     def test_identical_samples_flag_overfit(self):
         x, _ = make_samples(n_x=120, n_y=120)
         stat, p, overfit = energy_test(
@@ -413,6 +440,14 @@ class TestEnergyTestJax:
         x, y = make_samples(n_x=20, n_y=20)
         with pytest.raises(ValueError, match="alpha"):
             energy_test_jax(x, y, two_tailed=True, alpha=0.0)
+
+    def test_two_tailed_too_few_permutations_warns(self):
+        x, y = make_samples(n_x=20, n_y=20)
+        with pytest.warns(UserWarning, match="permutations=18"):
+            energy_test_jax(x, y, permutations=18, two_tailed=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            energy_test_jax(x, y, permutations=19, two_tailed=True)
 
     def test_input_validation(self):
         with pytest.raises(ValueError, match="at least 2D"):

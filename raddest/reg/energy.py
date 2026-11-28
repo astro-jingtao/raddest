@@ -28,7 +28,9 @@ The flavors' statistics are checked against recorded reference values (see
 from __future__ import annotations
 
 from functools import partial
+import math
 from typing import Callable
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -279,9 +281,24 @@ def _assemble_pvalue(
     plus the overfit flag: the observed statistic lies in the lower tail of
     the permutation null at level ``alpha``, i.e. the lower-tail p-value
     ``(1 + count_le) / (1 + permutations)`` is at most ``alpha``.
+
+    The lower-tail p-value cannot fall below ``1 / (1 + permutations)``, so
+    the flag needs ``permutations >= 1 / alpha - 1`` to be able to fire at
+    all; fewer permutations draw a warning (the flag is then always False).
     """
     if not two_tailed:
         return float(test_stat), (1 + count_ge) / (1 + permutations)
+    if 1 / (1 + permutations) > alpha:
+        min_permutations = math.ceil(1 / alpha - 1)
+        if 1 / (1 + min_permutations) > alpha:
+            min_permutations += 1
+        warnings.warn(
+            f"permutations={permutations} cannot raise the overfit flag at "
+            f"alpha={alpha}: the smallest lower-tail p-value is "
+            f"1 / (1 + permutations) = {1 / (1 + permutations):.3g} > alpha. "
+            f"Use permutations >= {min_permutations}.",
+            stacklevel=3,
+        )
     q = min(2 * min(count_ge, count_le), permutations)
     p_value = (1 + q) / (1 + permutations)
     overfit = (1 + count_le) / (1 + permutations) <= alpha
@@ -344,8 +361,10 @@ def energy_test(
         Two-tailed p-value plus the overfit flag instead of the one-tailed
         p-value. Default is False.
     alpha : float, optional
-        Lower-tail level of the overfit flag (two-tailed mode only). Default
-        is 0.05.
+        Lower-tail level of the overfit flag (two-tailed mode only). The
+        flag needs ``permutations >= 1 / alpha - 1`` (19 at the default
+        alpha); fewer permutations draw a UserWarning and the flag stays
+        False. Default is 0.05.
 
     Returns
     -------
@@ -363,6 +382,12 @@ def energy_test(
     ------
     ValueError
         If ``alpha`` is not strictly between 0 and 1 (two-tailed mode).
+
+    Warns
+    -----
+    UserWarning
+        In two-tailed mode, when ``permutations < 1 / alpha - 1``: the
+        lower-tail p-value cannot reach ``alpha``, so the flag cannot fire.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
@@ -473,8 +498,9 @@ def energy_test_jax(
         Two-tailed p-value plus the overfit flag, as in :func:`energy_test`.
         Default is False.
     alpha : float, optional
-        Lower-tail level of the overfit flag (two-tailed mode only). Default
-        is 0.05.
+        Lower-tail level of the overfit flag (two-tailed mode only); the
+        ``permutations >= 1 / alpha - 1`` requirement and its warning are as
+        in :func:`energy_test`. Default is 0.05.
 
     Returns
     -------

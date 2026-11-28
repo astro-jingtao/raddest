@@ -176,11 +176,12 @@ E, p, overfit = regressor.energy_test(
 sample differs from the data and when it is too similar, and `overfit` is True
 when the statistic lies in the lower tail at level `alpha` (default 0.05) — a
 flag raised by parameters fitted to this same data with the energy distance,
-so a goodness-of-fit p-value at such parameters is not a verdict. Pass
-`two_tailed=False` for the one-tailed p-value alone. `energy_test` also
-accepts `M` (subsample size of the observed data) and `K` (repeat count,
-returning lists). Prefer comparing p-values between candidate parameter sets
-over reading one absolute p-value as verdict.
+so a goodness-of-fit p-value at such parameters is not a verdict. The flag can
+only fire when `permutations >= 1 / alpha - 1` (19 at the default alpha);
+fewer permutations draw a warning. Pass `two_tailed=False` for the one-tailed
+p-value alone. `energy_test` also accepts `M` (subsample size of the observed
+data) and `K` (repeat count, returning lists). Prefer comparing p-values
+between candidate parameter sets over reading one absolute p-value as verdict.
 
 ## 7. Ranges
 
