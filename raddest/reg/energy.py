@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from functools import partial
 import math
-from typing import Callable
+from typing import Callable, NamedTuple
 import warnings
 
 import jax
@@ -927,6 +927,40 @@ class EnergyLoss:
         """``(loss, grad)`` of the energy distance with respect to ``params``."""
         return _energy_loss_value_and_grad(params, self._inputs, func_x2y_jax=self.func_x2y_jax)
 
+    def hessian(self, params: jax.Array) -> np.ndarray:
+        """Hessian of the loss with respect to ``params``, evaluated at
+        ``params`` and symmetrized (float32 autodiff leaves it asymmetric at
+        the 1e-4 level)."""
+        h = np.asarray(_energy_hessian(params, self._inputs, func_x2y_jax=self.func_x2y_jax))
+        return 0.5 * (h + h.T)
+
+    def scores(self, params: jax.Array) -> tuple[np.ndarray, np.ndarray]:
+        """Per-point scores of the loss gradient at ``params``: ``A`` ``(M, p)``
+        for the observed points and ``B`` ``(N, p)`` for the synthetic points
+        (the Hoeffding projection, see :func:`_energy_scores`)."""
+        a, b = _energy_scores_jit(params, self._inputs, func_x2y_jax=self.func_x2y_jax)
+        return np.asarray(a), np.asarray(b)
+
+    def sandwich(self, params: jax.Array) -> SandwichCovariance:
+        """:class:`SandwichCovariance` of the minimizer of this loss, evaluated
+        at ``params`` (pass the estimate itself)."""
+        a, b = self.scores(params)
+        return assemble_sandwich([self.hessian(params)], [a], [b])
+
+
+def _synthetic_points(
+    params: jax.Array, inputs: tuple[jax.Array, ...], *, func_x2y_jax: Callable
+) -> jax.Array:
+    """The synthetic 2D sample of :class:`EnergyLoss` at ``params``: ``(N, 2)``
+    points ``(x_obs_gen, y_obs_gen)``, see :class:`EnergyLoss` for the recipe."""
+    _, x_gen, x_obs_gen, eps_scatter, eps_obs, y_kdt, y_err_kdt, y_min, y_max, y_fill = inputs
+    y_pred = func_x2y_jax(x_gen, params, eps_scatter)
+    y_pred = jnp.clip(y_pred, y_min, y_max)
+    y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
+    y_err_matched = match_y_err_jax(y_pred, y_kdt, y_err_kdt)
+    y_obs_gen = y_pred + eps_obs * y_err_matched
+    return jnp.stack([x_obs_gen, y_obs_gen], axis=1)
+
 
 def _energy_loss(
     params: jax.Array,
@@ -935,20 +969,116 @@ def _energy_loss(
     func_x2y_jax: Callable,
 ) -> jax.Array:
     """The loss of :class:`EnergyLoss` over its fixed inputs (``EnergyLoss._inputs``)."""
-    obs_2d, x_gen, x_obs_gen, eps_scatter, eps_obs, y_kdt, y_err_kdt, y_min, y_max, y_fill = inputs
-    y_pred = func_x2y_jax(x_gen, params, eps_scatter)
-    y_pred = jnp.clip(y_pred, y_min, y_max)
-    y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
-    y_err_matched = match_y_err_jax(y_pred, y_kdt, y_err_kdt)
-    y_obs_gen = y_pred + eps_obs * y_err_matched
-    gen_2d = jnp.stack([x_obs_gen, y_obs_gen], axis=1)
-    return _energy_distance_u_jax(obs_2d, gen_2d)
+    return _energy_distance_u_jax(
+        inputs[0], _synthetic_points(params, inputs, func_x2y_jax=func_x2y_jax)
+    )
+
+
+def _energy_scores(
+    params: jax.Array,
+    inputs: tuple[jax.Array, ...],
+    *,
+    func_x2y_jax: Callable,
+) -> tuple[jax.Array, jax.Array]:
+    """Per-point scores of the loss gradient at ``params``: its Hoeffding
+    projection onto the observed points ``A`` ``(M, p)`` and onto the
+    synthetic points ``B`` ``(N, p)``.
+
+    The gradient is ``G = (1/M) sum_i a_i + (1/N) sum_j b_j + remainder`` up
+    to centering, with ``a_i = 2 d/dtheta [(1/N) sum_j d(x_i, y_j)]``, and
+    ``b_j`` the sum of the cross term's projection onto ``y_j``,
+    ``(2/M) sum_i w_ij J_j``, and the within-synthetic term's projection,
+    ``-(2/(N-1)) sum_{j' != j} u_jj' (J_j - J_j')`` — the factor 2 because
+    ``y_j`` sits in both slots of the order-2 U-statistic. Here
+    ``J_j = d y_j / d theta``, ``w_ij = d d(x_i, y_j) / d y_j`` and
+    ``u_jj' = d d(y_j, y_j') / d y_j`` (y coordinates only; the x coordinate
+    of the synthetic points is fixed). ``Var(G) = Cov(A) / M + Cov(B) / N``
+    to first order.
+
+    A pair whose squared distance falls to the ``_SQRT_FLOOR`` gets zero
+    weight, as in the loss gradient (the derivative of ``jnp.maximum`` is
+    zero on the floor branch). In float32 the squared-norm identity
+    cancels to zero for pairs closer than about 1e-2, so a few such pairs
+    occur at any sample size; the ratio ``dy / d`` would otherwise blow up
+    to ``dy / 1e-6`` there and dominate the score covariances.
+    """
+    obs_2d, x_gen, *_ = inputs
+    m, n = obs_2d.shape[0], x_gen.shape[0]
+    pts = _synthetic_points(params, inputs, func_x2y_jax=func_x2y_jax)
+    jac = jax.jacfwd(_synthetic_points, argnums=0)(params, inputs, func_x2y_jax=func_x2y_jax)[
+        :, 1, :
+    ]
+    y = pts[:, 1]
+    sq_xy = _jax_cdist_sq(obs_2d, pts)
+    w = jnp.where(
+        sq_xy > _SQRT_FLOOR,
+        (y[None, :] - obs_2d[:, 1][:, None]) / jnp.sqrt(jnp.maximum(sq_xy, _SQRT_FLOOR)),
+        0.0,
+    )
+    scores_data = (2.0 / n) * (w @ jac)
+    sq_yy = _jax_cdist_sq(pts, pts)
+    u = jnp.where(
+        sq_yy > _SQRT_FLOOR,
+        (y[:, None] - y[None, :]) / jnp.sqrt(jnp.maximum(sq_yy, _SQRT_FLOOR)),
+        0.0,
+    )
+    r = u.sum(axis=1)
+    scores_sim = (2.0 / m) * (w.sum(axis=0)[:, None] * jac) - (2.0 / (n - 1)) * (
+        r[:, None] * jac - u @ jac
+    )
+    return scores_data, scores_sim
 
 
 _energy_loss_jit = jax.jit(_energy_loss, static_argnames=("func_x2y_jax",))
 _energy_loss_value_and_grad = jax.jit(
     jax.value_and_grad(_energy_loss, argnums=0), static_argnames=("func_x2y_jax",)
 )
+_energy_hessian = jax.jit(jax.hessian(_energy_loss, argnums=0), static_argnames=("func_x2y_jax",))
+_energy_scores_jit = jax.jit(_energy_scores, static_argnames=("func_x2y_jax",))
+
+
+class SandwichCovariance(NamedTuple):
+    """Two-sample sandwich covariance of a minimum-energy-distance estimate.
+
+    ``cov = hessian^-1 (data + simulation) hessian^-1`` with ``data`` the part
+    of the gradient noise carried by the ``M`` observed points
+    (``hessian^-1 Cov(A) hessian^-1 / M``) and ``simulation`` the part carried
+    by the ``N`` synthetic points (``hessian^-1 Cov(B) hessian^-1 / N``), all
+    evaluated at the estimate.
+    """
+
+    cov: np.ndarray
+    data: np.ndarray
+    simulation: np.ndarray
+
+    @property
+    def std(self) -> np.ndarray:
+        """Standard errors, the square roots of the diagonal of ``cov``."""
+        return np.sqrt(np.diag(self.cov))
+
+
+def assemble_sandwich(
+    hessians: list[np.ndarray],
+    scores_data: list[np.ndarray],
+    scores_sim: list[np.ndarray],
+) -> SandwichCovariance:
+    """Assemble the sandwich of the loss averaged over ``n`` designs from the
+    per-design Hessians and score arrays.
+
+    The Hessian of the averaged loss is the average. Its gradient's data-side
+    score for observed point ``i`` is the average over designs of that point's
+    score (the data are shared by every design, so this part does not shrink
+    with ``n``); its simulation side behaves like one design of ``n N``
+    points, so that part scales as ``1 / n``.
+    """
+    n_designs = len(hessians)
+    hessian_inv = np.linalg.inv(np.mean(hessians, axis=0))
+    scores_data_avg = np.mean(np.stack(scores_data), axis=0)
+    omega_data = np.cov(scores_data_avg, rowvar=False, ddof=1) / scores_data_avg.shape[0]
+    omega_sim = sum(np.cov(b, rowvar=False, ddof=1) / b.shape[0] for b in scores_sim) / n_designs**2
+    data = hessian_inv @ omega_data @ hessian_inv
+    simulation = hessian_inv @ omega_sim @ hessian_inv
+    return SandwichCovariance(data + simulation, data, simulation)
 
 
 def construct_energy_loss(

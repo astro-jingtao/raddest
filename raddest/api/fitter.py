@@ -4,7 +4,7 @@ regressors for the flow-based (x, y) regression models."""
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, NamedTuple
 
 import emcee
 import jax
@@ -15,7 +15,7 @@ from ndtest.ksnd import ks2d2s
 import numpy as np
 from numpy.typing import ArrayLike
 import optax
-from scipy.stats import qmc, t as student_t_scipy
+from scipy.stats import norm as scipy_norm, qmc, t as student_t_scipy
 
 from raddest.api.utils import (
     to_each_piece_params as _to_each_piece_params,
@@ -44,6 +44,9 @@ from raddest.reg.constructor import (
     piecewise_linear_step_factory,
 )
 from raddest.reg.energy import (
+    EnergyLoss,
+    SandwichCovariance,
+    assemble_sandwich,
     construct_energy_compare,
     construct_energy_compare_jax,
     construct_energy_loss,
@@ -66,6 +69,38 @@ from raddest.reg.mock import (
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
+
+
+class BootstrapResult(NamedTuple):
+    """Replicates of :meth:`RegressorEnergyGrad.bootstrap`: the refitted
+    ``params`` ``(B, p)``, their ``std`` ``(p,)``, the normal interval
+    ``ci_lower``/``ci_upper`` around the estimate, the ``method`` used, and
+    ``n_unique`` ``(B,)`` — the number of distinct data points per replicate."""
+
+    params: np.ndarray
+    std: np.ndarray
+    ci_lower: np.ndarray
+    ci_upper: np.ndarray
+    method: str
+    n_unique: np.ndarray
+
+
+class EnergyConfidenceSet(NamedTuple):
+    """Result of :meth:`RegressorEnergyPT.confidence_set`: the grid points
+    ``params`` ``(G, p)`` with their energy statistic ``stat`` and one-tailed
+    permutation ``p``, the membership ``member`` (``p > alpha``), the axis
+    projections of the set (``lower``/``upper``, NaN where the set does not
+    reach an axis), ``censored`` per axis (the projection touches the grid
+    boundary), and ``empty`` (no member at all)."""
+
+    params: np.ndarray
+    stat: np.ndarray
+    p: np.ndarray
+    member: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    censored: np.ndarray
+    empty: bool
 
 
 class RegressorBase:
@@ -1146,6 +1181,77 @@ class RegressorGrid(RegressorBase):
 
         return gen_new_grid_refine_kwargs
 
+    def _prepare_grid_compare(
+        self,
+        x_obs: ArrayLike,
+        y_obs: ArrayLike,
+        *,
+        N: int,
+        seed: int | None,
+        x_range: tuple[float, float] | None,
+        x_err_range: tuple[float, float] | None,
+        y_range: tuple[float, float] | None,
+        y_err_range: tuple[float, float] | None,
+    ) -> tuple[Callable, Callable | None, int | None, int | None]:
+        """The setup shared by :meth:`fit` and :meth:`confidence_set`: the
+        synthetic-side inputs shared by every grid point, the backend's
+        compare callables, and the child seeds of the zoom-in and refinement
+        grid evaluations."""
+        x_obs = np.asarray(x_obs)
+        y_obs = np.asarray(y_obs)
+
+        x_range, x_err_range, y_range, y_err_range = self._set_range(
+            x_range, x_err_range, y_range, y_err_range, return_numpy=True
+        )
+
+        design_seed, grid_seed, refine_seed = child_seeds(seed, 3)
+
+        x_gen, _, x_obs_gen, y_kdt, y_err_kdt = gen_xy_obs_prepare(
+            self.xflow.flow,
+            self.yflow.flow,
+            x_range=x_range,
+            x_err_range=x_err_range,
+            y_range=y_range,
+            y_err_range=y_err_range,
+            x_transfer=self.xflow.transfer,
+            x_transfer_params=self.xflow.transfer_params,
+            y_transfer=self.yflow.transfer,
+            y_transfer_params=self.yflow.transfer_params,
+            n=N,
+            return_numpy=True,
+            seed=design_seed,
+        )
+
+        # Build the compare closure here, not as a module-level jax-using function:
+        # with the numpy backend each process in zoom_in_grid must not import
+        # jax or it will OOM.
+        compare = self.compare_constructor(
+            self.generator_cond,
+            x_gen,
+            x_obs_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            y_min=y_range[0],
+            y_max=y_range[1],
+        )
+
+        batch_compare = None
+        if self.backend == "jax":
+            batch_compare = self.compare_batch_constructor(
+                self.func_x2y_jax,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                y_min=y_range[0],
+                y_max=y_range[1],
+            )
+        return compare, batch_compare, grid_seed, refine_seed
+
     def fit(
         self,
         x_obs: ArrayLike,
@@ -1262,59 +1368,16 @@ class RegressorGrid(RegressorBase):
             gen_new_grid_refine_kwargs
         )
 
-        x_obs = np.asarray(x_obs)
-        y_obs = np.asarray(y_obs)
-
-        x_range, x_err_range, y_range, y_err_range = self._set_range(
-            x_range, x_err_range, y_range, y_err_range, return_numpy=True
-        )
-
-        design_seed, grid_seed, refine_seed = child_seeds(seed, 3)
-
-        x_gen, _, x_obs_gen, y_kdt, y_err_kdt = gen_xy_obs_prepare(
-            self.xflow.flow,
-            self.yflow.flow,
+        compare, batch_compare, grid_seed, refine_seed = self._prepare_grid_compare(
+            x_obs,
+            y_obs,
+            N=N,
+            seed=seed,
             x_range=x_range,
             x_err_range=x_err_range,
             y_range=y_range,
             y_err_range=y_err_range,
-            x_transfer=self.xflow.transfer,
-            x_transfer_params=self.xflow.transfer_params,
-            y_transfer=self.yflow.transfer,
-            y_transfer_params=self.yflow.transfer_params,
-            n=N,
-            return_numpy=True,
-            seed=design_seed,
         )
-
-        # Build the compare closure here, not as a module-level jax-using function:
-        # with the numpy backend each process in zoom_in_grid must not import
-        # jax or it will OOM.
-        compare = self.compare_constructor(
-            self.generator_cond,
-            x_gen,
-            x_obs_gen,
-            y_kdt,
-            y_err_kdt,
-            x_obs=x_obs,
-            y_obs=y_obs,
-            y_min=y_range[0],
-            y_max=y_range[1],
-        )
-
-        batch_compare = None
-        if self.backend == "jax":
-            batch_compare = self.compare_batch_constructor(
-                self.func_x2y_jax,
-                x_obs,
-                y_obs,
-                x_gen,
-                x_obs_gen,
-                y_kdt=y_kdt,
-                y_err_kdt=y_err_kdt,
-                y_min=y_range[0],
-                y_max=y_range[1],
-            )
 
         w_index = len(params_list) + 1
 
@@ -1430,6 +1493,8 @@ class RegressorEnergyGrad(RegressorBase):
     (reparameterized fixed noise) and the energy distance to the observed
     sample is minimized with an optax optimizer; see
     `raddest.reg.energy.construct_energy_loss` for the exact loss form.
+    :meth:`covariance` gives the sandwich covariance of the estimate and
+    :meth:`bootstrap` refits it on resampled data with a fresh synthetic side.
     """
 
     def __init__(
@@ -1527,6 +1592,62 @@ class RegressorEnergyGrad(RegressorBase):
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
 
+        losses = self._build_losses(
+            x_obs,
+            y_obs,
+            N=N,
+            seed=seed,
+            n_seeds=n_seeds,
+            x_range=x_range,
+            x_err_range=x_err_range,
+            y_range=y_range,
+            y_err_range=y_err_range,
+        )
+
+        def loss_and_grad(params: jax.Array) -> tuple[jax.Array, jax.Array]:
+            values, grads = zip(*(loss.value_and_grad(params) for loss in losses))
+            return jnp.mean(jnp.stack(values), axis=0), jnp.mean(jnp.stack(grads), axis=0)
+
+        params = jnp.asarray(params_0, dtype=jnp.float32)
+        if optimizer is None:
+            optimizer = optax.adam(lr)
+        opt_state = optimizer.init(params)
+
+        loss_history = []
+        params_old = params
+
+        for i in range(n_step):
+            loss_value, grads = loss_and_grad(params)
+            updates, opt_state = optimizer.update(grads, opt_state, params)
+            params = optax.apply_updates(params, updates)
+
+            if i % check_per_step == 0:
+                loss_history.append(float(loss_value))
+                if verbose:
+                    print(i, float(loss_value), np.asarray(params))
+                if (i > 0) and jnp.allclose(params, params_old, atol=atol, rtol=rtol):
+                    if verbose:
+                        print(f"converged, so stop with {i} iterations")
+                    break
+                params_old = params
+
+        return np.asarray(params), np.array(loss_history)
+
+    def _build_losses(
+        self,
+        x_obs: np.ndarray,
+        y_obs: np.ndarray,
+        *,
+        N: int,
+        seed: int | np.random.Generator,
+        n_seeds: int,
+        x_range: tuple[float, float] | None,
+        x_err_range: tuple[float, float] | None,
+        y_range: tuple[float, float] | None,
+        y_err_range: tuple[float, float] | None,
+    ) -> list[EnergyLoss]:
+        """The ``n_seeds`` synthetic designs of the fit (each drawn from a
+        child of ``seed``), each as an :class:`EnergyLoss` against the data."""
         x_range, x_err_range, y_range, y_err_range = self._set_range(
             x_range, x_err_range, y_range, y_err_range
         )
@@ -1563,35 +1684,208 @@ class RegressorEnergyGrad(RegressorBase):
                     seed=rng_eps,
                 )
             )
+        return losses
 
-        def loss_and_grad(params: jax.Array) -> tuple[jax.Array, jax.Array]:
-            values, grads = zip(*(loss.value_and_grad(params) for loss in losses))
-            return jnp.mean(jnp.stack(values), axis=0), jnp.mean(jnp.stack(grads), axis=0)
+    def covariance(
+        self,
+        x_obs: ArrayLike,
+        y_obs: ArrayLike,
+        params: ArrayLike,
+        *,
+        N: int = 1000,
+        seed: int | np.random.Generator = 0,
+        n_seeds: int = 1,
+        x_range: tuple[float, float] | None = None,
+        x_err_range: tuple[float, float] | None = None,
+        y_range: tuple[float, float] | None = None,
+        y_err_range: tuple[float, float] | None = None,
+    ) -> SandwichCovariance:
+        """Two-sample sandwich covariance of the fitted parameters.
 
-        params = jnp.asarray(params_0, dtype=jnp.float32)
-        if optimizer is None:
-            optimizer = optax.adam(lr)
-        opt_state = optimizer.init(params)
+        ``cov = H^-1 (S_data / M + S_sim / N) H^-1`` with ``H`` the Hessian of
+        the (averaged) energy loss at ``params``, ``S_data`` the covariance of
+        the per-point scores of the loss gradient over the ``M`` observed
+        points, and ``S_sim`` the same over the ``N`` synthetic points of a
+        design (the Hoeffding projection of the gradient, so the two parts are
+        the data-side and the simulation-side noise of the estimate). The
+        estimate's variance is the sum of a data part scaling as ``1 / M`` and
+        a simulation part scaling as ``1 / (n_seeds * N)``; the two are
+        returned separately. Evaluated at ``params`` — pass the estimate
+        itself, never the truth: along a nearly flat direction of the loss
+        the curvature away from the realized minimum is systematically smaller
+        and the estimate blows up.
 
-        loss_history = []
-        params_old = params
+        Parameters
+        ----------
+        x_obs, y_obs : array_like
+            The observed data the estimate was fitted to.
+        params : array_like
+            The fitted parameters.
+        N : int, optional
+            Number of synthetic points per design. Default is 1000.
+        seed : int or numpy.random.Generator, optional
+            Seed of the synthetic designs; the same ``seed``, ``N``, and
+            ``n_seeds`` as the fit evaluate the sandwich on the fitting
+            design. Default is 0.
+        n_seeds : int, optional
+            Number of synthetic designs averaged, as in :meth:`fit`. Default
+            is 1.
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
+            As in :meth:`fit`.
 
-        for i in range(n_step):
-            loss_value, grads = loss_and_grad(params)
-            updates, opt_state = optimizer.update(grads, opt_state, params)
-            params = optax.apply_updates(params, updates)
+        Returns
+        -------
+        SandwichCovariance
+            ``cov`` (the covariance matrix), ``data`` and ``simulation`` (its
+            two parts), and ``std`` (the standard errors).
+        """
+        if n_seeds < 1:
+            raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
+        x_obs = np.asarray(x_obs)
+        y_obs = np.asarray(y_obs)
+        losses = self._build_losses(
+            x_obs,
+            y_obs,
+            N=N,
+            seed=seed,
+            n_seeds=n_seeds,
+            x_range=x_range,
+            x_err_range=x_err_range,
+            y_range=y_range,
+            y_err_range=y_err_range,
+        )
+        params = jnp.asarray(params, dtype=jnp.float32)
+        scores = [loss.scores(params) for loss in losses]
+        return assemble_sandwich(
+            [loss.hessian(params) for loss in losses],
+            [a for a, _ in scores],
+            [b for _, b in scores],
+        )
 
-            if i % check_per_step == 0:
-                loss_history.append(float(loss_value))
-                if verbose:
-                    print(i, float(loss_value), np.asarray(params))
-                if (i > 0) and jnp.allclose(params, params_old, atol=atol, rtol=rtol):
-                    if verbose:
-                        print(f"converged, so stop with {i} iterations")
-                    break
-                params_old = params
+    def bootstrap(
+        self,
+        x_obs: ArrayLike,
+        y_obs: ArrayLike,
+        params: ArrayLike,
+        *,
+        B: int = 100,
+        method: str = "pairs",
+        N: int = 1000,
+        n_seeds: int = 1,
+        lr: float = 1e-2,
+        n_step: int = 10000,
+        atol: float = 1e-4,
+        rtol: float = 1e-4,
+        check_per_step: int = 100,
+        alpha: float = 0.05,
+        seed: int | np.random.Generator = 0,
+        verbose: bool = False,
+        x_range: tuple[float, float] | None = None,
+        x_err_range: tuple[float, float] | None = None,
+        y_range: tuple[float, float] | None = None,
+        y_err_range: tuple[float, float] | None = None,
+    ) -> BootstrapResult:
+        """Bootstrap the fitted parameters, refitting ``B`` times.
 
-        return np.asarray(params), np.array(loss_history)
+        Every replicate refits from ``params`` with a fresh synthetic side
+        (its own child seed of ``seed``: flow draws, scatter, observation
+        noise), so the replicate spread carries the simulation part of the
+        estimator's variance as well as its data part — an interval from
+        refits that keep one synthetic sample is an interval for that
+        sample's minimizer, not for the truth. The data of each replicate
+        come from ``method``: ``'pairs'`` resamples the ``M`` observed
+        ``(x, y)`` pairs with replacement (no model assumption; about 63% of
+        the points of a replicate are distinct); ``'parametric'`` draws a new
+        dataset of ``M`` pairs from the fitted model (:meth:`sample` at
+        ``params``; assumes the model and the flows describe the population).
+        The interval is the normal approximation ``params +/- z_(1 -
+        alpha/2) * std`` around the estimate. The replicates are returned
+        for other interval constructions, with one caveat: a ``'pairs'``
+        replicate distribution is centred on the dataset's pseudo-truth —
+        the estimate minus the simulation offset of the point fit's own
+        synthetic design, a shift of about one simulation standard error —
+        so a percentile interval read off the replicates directly is shifted
+        by that amount; recentre them first (add ``params -
+        replicates.mean(axis=0)``). ``'parametric'`` replicates are centred
+        on ``params`` by construction.
+
+        Parameters
+        ----------
+        x_obs, y_obs : array_like
+            The observed data the estimate was fitted to.
+        params : array_like
+            The fitted parameters; every refit starts here.
+        B : int, optional
+            Number of bootstrap replicates. Default is 100.
+        method : {'pairs', 'parametric'}, optional
+            How the replicate datasets are drawn. Default is 'pairs'.
+        N, n_seeds, lr, n_step, atol, rtol, check_per_step : optional
+            The :meth:`fit` settings of every refit (same defaults).
+        alpha : float, optional
+            Two-sided level of the interval. Default is 0.05.
+        seed : int or numpy.random.Generator, optional
+            Seed of the replicate draws (data and synthetic sides). Default
+            is 0.
+        verbose : bool, optional
+            Passed to the refits. Default is False.
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
+            As in :meth:`fit`.
+
+        Returns
+        -------
+        BootstrapResult
+            ``params`` ``(B, p)``: the refitted parameters; ``std`` ``(p,)``:
+            their standard deviation; ``ci_lower``/``ci_upper`` ``(p,)``: the
+            normal interval around ``params``; ``n_unique`` ``(B,)``: the
+            number of distinct data points of each replicate.
+        """
+        if method not in ("pairs", "parametric"):
+            raise ValueError(f"method must be 'pairs' or 'parametric', not {method!r}")
+        if B < 2:
+            raise ValueError(f"B must be at least 2, not {B}")
+        if not 0 < alpha < 1:
+            raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+        x_obs = np.asarray(x_obs)
+        y_obs = np.asarray(y_obs)
+        m = x_obs.size
+        params = np.asarray(params, dtype=float)
+        z = scipy_norm.ppf(1 - alpha / 2)
+
+        rngs = spawn_rngs(seed, B)
+        replicates = np.empty((B, params.size))
+        n_unique = np.empty(B, dtype=int)
+        for b, rng in enumerate(rngs):
+            if method == "pairs":
+                idx = rng.integers(0, m, size=m)
+                x_b, y_b = x_obs[idx], y_obs[idx]
+                n_unique[b] = np.unique(idx).size
+            else:
+                x_b, y_b, *_ = self.sample(params, m, seed=rng)
+                n_unique[b] = m
+            replicates[b], _ = self.fit(
+                x_b,
+                y_b,
+                params,
+                N=N,
+                lr=lr,
+                n_step=n_step,
+                atol=atol,
+                rtol=rtol,
+                check_per_step=check_per_step,
+                seed=rng,
+                n_seeds=n_seeds,
+                verbose=verbose,
+                x_range=x_range,
+                x_err_range=x_err_range,
+                y_range=y_range,
+                y_err_range=y_err_range,
+            )
+            if verbose:
+                print(f"bootstrap {b + 1}/{B}: {replicates[b]}")
+        std = replicates.std(axis=0, ddof=1)
+        return BootstrapResult(
+            replicates, std, params - z * std, params + z * std, method, n_unique
+        )
 
 
 class RegressorEnergyPT(RegressorGrid):
@@ -1685,6 +1979,106 @@ class RegressorEnergyPT(RegressorGrid):
             self.compare_batch_constructor = partial(
                 construct_energy_compare_jax, permutations=permutations, seed=seed
             )
+
+    def confidence_set(
+        self,
+        x_obs: ArrayLike,
+        y_obs: ArrayLike,
+        params_list: list,
+        *,
+        alpha: float = 0.05,
+        N: int = 1000,
+        num_process: int = 10,
+        seed: int | None = None,
+        x_range: tuple[float, float] | None = None,
+        x_err_range: tuple[float, float] | None = None,
+        y_range: tuple[float, float] | None = None,
+        y_err_range: tuple[float, float] | None = None,
+    ) -> EnergyConfidenceSet:
+        """Confidence set by inverting the energy permutation test on a grid.
+
+        Every grid point gets its own synthetic sample and its one-tailed
+        permutation p-value against the observed data (the grid evaluation of
+        :meth:`fit`, without zooming or refinement); the set is
+        ``{theta in the grid : p(theta) > alpha}``. It is exact under the
+        model: at the true parameters the synthetic sample and the data are
+        same-distributed and independent, so the p-value is uniform on its
+        grid and the truth falls outside the set with probability at most
+        ``alpha`` — no large-sample approximation, no refitting. What it
+        costs: the set is joint over all parameters, so its one-dimensional
+        axis projections (``lower``/``upper``) are marginal intervals that are
+        wider than an interval built for one parameter alone; it covers only
+        what the grid spans (``censored`` marks the axes whose projection
+        reaches the grid boundary — widen the grid there); the grid points
+        share the synthetic-side inputs, so p-values of neighbouring points
+        are correlated (each is exact on its own); and with ``permutations``
+        permutations no p-value falls below ``1 / (1 + permutations)``. A
+        slice through the estimate with the other parameters fixed is a
+        conditional set, not a confidence interval: use the projections.
+
+        Parameters
+        ----------
+        x_obs, y_obs : array_like
+            The observed data.
+        params_list : list
+            The grid, one 1-D array of values per parameter (as in
+            :meth:`fit`); span it around the estimate.
+        alpha : float, optional
+            Coverage level of the set. Default is 0.05.
+        N : int, optional
+            Number of synthetic points per grid point. Default is 1000.
+        num_process : int, optional
+            Worker processes of the numpy backend; ignored by the jax
+            backend. Default is 10.
+        seed : int or None, optional
+            Seed of the synthetic side (the shared inputs and, on the numpy
+            backend, every grid point's draws); None draws fresh randomness.
+            Default is None.
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
+            As in :meth:`fit`.
+
+        Returns
+        -------
+        EnergyConfidenceSet
+            ``params`` ``(G, p)`` with the statistic ``stat`` and p-value
+            ``p`` of every grid point, the membership ``member`` ``(G,)``,
+            the axis projections ``lower``/``upper`` ``(p,)`` (NaN on an axis
+            the set does not reach), ``censored`` ``(p,)``, and ``empty``.
+        """
+        if not 0 < alpha < 1:
+            raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+        compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
+            x_obs,
+            y_obs,
+            N=N,
+            seed=seed,
+            x_range=x_range,
+            x_err_range=x_err_range,
+            y_range=y_range,
+            y_err_range=y_err_range,
+        )
+        n_par = len(params_list)
+        res_arr = grid_search(
+            compare,
+            params_list,
+            self.parser,
+            num_process=num_process,
+            batch_func=batch_compare,
+            seed=grid_seed,
+        )
+        params, stat, p = res_arr[:, :n_par], res_arr[:, n_par], res_arr[:, n_par + 1]
+        member = (p > alpha).reshape([len(axis) for axis in params_list])
+        lower = np.full(n_par, np.nan)
+        upper = np.full(n_par, np.nan)
+        censored = np.zeros(n_par, dtype=bool)
+        empty = not member.any()
+        for j, axis in enumerate(params_list):
+            projection = member.any(axis=tuple(k for k in range(n_par) if k != j))
+            if projection.any():
+                lower[j] = np.min(axis[projection])
+                upper[j] = np.max(axis[projection])
+                censored[j] = bool(projection[0] or projection[-1])
+        return EnergyConfidenceSet(params, stat, p, member.ravel(), lower, upper, censored, empty)
 
 
 class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):

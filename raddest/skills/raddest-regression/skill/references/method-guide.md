@@ -157,8 +157,24 @@ part scaling as `1 / (n_seeds * N)`: with few data pass several `n_seeds`
 grows linearly) or a large `N`. adam minimizes the energy distance to the
 observed sample. `loss_history` holds the averaged loss at every
 `check_per_step` steps — a flat tail means convergence, a constant high
-loss means a bad start or a too-small `N`. There is no Hessian covariance
-here; propagate uncertainty by bootstrap over both the data and the seed.
+loss means a bad start or a too-small `N`.
+
+Uncertainty of a gradient fit, by question. The covariance matrix:
+`regressor.covariance(x_obs, y_obs, params_hat)` — the two-sample sandwich
+covariance (`data` and `simulation` parts returned separately), evaluated
+at the estimate, tens of milliseconds. Marginal intervals by refitting:
+`regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` —
+`B` refits on resampled data with a fresh synthetic side each time
+(`'pairs'`: resample the observed pairs; `'parametric'`: new data from the
+fitted model); use the returned normal interval around the estimate, not a
+percentile interval read off the pairs replicates (they are centred on the
+dataset's pseudo-truth, one simulation standard error from the estimate).
+The joint confidence set with its degeneracies:
+`LogLinearEnergyPT(xflow, yflow).confidence_set(x_obs, y_obs, params_list,
+alpha=0.05)` — the energy permutation test inverted on a grid around the
+estimate; take the axis projections as marginal intervals, widen the grid
+where `censored` is set, and do not read a slice through the estimate as an
+interval.
 
 ## 6. Evaluation
 

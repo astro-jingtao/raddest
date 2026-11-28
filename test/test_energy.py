@@ -13,6 +13,7 @@ from scipy.spatial.distance import cdist
 from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond
 from raddest.reg.energy import (
+    EnergyLoss,
     _energy_distance_u_jax,
     _masked_energy_stats_numpy,
     construct_energy_compare,
@@ -839,3 +840,137 @@ class TestConstructEnergyLoss:
 
         grads = jax.grad(loss)(jnp.asarray([3.0, 1.0, 0.6], dtype=jnp.float32))
         assert jnp.all(jnp.isfinite(grads))
+
+
+class TestEnergyLossScores:
+    """Per-point scores of the loss gradient: the closed form equals its
+    autodiff definition, the gradient is the data-score mean plus the
+    within-synthetic term, and the sandwich assembles from them."""
+
+    @staticmethod
+    def _loss() -> tuple[EnergyLoss, int, int]:
+        rng = np.random.default_rng(13)
+        n, m = 40, 50
+        x_gen = rng.uniform(1, 10, size=n)
+        x_obs_gen = x_gen + rng.normal(scale=0.1, size=n)
+        y_kdt = np.linspace(5, 50, 400)
+        y_err_kdt = np.full(400, 0.5)
+        x_obs = rng.uniform(1, 10, size=m)
+        y_obs = 3 * x_obs + 1 + rng.normal(scale=0.6, size=m)
+
+        def linear_jax(x, params, eps):
+            return params[0] * x + params[1] + params[2] * eps
+
+        return (
+            construct_energy_loss(
+                linear_jax,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                seed=0,
+            ),
+            n,
+            m,
+        )
+
+    @staticmethod
+    def _d(a: jax.Array, b: jax.Array) -> jax.Array:
+        return jnp.sqrt(jnp.maximum(energy._jax_cdist_sq(a, b), energy._SQRT_FLOOR))
+
+    def test_closed_form_matches_autodiff(self):
+        loss, n, m = self._loss()
+        params = jnp.asarray([3.0, 1.0, 0.6], dtype=jnp.float32)
+        inputs = loss._inputs
+        obs = inputs[0]
+        pts = lambda p: energy._synthetic_points(p, inputs, func_x2y_jax=loss.func_x2y_jax)  # noqa: E731
+
+        def a_one(p, xi):
+            return 2.0 * jnp.mean(self._d(xi[None, :], pts(p)))
+
+        a_ad = jax.vmap(lambda xi: jax.grad(a_one)(params, xi))(obs)
+
+        def b_one(p, j):
+            all_pts = pts(p)
+            cross = 2.0 * jnp.mean(self._d(all_pts[j][None, :], obs))
+            within = (n / (n - 1)) * 2.0 * jnp.mean(self._d(all_pts[j][None, :], all_pts))
+            return cross - within
+
+        b_ad = jax.vmap(lambda j: jax.grad(b_one)(params, j))(jnp.arange(n))
+        a, b = loss.scores(params)
+        assert a.shape == (m, 3)
+        assert b.shape == (n, 3)
+        # float32 accumulations differ between the vmapped gradient and the
+        # matrix form (and between platforms): 1e-3 relative
+        np.testing.assert_allclose(a, np.asarray(a_ad), rtol=1e-3, atol=2e-3)
+        np.testing.assert_allclose(b, np.asarray(b_ad), rtol=1e-3, atol=2e-3)
+        # a pair whose float32 squared distance cancels to the floor gets zero
+        # weight, as in the autodiff gradient: coordinates of order 1000 with
+        # a separation of 0.01 lose the squared distance in float32, and the
+        # ratio dy / 1e-6 would otherwise dominate the score
+        x_obs_t = np.array([1000.0, 1000.5, 1010.0, 1020.0])
+        y_obs_t = np.array([1000.0, 1001.0, 1010.0, 1020.0])
+        x_gen_t = np.array([1000.01, 1010.0, 1020.0])
+        x_obs_gen_t = np.array([1000.005, 1010.0, 1020.0])
+
+        def linear_jax(x, params, eps):
+            return params[0] * x + params[1] + params[2] * eps
+
+        loss_t = construct_energy_loss(
+            linear_jax,
+            x_obs_t,
+            y_obs_t,
+            x_gen_t,
+            x_obs_gen_t,
+            y_kdt=np.linspace(999.0, 1021.0, 20),
+            y_err_kdt=np.full(20, 0.1),
+            seed=0,
+        )
+        inputs = list(loss_t._inputs)
+        inputs[3] = inputs[3].at[0].set(0.0)  # no scatter on the touching point
+        loss_t._inputs = tuple(inputs)
+        a_t, b_t = loss_t.scores(jnp.asarray([1.0, 0.0, 1.0], dtype=jnp.float32))
+        # unmasked, the touching pair alone would contribute ~1e4 * |J| here
+        assert np.all(np.abs(a_t[0]) < 10 * np.abs(a_t[1:]).max(axis=0))
+        assert np.all(np.abs(b_t[0]) < 10 * np.abs(b_t[1:]).max(axis=0))
+
+    def test_gradient_is_data_score_mean_plus_within_term(self):
+        loss, n, _ = self._loss()
+        params = jnp.asarray([3.0, 1.0, 0.6], dtype=jnp.float32)
+        inputs = loss._inputs
+        pts = lambda p: energy._synthetic_points(p, inputs, func_x2y_jax=loss.func_x2y_jax)  # noqa: E731
+
+        def within(p):
+            d = self._d(pts(p), pts(p)) * (1.0 - jnp.eye(n, dtype=p.dtype))
+            return jnp.sum(d) / (n * (n - 1))
+
+        a, _ = loss.scores(params)
+        grad = loss.value_and_grad(params)[1]
+        np.testing.assert_allclose(
+            np.asarray(grad),
+            np.asarray(a).mean(axis=0) - np.asarray(jax.grad(within)(params)),
+            rtol=1e-4,
+            atol=1e-6,
+        )
+
+    def test_sandwich_assembles_from_the_pieces(self):
+        loss, n, m = self._loss()
+        params = jnp.asarray([3.0, 1.0, 0.6], dtype=jnp.float32)
+        sw = loss.sandwich(params)
+        assert sw.cov.shape == (3, 3)
+        np.testing.assert_allclose(sw.cov, sw.data + sw.simulation, rtol=1e-6)
+        np.testing.assert_allclose(sw.cov, sw.cov.T, rtol=1e-6)
+        assert np.all(np.linalg.eigvalsh(sw.cov) >= -1e-10)
+        assert np.all(np.diag(sw.data) > 0)
+        assert np.all(np.diag(sw.simulation) > 0)
+        np.testing.assert_allclose(sw.std, np.sqrt(np.diag(sw.cov)))
+        # manual assembly from the Hessian and the score covariances
+        h_inv = np.linalg.inv(loss.hessian(params))
+        a, b = loss.scores(params)
+        expected = (
+            h_inv @ (np.cov(a, rowvar=False, ddof=1) / m) @ h_inv
+            + h_inv @ (np.cov(b, rowvar=False, ddof=1) / n) @ h_inv
+        )
+        np.testing.assert_allclose(sw.cov, expected, rtol=1e-5)

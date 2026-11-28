@@ -474,3 +474,112 @@ class TestGridFitClipBounds:
         bounds = self._recorded_bounds(regressor, x_obs, y_obs, y_range=(2.0, 30.0))
 
         assert bounds == (2.0, 30.0)
+
+
+class TestEnergyGradCovariance:
+    def test_reproducible_parts_and_n_seeds(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"N": 150, "n_step": 200, "check_per_step": 100}
+        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
+        sw = regressor_grad.covariance(x_obs, y_obs, theta, N=150, seed=0)
+        assert sw.cov.shape == (3, 3)
+        np.testing.assert_allclose(sw.cov, sw.data + sw.simulation, rtol=1e-6)
+        assert np.all(np.linalg.eigvalsh(sw.cov) >= -1e-12)
+        assert np.all(np.diag(sw.data) > 0)
+        assert np.all(np.diag(sw.simulation) > 0)
+        np.testing.assert_allclose(sw.std, np.sqrt(np.diag(sw.cov)))
+        again = regressor_grad.covariance(x_obs, y_obs, theta, N=150, seed=0)
+        np.testing.assert_allclose(again.cov, sw.cov, rtol=1e-5)
+        with pytest.raises(ValueError, match="n_seeds"):
+            regressor_grad.covariance(x_obs, y_obs, theta, n_seeds=0)
+        # two averaged designs run through the same assembly: the first design
+        # is the n_seeds=1 one (child 0 of the seed), the second is new, and the
+        # simulation part is the sum of both designs' score covariances over
+        # 4 N (one design of 2 N points)
+        sw2 = regressor_grad.covariance(x_obs, y_obs, theta, N=150, seed=0, n_seeds=2)
+        np.testing.assert_allclose(sw2.cov, sw2.data + sw2.simulation, rtol=1e-6)
+        losses = regressor_grad._build_losses(
+            x_obs,
+            y_obs,
+            N=150,
+            seed=0,
+            n_seeds=2,
+            x_range=None,
+            x_err_range=None,
+            y_range=None,
+            y_err_range=None,
+        )
+        p32 = jnp.asarray(theta, dtype=jnp.float32)
+        sim_pieces = [loss.scores(p32)[1] for loss in losses]
+        h_inv = np.linalg.inv(np.mean([loss.hessian(p32) for loss in losses], axis=0))
+        expected_sim = (
+            h_inv @ (sum(np.cov(b, rowvar=False, ddof=1) / len(b) for b in sim_pieces) / 4) @ h_inv
+        )
+        np.testing.assert_allclose(sw2.simulation, expected_sim, rtol=1e-5)
+
+
+class TestEnergyGradBootstrap:
+    def test_pairs_and_parametric(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], N=100, n_step=300, seed=0)
+        kw = {"B": 3, "N": 100, "n_step": 500}
+        res = regressor_grad.bootstrap(x_obs, y_obs, theta, seed=1, **kw)
+        assert res.params.shape == (3, 3)
+        assert res.std.shape == (3,)
+        assert np.all(res.std > 0)
+        assert np.all(res.ci_lower < theta)
+        assert np.all(res.ci_upper > theta)
+        # a pairs resample keeps about 63% of the points distinct
+        assert np.all((res.n_unique > 0.5 * len(x_obs)) & (res.n_unique < len(x_obs)))
+        assert res.method == "pairs"
+        again = regressor_grad.bootstrap(x_obs, y_obs, theta, seed=1, **kw)
+        np.testing.assert_array_equal(res.params, again.params)
+        res_par = regressor_grad.bootstrap(x_obs, y_obs, theta, seed=1, method="parametric", **kw)
+        assert res_par.method == "parametric"
+        assert np.all(res_par.n_unique == len(x_obs))
+        assert not np.array_equal(res_par.params, res.params)
+        with pytest.raises(ValueError, match="method"):
+            regressor_grad.bootstrap(x_obs, y_obs, theta, method="wild", **kw)
+        with pytest.raises(ValueError, match="B must"):
+            regressor_grad.bootstrap(x_obs, y_obs, theta, **{**kw, "B": 1})
+        with pytest.raises(ValueError, match="alpha"):
+            regressor_grad.bootstrap(x_obs, y_obs, theta, alpha=1.0, **kw)
+
+
+class TestEnergyPTConfidenceSet:
+    PARAMS_LIST = [np.linspace(0.5, 3.5, 5), np.linspace(-0.5, 1.5, 5), np.linspace(0.02, 0.4, 5)]
+
+    def test_set_projections_and_censoring(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        truth = (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
+        kw = {"alpha": 0.05, "N": 200, "num_process": 2, "seed": 3}
+        cs = regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        assert cs.params.shape == (125, 3)
+        assert cs.member.shape == cs.stat.shape == cs.p.shape == (125,)
+        assert np.array_equal(cs.member, cs.p > 0.05)
+        assert not cs.empty
+        assert np.all(cs.lower <= cs.upper)
+        for j in range(3):
+            assert cs.lower[j] >= self.PARAMS_LIST[j][0]
+            assert cs.upper[j] <= self.PARAMS_LIST[j][-1]
+            assert cs.lower[j] <= truth[j] <= cs.upper[j]
+        # k and b are resolved well inside the grid; the scatter axis has
+        # little power here (the raw-scale test looks mostly at x), so the
+        # set may run to the lowest sig value — censored there is honest
+        assert not cs.censored[:2].any()
+        # reproducible under the seed on the numpy backend
+        again = regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        np.testing.assert_array_equal(cs.p, again.p)
+        # a grid narrower than the set is censored on every axis
+        narrow = [np.linspace(1.9, 2.1, 3), np.linspace(0.4, 0.6, 3), np.linspace(0.08, 0.12, 3)]
+        cs_narrow = regressor_pt.confidence_set(x_obs, y_obs, narrow, N=200, num_process=2, seed=3)
+        assert cs_narrow.censored.all()
+        with pytest.raises(ValueError, match="alpha"):
+            regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, alpha=1.0)
+
+    def test_jax_backend(self, fitted_regressors):
+        _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+        cs = regressor_pt_jax.confidence_set(x_obs, y_obs, self.PARAMS_LIST, N=200)
+        assert cs.params.shape == (125, 3)
+        assert np.array_equal(cs.member, cs.p > 0.05)
+        assert not cs.empty
