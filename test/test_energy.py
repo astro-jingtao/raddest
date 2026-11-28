@@ -407,12 +407,19 @@ class TestPermutationResolution:
 class TestFreshSeedsByDefault:
     """``seed=None`` (the default) draws fresh randomness on every use."""
 
-    def test_energy_test_jax_default_seed_is_fresh(self):
+    def test_energy_test_jax_default_seed_is_fresh(self, monkeypatch):
         x, y = make_samples(n_x=60, n_y=60)
-        stat_a, p_a = energy_test_jax(x, y, permutations=50)
-        stat_b, p_b = energy_test_jax(x, y, permutations=50)
-        assert stat_a == stat_b  # the statistic does not depend on the seed
-        assert p_a != p_b or p_a in (1 / 51, 1.0)  # identical only at the ends
+        # With 50 permutations the p-value takes 51 values and two
+        # independent draws of this sample collide on one of them about 8% of
+        # the time, so freshness is checked through the seeds the default
+        # resolves to (one per call) rather than by comparing the p-values.
+        seeds = iter([11, 12])
+        monkeypatch.setattr(energy, "fresh_seed", lambda: next(seeds))
+        unseeded = [energy_test_jax(x, y, permutations=50) for _ in range(2)]
+        seeded = [energy_test_jax(x, y, permutations=50, seed=s) for s in (11, 12)]
+        for (stat_u, p_u), (stat_s, p_s) in zip(unseeded, seeded):
+            assert stat_u == stat_s
+            assert p_u == p_s
         stat_c, p_c = energy_test_jax(x, y, permutations=50, seed=0)
         stat_d, p_d = energy_test_jax(x, y, permutations=50, seed=0)
         assert (stat_c, p_c) == (stat_d, p_d)

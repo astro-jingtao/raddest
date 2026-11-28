@@ -11,6 +11,7 @@ from pzflow import Flow
 
 from raddest.tools import (
     concat,
+    fresh_seed,
     get_ext_w,
     get_ext_w_2d,
     get_ext_w_2d_grid,
@@ -180,6 +181,10 @@ class TestSmallHelpers:
         u, v = transform_data(x, x_err, NegLogPlus(), [1.5, 0.1])
         assert u.shape == x.shape
         assert v.shape == x_err.shape
+
+    def test_fresh_seed_draws_a_new_value_every_call(self):
+        # 16 draws from 2**31 - 1 values collide with probability 6e-8
+        assert len({fresh_seed() for _ in range(16)}) == 16
 
 
 class TestQmcSeeds:
