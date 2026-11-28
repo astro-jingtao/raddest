@@ -28,8 +28,10 @@ Three flavors are provided for the fitting optimizers:
 
 The flavors' statistics are checked against recorded reference values (see
 ``test/test_energy.py``). The jax flavors compute in float32 — in float64
-only when jax's 64-bit mode is on and the inputs are float64 (see
-:func:`_jax_cdist_sq` for the float32 resolution and how to leave it).
+only when jax's 64-bit mode is on and the inputs are float64; the squared
+distances are exact to float32 rounding (:func:`_jax_cdist_sq`), so the
+float32 loss, Hessian and scores agree with the float64 evaluation of the
+same design to about 1e-5.
 """
 
 from __future__ import annotations
@@ -50,38 +52,37 @@ from raddest.tools import fresh_seed
 
 
 def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
-    """Pairwise squared Euclidean distances between rows of ``x`` and ``y``.
-
-    Uses the squared-norm identity
-    ``||x_i - y_j||^2 = ||x_i||^2 + ||y_j||^2 - 2 x_i . y_j``
-    to avoid materializing the ``(nx, ny, d)`` difference tensor.
+    """Pairwise squared Euclidean distances between rows of ``x`` and ``y``,
+    as the squared differences summed over the features.
 
     Notes
     -----
-    In float32 the identity cancels for near-coincident points: its absolute
-    error is about ``(||x||^2 + ||y||^2) * 2^-24``, so at coordinate scale
-    30 (error about 1e-4) a pair closer than 3e-3 computes to a squared
-    distance of 0 about two thirds of the time and a pair 1e-2 apart is off
-    by about 20%; the error is relative to the squared distance, so a pair
-    0.1 apart is off by about 1% and the cancellation is invisible at
-    ordinary separations. The functions built on it handle such pairs as
-    follows: the loss (:class:`EnergyLoss`) floors the distance and its
-    gradient gives the pair zero weight, the per-point scores are masked to
-    match, and the statistic carries the floored distance — with the float32
-    rounding of the whole computation, the jax statistic agrees with the
-    float64 numpy one to about 2e-4 relative at ``M = N = 1000``. Computing
-    in float64 needs jax's 64-bit mode, which the library does not switch on
-    for the user: set ``jax.config.update("jax_enable_x64", True)`` before
-    any jax array is created and pass float64 inputs; :func:`energy_distance_jax`,
+    The squared-norm identity ``||x_i||^2 + ||y_j||^2 - 2 x_i . y_j`` (one
+    matmul, no ``(nx, ny, d)`` tensor) cancels in float32 for near-coincident
+    points: its absolute error is about ``(||x||^2 + ||y||^2) * 2^-24``, so at
+    coordinate scale 30 (error about 1e-4) a pair closer than 3e-3 computes
+    to a squared distance of 0 about two thirds of the time and a pair 1e-2
+    apart is off by about 20%. The loss floors such a pair and its gradient
+    gives it zero weight, so the cancellation silently changes which pairs
+    count: on the example mock at ``M = 2000, N = 500`` the float32 Hessian
+    of :class:`EnergyLoss` under the identity deviates from the float64
+    evaluation of the same design by 3% (standard errors by 17%, the small
+    covariance entries by a factor of three), and at ``M = 400, N = 150`` by
+    2e-5; the difference form agrees with float64 to 1e-5 at both sizes and
+    is no slower (the Hessian takes 0.85 ms against 1.5 ms). Its cost is the
+    ``(nx, ny, d)`` tensor, ``d`` times the distance matrix, which XLA fuses
+    into the elementwise reduction; the planes of this package have
+    ``d = 2``. Computing in float64 still needs jax's 64-bit mode, which the
+    library does not switch on for the user: set
+    ``jax.config.update("jax_enable_x64", True)`` before any jax array is
+    created and pass float64 inputs; :func:`energy_distance_jax`,
     :func:`energy_test_jax`, and :class:`EnergyLoss` then compute in float64
     (3e-9 relative against the same reference; without the mode jax itself
     casts every array to float32). The jax grid backend
     (:func:`construct_energy_compare_jax`) always computes in float32,
     whatever the mode.
     """
-    x_sq = jnp.sum(x**2, axis=-1)
-    y_sq = jnp.sum(y**2, axis=-1)
-    return x_sq[:, None] + y_sq[None, :] - 2.0 * (x @ y.T)
+    return jnp.sum((x[:, None, :] - y[None, :, :]) ** 2, axis=-1)
 
 
 def _jax_cdist(x: jax.Array, y: jax.Array) -> jax.Array:
@@ -1459,7 +1460,7 @@ class EnergyLoss:
     def hessian(self, params: jax.Array) -> np.ndarray:
         """Hessian of the loss with respect to ``params``, evaluated at
         ``params`` and symmetrized (float32 autodiff leaves it asymmetric at
-        the 1e-4 level)."""
+        the 1e-8 level)."""
         h = np.asarray(_energy_hessian(params, self._inputs, func_x2y_jax=self.func_x2y_jax))
         return 0.5 * (h + h.T)
 
@@ -1529,10 +1530,10 @@ def _energy_scores(
 
     A pair whose squared distance falls to the ``_SQRT_FLOOR`` gets zero
     weight, as in the loss gradient (the derivative of ``jnp.maximum`` is
-    zero on the floor branch). In float32 the squared-norm identity
-    cancels to zero for pairs closer than about 1e-2, so a few such pairs
-    occur at any sample size; the ratio ``dy / d`` would otherwise blow up
-    to ``dy / 1e-6`` there and dominate the score covariances.
+    zero on the floor branch). The squared distances are exact
+    (:func:`_jax_cdist_sq`), so only a bitwise coincidence reaches the
+    floor; without the mask its ratio ``dy / d`` would blow up to
+    ``dy / 1e-6`` and dominate the score covariances.
     """
     obs_2d, x_gen, *_ = inputs
     m, n = obs_2d.shape[0], x_gen.shape[0]

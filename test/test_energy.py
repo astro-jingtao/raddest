@@ -465,14 +465,14 @@ class TestFloat64Route:
 
     def test_float32_by_default(self):
         # the suite runs with jax's 64-bit mode off: float64 input is
-        # computed in float32 and the squared-norm identity cancels for the
-        # near-coincident pair (30, 30) / (30.01, 30.01)
+        # computed in float32, exactly for the near-coincident pair
+        # (30, 30) / (30.01, 30.01) (the squared-norm identity cancelled here)
         assert not jax.config.jax_enable_x64
         assert energy._as_jax_float(np.zeros(3)).dtype == np.float32
         assert energy._as_jax_float(np.zeros(3, dtype=np.int64)).dtype == np.float32
         sq = energy._jax_cdist_sq(jnp.asarray([[30.0, 30.0]]), jnp.asarray([[30.01, 30.01]]))
         assert sq.dtype == np.float32
-        assert float(sq[0, 0]) != pytest.approx(2e-4, rel=1e-3)
+        assert float(sq[0, 0]) == pytest.approx(2e-4, rel=1e-3)
 
     def test_x64_mode_computes_in_float64(self):
         # jax's 64-bit mode must be on before jax is imported, so the check
@@ -600,7 +600,10 @@ class TestEnergyTestScale:
         stat_j, p_j = energy_test_jax(x, y, permutations=200, seed=3, scale="unit_variance")
         stat_je, p_je = energy_test_jax(x, y, permutations=200, seed=3, scale=1 / pooled_std)
         # the jax path takes the std of the float32 arrays: 1e-5 on the statistic
-        assert stat_j == pytest.approx(stat_je, rel=1e-5)
+        # float32 rounding of the statistic: the energy distance is a small
+        # difference of means of O(1) distances, which amplifies the 1e-7
+        # rounding of the two scale vectors (float32 std against float64)
+        assert stat_j == pytest.approx(stat_je, rel=5e-5)
         assert p_j == p_je
         np.testing.assert_allclose((np.concatenate([x, y]) / pooled_std).std(axis=0), 1.0)
 

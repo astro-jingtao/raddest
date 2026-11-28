@@ -662,8 +662,7 @@ class TestEnergyGradCovariance:
         expected_sim = (
             h_inv @ (sum(np.cov(b, rowvar=False, ddof=1) / len(b) for b in sim_pieces) / 4) @ h_inv
         )
-        # float32 scores: 1e-4
-        np.testing.assert_allclose(sw2.simulation, expected_sim, rtol=1e-4)
+        np.testing.assert_allclose(sw2.simulation, expected_sim, rtol=1e-5)
 
 
 class TestEnergyGradScale:
@@ -684,13 +683,12 @@ class TestEnergyGradScale:
         theta_c, history_c = reg.fit(x_obs, y_obs, self.P0, scale=[2.5, 2.5], **self.KW)
         np.testing.assert_allclose(theta_c, theta, rtol=1e-3, atol=1e-4)
         np.testing.assert_allclose(history_c[0], 2.5 * history[0], rtol=1e-5)
-        # the sandwich is invariant too; in float32 its Hessian carries about
-        # 1e-3 relative noise that the inverse amplifies, so the standard
-        # errors agree only to a few per cent (the exact statement is checked
-        # in float64 in test_energy.py)
+        # the sandwich is invariant too; the two fits end at estimates that
+        # differ by float32 rounding of the optimization path, and the
+        # sandwich's small entries are sensitive to a 1e-6 shift of the point
         cov = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1])
         cov_c = reg.covariance(x_obs, y_obs, theta_c, N=150, scale=[2.5, 2.5])
-        np.testing.assert_allclose(cov_c.std, cov.std, rtol=0.1)
+        np.testing.assert_allclose(cov_c.std, cov.std, rtol=0.03)
 
     def test_covariance_and_bootstrap_take_the_scale_explicitly(self, fitted_regressors):
         # the fit's scale is recorded but not reused: the default is no
