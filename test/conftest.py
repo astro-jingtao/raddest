@@ -26,6 +26,13 @@ os.environ["CUDA_VISIBLE_DEVICES"] = cuda_device_from_argv(sys.argv)
 # Full-device preallocation by default (exclusive-GPU runs); an externally
 # exported fraction wins so the suite can share a busy GPU.
 os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "1")
+# XLA's compile-time autotuner can pick different kernels in different GPU
+# processes, so a flow fitted in one process is not bitwise the same flow
+# fitted in the next (within one process it is, and on CPU it is); the session
+# fixtures' flows would then differ from run to run and feed the parity tests
+# a different input every time. Disabling the autotuner makes the fixture flows
+# identical across processes at no measurable cost; an exported XLA_FLAGS wins.
+os.environ.setdefault("XLA_FLAGS", "--xla_gpu_autotune_level=0")
 
 import jax.numpy as jnp
 import numpy as np
