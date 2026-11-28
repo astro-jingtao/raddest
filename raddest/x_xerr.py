@@ -309,6 +309,20 @@ def flow_params_init(
             & (x_err_shrink <= x_err_max)
         )
 
+        if not np.asarray(is_in_range).any():
+            x_obs_shrink, x_err_shrink = np.asarray(x_obs_shrink), np.asarray(x_err_shrink)
+            raise ValueError(
+                f"The '{guess_method}' shrinkage guess left none of the {x_obs_shrink.size} "
+                f"shrunken points inside the configured range, x in [{x_min}, {x_max}] and "
+                f"x_err in [{x_err_min}, {x_err_max}] (x_shrink spans "
+                f"[{x_obs_shrink.min():.3g}, {x_obs_shrink.max():.3g}], x_err_shrink "
+                f"[{x_err_shrink.min():.3g}, {x_err_shrink.max():.3g}]). The 'poisson' guess "
+                "infers x from x_err alone through the inverse of a sqrt scaling, "
+                "((x_err - b) / k)**2, so a fitted slope k near zero (errors that do not "
+                "scale with sqrt(x)) throws its values far out of range. Use "
+                "guess_method='gg' or 'auto', or widen the range."
+            )
+
         u, v = transform_data(
             x_obs_shrink[is_in_range], x_err_shrink[is_in_range], transfer, transfer_params
         )

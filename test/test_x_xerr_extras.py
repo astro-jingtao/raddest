@@ -338,6 +338,27 @@ class TestConstructXXerrWMethods:
         assert x_ext.shape == (2, 6)
 
 
+class TestFlowParamsInitRange:
+    def test_empty_in_range_set_names_the_cause(self, monkeypatch):
+        x_obs, x_err = make_data(50)
+
+        def far_out_of_range(x_obs, x_err, **kwargs):
+            return np.full_like(x_obs, 1e4), np.full_like(x_err, 1e4)
+
+        monkeypatch.setattr("raddest.x_xerr.shrink_data", far_out_of_range)
+        with pytest.raises(ValueError, match=r"none of the 50 shrunken points.*'poisson' guess"):
+            flow_params_init(
+                x_obs,
+                x_err,
+                x_min=0,
+                x_max=4,
+                x_err_min=0,
+                x_err_max=0.5,
+                guess_method="poisson",
+                n_pre=2,
+            )
+
+
 class TestFlowVIFitSeed:
     def test_seed_reaches_the_flow_fit(self, monkeypatch):
         x_obs, x_err = make_data(50)
