@@ -278,13 +278,20 @@ def construct_log_likelihood(
 
 
 def _accepts_rng(func: Callable) -> bool:
-    """Whether ``func`` takes an ``rng`` (or ``**kwargs``) parameter."""
+    """Whether ``func`` declares an ``rng`` parameter that a keyword can reach.
+
+    Only an explicit ``rng`` counts: a ``**kwargs`` scatter function is not
+    assumed to use the generator it might receive, so it keeps its own noise
+    source. A positional-only ``rng`` cannot be passed by keyword and does not
+    count either.
+    """
     try:
-        parameters = inspect.signature(func).parameters
+        parameter = inspect.signature(func).parameters.get("rng")
     except (TypeError, ValueError):
         return False
-    return "rng" in parameters or any(
-        p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
     )
 
 
@@ -294,9 +301,12 @@ def construct_generator_cond(func_x2y: Callable) -> Callable:
 
     The generator takes an optional keyword ``rng`` (a numpy Generator) that
     seeds both noise draws: it is handed to ``func_x2y`` when the scatter
-    function accepts an ``rng`` parameter (the library scatter functions in
+    function declares an ``rng`` parameter (the library scatter functions in
     :mod:`raddest.reg.mock` do) and it draws the observational noise. A
-    scatter function without ``rng`` keeps drawing from numpy's global RNG.
+    scatter function without an ``rng`` parameter — including one that only
+    accepts ``**kwargs`` — keeps drawing from numpy's global RNG; whether a
+    ``**kwargs`` function would use a generator it receives cannot be known
+    from its signature, so none is passed.
     """
     scatter_takes_rng = _accepts_rng(func_x2y)
 

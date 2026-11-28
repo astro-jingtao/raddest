@@ -214,6 +214,24 @@ class TestGeneratorCond:
         e = gen_cond(*args, (3.0, 1.0, 0.0), rng=np.random.default_rng(3))
         np.testing.assert_array_equal(d[2], e[2])
 
+    def test_kwargs_scatter_is_not_handed_the_rng(self):
+        args = (np.linspace(1, 3, 60), np.linspace(5, 40, 100), np.full(100, 0.5))
+
+        def scatter(x, params, **kwargs):
+            assert not kwargs, "a **kwargs scatter function must not receive the generator"
+            return params[0] * x + params[1] + np.random.normal(size=np.shape(x))
+
+        gen_cond = construct_generator_cond(scatter)
+        a = gen_cond(*args, (2.0, 0.5), rng=np.random.default_rng(3))
+        b = gen_cond(*args, (2.0, 0.5), rng=np.random.default_rng(3))
+        # the scatter noise is the function's own (global RNG): it differs
+        # between two calls with the same rng ...
+        assert not np.array_equal(a[0], b[0])
+        # ... while the observation noise follows rng (the matched errors are
+        # all 0.5, so the noise is the same draw; adding it to different
+        # predictions leaves rounding differences only)
+        np.testing.assert_allclose(a[2] - a[0], b[2] - b[0], rtol=1e-12, atol=1e-12)
+
     def test_nan_clip_and_match(self):
         func_x2y = lambda x, params: params[0] * x + params[1]  # noqa: E731
         generator_cond = construct_generator_cond(func_x2y)
