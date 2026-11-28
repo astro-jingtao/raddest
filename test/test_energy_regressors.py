@@ -615,7 +615,8 @@ class TestEnergyGradCovariance:
         expected_sim = (
             h_inv @ (sum(np.cov(b, rowvar=False, ddof=1) / len(b) for b in sim_pieces) / 4) @ h_inv
         )
-        np.testing.assert_allclose(sw2.simulation, expected_sim, rtol=1e-5)
+        # float32 scores: 1e-4
+        np.testing.assert_allclose(sw2.simulation, expected_sim, rtol=1e-4)
 
 
 class TestEnergyGradScale:

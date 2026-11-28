@@ -1275,7 +1275,7 @@ def construct_energy_compare_jax(
         if params_grid.ndim != 2:
             raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
         eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
-        out = np.asarray(run_grid(params_grid, eps), dtype=np.float64)
+        out = np.array(run_grid(params_grid, eps), dtype=np.float64)
         if weight == "law":
             out[:, 1] = _law_p_value(out[:, 0], out[:, 1], out[:, 2])
             out = out[:, :2]

@@ -1,9 +1,6 @@
-import jax
 import jax.numpy as jnp
 
 from raddest.reg.constructor import project_to_hyperplane
-
-jax.config.update("jax_enable_x64", True)
 
 
 class TestProjectToHyperplane:

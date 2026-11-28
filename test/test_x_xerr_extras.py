@@ -356,7 +356,13 @@ class TestFlowVIFitSeed:
 
     @pytest.mark.slow
     def test_fit_reproducible_under_seed(self):
-        data = make_data(200)  # once: make_data advances a module-level generator
+        # its own generator: make_data's module-level one has been advanced
+        # by every earlier test, and on some datasets the poisson guess leaves
+        # no shrunken point in range
+        rng = np.random.default_rng(11)
+        x = rng.uniform(1, 3, size=200)
+        x_err = rng.uniform(0.05, 0.15, size=200)
+        data = (rng.normal(x, x_err), x_err)
 
         def fit(seed):
             _flow, params = flow_params_init(
