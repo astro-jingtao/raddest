@@ -55,7 +55,7 @@ params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=param
 
 The p-value of a grid point is a permutation p-value and cannot fall below `1 / (permutations + 1)` — 0.005 at the default 200. Every grid point whose synthetic sample is clearly distinguishable from the data sits at that floor, so the weights carry information only in the window around the optimum where they stay above it; outside the window they are a constant, and once the test's power exceeds the grid spacing the p-weighted mean degenerates to the grid's arithmetic center. Raising `permutations` widens the window (10000 resolves p-values down to 1e-4) but cannot reach the far tail: below the floor the energy statistic itself keeps growing with the misfit — which is what the gradient fitter below uses — while the p-value is saturated. Unlike the KS statistic, the energy statistic has no distribution-free null (its shape depends on the pooled sample), so there is no analytic approximation to fall back on below the floor.
 
-Two options tame the `O((N + M)^2 * permutations)` cost of each grid point: `chunk_size`/`chunk_iter` estimate every distance on random sub-samples (`pted`'s chunked mode), and `backend='jax'` evaluates the whole grid in a single jax process with the permutation tests as batched matrix products — orders of magnitude faster on a GPU, and it needs no worker processes:
+Two options tame the `O((N + M)^2 * permutations)` cost of each grid point: `chunk_size`/`chunk_iter` estimate every distance on random sub-samples (`pted` 1.4.1's chunked mode), and `backend='jax'` evaluates the whole grid in a single jax process with the permutation tests as batched matrix products — orders of magnitude faster on a GPU, and it needs no worker processes:
 
 ```python
 regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, backend="jax")
@@ -127,7 +127,7 @@ archivePrefix = {arXiv},
 
 The implementation of multivariate Gauss Hermite quadrature is taken from https://github.com/arjungecon/QmUaArNkTet/blob/main/Final%20Assignment/PyCode/Code/ExpectationMultivariateNormal.py.
 
-The energy-distance fitting methods (`raddest.reg.energy` and the `*Energy*` regressors) use the two-sample energy test as implemented in [pted](https://github.com/ConnorStoneAstro/pted) as their reference implementation.
+The energy-distance fitting methods (`raddest.reg.energy` and the `*Energy*` regressors) use the two-sample energy test as implemented in [pted](https://github.com/ConnorStoneAstro/pted) 1.4.1 (`pted.pted`, including its chunked mode `pted_chunk_numpy`) as their reference implementation.
 
 Tao Jing thanks Ce Sui, Kai Wang, Kangning Diao, Yangyao Chen, and Zechang Sun for various fruitful discussions about this project.
 
