@@ -312,6 +312,7 @@ class RegressorBase:
         permutations: int = 200,
         two_tailed: bool = True,
         alpha: float = 0.05,
+        scale: ArrayLike | None = None,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
@@ -349,6 +350,11 @@ class RegressorBase:
             Two-tailed p-value plus the overfit flag. Default is True.
         alpha : float, optional
             Lower-tail level of the overfit flag. Default is 0.05.
+        scale : array_like or None, optional
+            Per-feature multipliers ``(2,)`` of the energy distance on the
+            ``(x, y)`` plane (see `raddest.reg.energy.energy_test`): the raw
+            units weight the features by their spread, so an axis spanning a
+            wider range dominates the test. Default is None.
         seed : int, numpy.random.Generator or None, optional
             Seeds each iteration's synthetic sample, observed-subset
             selection, and permutation draws; None draws fresh randomness.
@@ -419,6 +425,7 @@ class RegressorBase:
                 obs[selected],
                 permutations=permutations,
                 rng=rng,
+                scale=scale,
                 two_tailed=two_tailed,
                 alpha=alpha,
             )

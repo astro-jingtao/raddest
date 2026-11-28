@@ -464,6 +464,7 @@ class FlowVI:
         permutations: int = 200,
         two_tailed: bool = True,
         alpha: float = 0.05,
+        scale: ArrayLike | None = None,
         x_min: float | None = None,
         x_max: float | None = None,
         x_err_min: float | None = None,
@@ -476,8 +477,9 @@ class FlowVI:
         compared with ``M`` selected data points on the ``(x_obs, x_err)``
         plane through the energy permutation test
         (:func:`raddest.reg.energy.energy_test`), ``K`` times. The energy
-        distance depends on the coordinate scales, so ``x_obs`` dominates
-        ``x_err`` unless the data are rescaled by the caller.
+        distance weights the features by their spread, so in the raw units
+        (``x_obs`` spanning the data range, ``x_err`` a fraction of it) the
+        test looks almost only at ``x_obs``; ``scale`` rebalances the two.
 
         Parameters
         -----------
@@ -502,6 +504,12 @@ class FlowVI:
             data it was fitted on too closely. Default is True.
         alpha : float, optional
             Lower-tail level of the overfit flag. Default is 0.05.
+        scale : array_like or None, optional
+            Per-feature multipliers ``(2,)`` of the energy distance on the
+            ``(x_obs, x_err)`` plane (see `raddest.reg.energy.energy_test`);
+            ``1 / std`` of the pooled generated-and-observed sample gives both
+            features unit variance, and only a pooled-sample scale keeps the
+            permutation test exact. Default is None.
         x_min : float, optional
             Minimum x value for the generated data. Default is None.
         x_max : float, optional
@@ -570,6 +578,7 @@ class FlowVI:
                 obs,
                 permutations=permutations,
                 rng=rng,
+                scale=scale,
                 two_tailed=two_tailed,
                 alpha=alpha,
             )

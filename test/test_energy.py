@@ -307,6 +307,64 @@ class TestEnergyTestTwoTailed:
         assert 0 <= flagged <= 12
 
 
+class TestEnergyTestScale:
+    """``scale``: per-feature multipliers applied to both samples before the
+    distances; only the relative weights matter."""
+
+    def test_validation(self):
+        x, y = make_samples(n_x=20, n_y=20)
+        for bad in [
+            np.ones(3),
+            1.0,
+            np.array([1.0, 0.0]),
+            np.array([1.0, -1.0]),
+            np.array([1.0, np.nan]),
+        ]:
+            with pytest.raises(ValueError, match="scale"):
+                energy_test(x, y, permutations=20, scale=bad)
+            with pytest.raises(ValueError, match="scale"):
+                energy_test_jax(x, y, permutations=20, scale=bad)
+
+    def test_unit_scale_is_identity_and_a_uniform_scale_keeps_the_p_value(self):
+        x, y = make_samples(n_x=300, n_y=300, shift=0.3)
+        stat, p = energy_test(x, y, permutations=200, rng=np.random.default_rng(0))
+        stat_unit, p_unit = energy_test(
+            x, y, permutations=200, rng=np.random.default_rng(0), scale=[1.0, 1.0]
+        )
+        assert stat_unit == pytest.approx(stat, rel=1e-12)
+        assert p_unit == p
+        # every distance scales by the common factor, so the statistic scales
+        # with it and the permuted statistics scale with the observed one
+        stat_c, p_c = energy_test(
+            x, y, permutations=200, rng=np.random.default_rng(0), scale=[2.0, 2.0]
+        )
+        assert stat_c == pytest.approx(2 * stat, rel=1e-12)
+        assert p_c == p
+        stat_j, p_j = energy_test_jax(x, y, permutations=200, seed=3)
+        stat_jc, p_jc = energy_test_jax(x, y, permutations=200, seed=3, scale=[2.0, 2.0])
+        assert stat_jc == pytest.approx(2 * stat_j, rel=RTOL_JAX, abs=2e-4)
+        assert p_jc == p_j
+
+    def test_scale_decides_which_feature_is_tested(self):
+        # feature 0 carries 100 units of noise, feature 1 a shift of 0.5:
+        # unscaled, the distance is noise on feature 0 and the shift is missed
+        # in most draws; weighting feature 1 up against feature 0 (feature 0
+        # down to unit noise) makes it visible in every draw
+        p_raw, p_scaled = [], []
+        for seed in (1, 2, 3):
+            rng = np.random.default_rng(seed)
+            x = rng.normal(size=(400, 2)) * [100.0, 1.0]
+            y = rng.normal(size=(400, 2)) * [100.0, 1.0] + [0.0, 0.5]
+            _, p = energy_test(x, y, permutations=200, rng=np.random.default_rng(0))
+            p_raw.append(p)
+            _, p = energy_test(
+                x, y, permutations=200, rng=np.random.default_rng(0), scale=[0.01, 1.0]
+            )
+            p_scaled.append(p)
+        assert np.median(p_raw) > 0.05
+        assert p_scaled == pytest.approx([1 / 201] * 3)
+
+
 class TestEnergyTestChunked:
     """Chunked estimation mode (chunk_size/chunk_iter)."""
 

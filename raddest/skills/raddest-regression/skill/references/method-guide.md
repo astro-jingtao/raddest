@@ -183,6 +183,14 @@ p-value alone. `energy_test` also accepts `M` (subsample size of the observed
 data) and `K` (repeat count, returning lists). Prefer comparing p-values
 between candidate parameter sets over reading one absolute p-value as verdict.
 
+The energy distance weights the features by their spread, so an axis that
+spans a wider range dominates the test — on `FlowVI.energy_test`'s
+`(x_obs, x_err)` plane the raw units test `x_obs` almost alone. `scale` (one
+positive multiplier per feature) rebalances them: `1 / std` of the pooled
+generated-and-observed sample gives every feature unit variance. Take the
+scale from the pooled sample (the test stays exact only then) and expect a
+common factor on all features to change nothing.
+
 ## 7. Ranges
 
 All regressor calls accept `x_range`, `x_err_range`, `y_range`,

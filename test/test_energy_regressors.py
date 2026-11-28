@@ -116,6 +116,20 @@ class TestLogLinearEnergyPT:
         assert isinstance(overfit_bad, bool)
         assert overfit_bad is False
 
+    def test_energy_test_scale_forwarded(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        params = (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
+        kw = {"N": 200, "M": 200, "permutations": 50, "seed": 2}
+        E, p, _ = regressor_pt.energy_test(params, x_obs, y_obs, **kw)
+        E_unit, p_unit, _ = regressor_pt.energy_test(params, x_obs, y_obs, scale=[1.0, 1.0], **kw)
+        assert E_unit == pytest.approx(E)
+        assert p_unit == p
+        E_scaled, p_scaled, _ = regressor_pt.energy_test(
+            params, x_obs, y_obs, scale=[1.0, 4.0], **kw
+        )
+        assert E_scaled != pytest.approx(E, rel=1e-3)
+        assert 0 < p_scaled <= 1
+
     def test_grad_fit_reproducible_under_seed(self, fitted_regressors):
         _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
         kw = {"N": 200, "n_step": 300, "check_per_step": 100}

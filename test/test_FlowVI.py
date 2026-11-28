@@ -78,6 +78,18 @@ class TestFlowVIEnergyTest:
         )
         assert len(E_lst) == len(p_lst) == len(overfit_lst) == 2
 
+    def test_scale_reaches_the_test(self, tiny_flows, obs_data):
+        xflow, _ = tiny_flows
+        x_obs, x_err, _, _ = obs_data
+        kw = {"N": 200, "M": 150, "permutations": 50, "seed": 3}
+        E, p, _ = xflow.energy_test(x_obs, x_err, **kw)
+        E_unit, p_unit, _ = xflow.energy_test(x_obs, x_err, scale=[1.0, 1.0], **kw)
+        assert E_unit == pytest.approx(E)
+        assert p_unit == p
+        E_scaled, p_scaled, _ = xflow.energy_test(x_obs, x_err, scale=[1.0, 5.0], **kw)
+        assert E_scaled != pytest.approx(E, rel=1e-3)
+        assert 0 < p_scaled <= 1
+
     def test_overfit_flag_when_the_sample_is_the_data(self, tiny_flows, obs_data, monkeypatch):
         # a generator that returns the data themselves is maximally
         # "overfitted": zero distance, deep in the lower tail

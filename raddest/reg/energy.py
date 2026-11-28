@@ -306,18 +306,38 @@ def _assemble_pvalue(
     return float(test_stat), float(p_value), bool(overfit)
 
 
+def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:
+    """Validate the per-feature multipliers of ``scale`` (None passes through)."""
+    if scale is None:
+        return None
+    scale = np.asarray(scale, dtype=float)
+    if scale.shape != (n_features,):
+        raise ValueError(
+            f"scale needs one multiplier per feature, shape ({n_features},), not {scale.shape}"
+        )
+    if not (np.all(np.isfinite(scale)) and np.all(scale > 0)):
+        raise ValueError("scale multipliers must be finite and positive")
+    return scale
+
+
 def energy_test(
     x: ArrayLike,
     y: ArrayLike,
     permutations: int = 200,
     rng: np.random.Generator | None = None,
     *,
+    scale: ArrayLike | None = None,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
     two_tailed: bool = False,
     alpha: float = 0.05,
 ) -> tuple[float, float] | tuple[float, float, bool]:
     """Two-sample permutation test on the energy distance (numpy, jax-free).
+
+    The energy distance is not invariant to the units of the features: an
+    axis that spans a wider range dominates the distances, so the test looks
+    mostly at that axis. ``scale`` rescales the features before the distances
+    are taken (see the parameter below).
 
     The pooled distance matrix is computed once; every permutation is a
     membership mask and its statistic is the mask quadratic form
@@ -352,6 +372,16 @@ def energy_test(
     rng : numpy.random.Generator, optional
         Generator used for the permutations. A fresh default generator is used
         when None. Default is None.
+    scale : array_like or None, optional
+        One positive multiplier per feature, shape ``(D,)``, applied to both
+        samples before the distances; the returned statistic is the energy
+        distance of the rescaled points. A common factor on all features
+        leaves the p-value unchanged (the statistic and every permutation
+        scale together), so only the relative weights matter, and a scale
+        computed from the pooled sample (``1 / pooled.std(axis=0)`` gives
+        every feature unit variance) keeps the test exact because it is
+        itself permutation-invariant. None applies no scaling. Default is
+        None.
     chunk_size : int or None, optional
         Number of points per sub-sample in chunked estimation; must be given
         together with ``chunk_iter``, and left as None for the full-sample
@@ -401,6 +431,7 @@ def energy_test(
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
     if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
         raise ValueError("Input contains NaN or Inf")
+    scale = _check_scale(scale, x.shape[1])
     if (chunk_size is None) != (chunk_iter is None):
         raise ValueError(
             "chunk_size and chunk_iter must be given together for chunked "
@@ -410,6 +441,9 @@ def energy_test(
     if rng is None:
         rng = np.random.default_rng()
 
+    if scale is not None:
+        x = x * scale
+        y = y * scale
     z = np.concatenate((x, y), axis=0)
 
     if chunk_size is None:
@@ -474,6 +508,7 @@ def energy_test_jax(
     *,
     permutations: int = 200,
     seed: int = 0,
+    scale: ArrayLike | None = None,
     two_tailed: bool = False,
     alpha: float = 0.05,
 ) -> tuple[float, float] | tuple[float, float, bool]:
@@ -496,6 +531,9 @@ def energy_test_jax(
         Number of permutations. Default is 200.
     seed : int, optional
         Seed of the permutation draws. Default is 0.
+    scale : array_like or None, optional
+        Per-feature multipliers applied to both samples before the distances,
+        as in :func:`energy_test`. Default is None.
     two_tailed : bool, optional
         Two-tailed p-value plus the overfit flag, as in :func:`energy_test`.
         Default is False.
@@ -522,6 +560,11 @@ def energy_test_jax(
         raise ValueError(f"x and y must be at least 2D (N, D), not {x.shape} and {y.shape}")
     if x.shape[1:] != y.shape[1:]:
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
+    scale = _check_scale(scale, x.shape[1])
+    if scale is not None:
+        scale = jnp.asarray(scale, dtype=jnp.float32)
+        x = x * scale
+        y = y * scale
 
     test_stat, count_ge, count_le = _energy_test_jax_kernel(x, y, permutations, seed)
     return _assemble_pvalue(
