@@ -1,6 +1,7 @@
 import jax.numpy as jnp
 import numpy as np
 import optax
+import pandas as pd
 import pytest
 
 from raddest.api.flowvi import FlowVI
@@ -90,6 +91,40 @@ class TestGenXobsTransWrappers:
         )
         for out in (out1, out2):
             assert np.asarray(out[2]).shape == (50,)
+
+
+class _FixedSampleFlow:
+    """A flow stand-in whose ``sample`` returns fixed (x_obs, x_err) columns."""
+
+    def __init__(self, x: np.ndarray, x_err: np.ndarray) -> None:
+        self._samples = pd.DataFrame({"x_obs": x, "x_err": x_err})
+
+    def sample(self, n, seed=None) -> pd.DataFrame:
+        return self._samples.iloc[:n]
+
+
+class TestGenXobsTransRangeBoundary:
+    """The configured range is closed: a sample exactly on a bound is kept."""
+
+    def test_samples_on_the_bounds_are_kept(self):
+        # four rows exactly on a bound (x_min, x_max, x_err_min, x_err_max),
+        # then four just outside the same bounds
+        x = np.array([0.5, 3.5, 2.0, 2.0, 0.5 - 1e-9, 3.5 + 1e-9, 2.0, 2.0])
+        x_err = np.array([0.2, 0.2, 0.1, 0.4, 0.2, 0.2, 0.1 - 1e-9, 0.4 + 1e-9])
+        x_gen, x_err_gen, x_obs_gen = gen_xobs_trans(
+            _FixedSampleFlow(x, x_err),
+            8,
+            x_min=0.5,
+            x_max=3.5,
+            x_err_min=0.1,
+            x_err_max=0.4,
+            return_numpy=True,
+            seed=0,
+        )
+        assert x_gen.tolist() == [0.5, 3.5, 2.0, 2.0]
+        assert x_err_gen.tolist() == [0.2, 0.2, 0.1, 0.4]
+        assert x_obs_gen.shape == (4,)
+        assert np.all(x_obs_gen != x_gen)
 
 
 @pytest.mark.slow

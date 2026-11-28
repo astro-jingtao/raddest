@@ -354,3 +354,51 @@ class TestGetXYWTransNoYTransfer:
         )
         assert x_ext.shape == w.shape
         assert float(jnp.nan_to_num(w).sum()) > 0
+
+
+class TestGetXYWTransRangeBoundary:
+    def test_nodes_on_the_bounds_keep_their_weight(self, obs_data, tiny_flows):
+        # a one-node quadrature puts the node of every point on the point
+        # itself; ranges whose lower bounds are exactly point 0 keep it (closed
+        # range) and give it the same weight as ranges widened past it
+        x_obs, x_err, y_obs, y_err = obs_data
+        xflow, yflow = tiny_flows
+        tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
+        wide = {
+            "x_range": (float(x_obs[0]) - 1e-6, 1e3),
+            "x_err_range": (0.0, 1e3),
+            "y_range": (float(y_obs[0]) - 1e-6, 1e3),
+            "y_err_range": (0.0, 1e3),
+        }
+        bounds = {
+            "x_range": (float(x_obs[0]), 1e3),
+            "x_err_range": wide["x_err_range"],
+            "y_range": (float(y_obs[0]), 1e3),
+            "y_err_range": wide["y_err_range"],
+        }
+        _, _, w_bounds = get_xyw_trans(
+            x_obs,
+            y_obs,
+            x_err,
+            y_err,
+            flowx=xflow.flow,
+            flowy=yflow.flow,
+            int_method="ghq",
+            n=1,
+            **bounds,
+            **tkw,
+        )
+        _, _, w_wide = get_xyw_trans(
+            x_obs,
+            y_obs,
+            x_err,
+            y_err,
+            flowx=xflow.flow,
+            flowy=yflow.flow,
+            int_method="ghq",
+            n=1,
+            **wide,
+            **tkw,
+        )
+        assert np.asarray(w_wide[0]) > 0
+        assert np.allclose(w_bounds[0], w_wide[0])

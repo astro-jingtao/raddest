@@ -190,10 +190,16 @@ def get_xyw_trans(
     y_err_min, y_err_max = y_err_range
 
     is_in_range_x = (
-        (_x_ext > x_min) & (_x_ext < x_max) & (_x_err_ext > x_err_min) & (_x_err_ext < x_err_max)
+        (_x_ext >= x_min)
+        & (_x_ext <= x_max)
+        & (_x_err_ext >= x_err_min)
+        & (_x_err_ext <= x_err_max)
     )
     is_in_range_y = (
-        (_y_ext > y_min) & (_y_ext < y_max) & (_y_err_ext > y_err_min) & (_y_err_ext < y_err_max)
+        (_y_ext >= y_min)
+        & (_y_ext <= y_max)
+        & (_y_err_ext >= y_err_min)
+        & (_y_err_ext <= y_err_max)
     )
     is_in_range = is_in_range_x & is_in_range_y
 

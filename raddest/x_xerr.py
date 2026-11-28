@@ -488,7 +488,7 @@ def gen_xobs_trans(
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """Draw ``N`` in-range ``(x, x_err, x_obs)`` triples from a fitted flow.
 
-    ``2 N`` samples are drawn and filtered to the open range given by
+    ``2 N`` samples are drawn and filtered to the closed range given by
     ``x_min``, ``x_max``, ``x_err_min``, ``x_err_max`` (original variables);
     the first ``N`` survivors are returned. When fewer than ``N`` samples
     survive — more than half of the draws fell outside the range —
@@ -514,7 +514,7 @@ def gen_xobs_trans(
 
     # We can have this because this is used to fit theta
     # The normalization constant do not affect results
-    is_in_range = (x > x_min) & (x < x_max) & (x_err > x_err_min) & (x_err < x_err_max)
+    is_in_range = (x >= x_min) & (x <= x_max) & (x_err >= x_err_min) & (x_err <= x_err_max)
 
     n_in_range = int(np.sum(is_in_range))
     if on_short == "raise" and n_in_range < N:
