@@ -88,7 +88,7 @@ class TestFlowVIBranches:
         flow_vi = FlowVI(
             x_min=0, x_max=float(x_obs.max()), x_err_min=0, x_err_max=float(x_err.max()) * 1.2
         )
-        flow_vi.fit(x_obs, x_err, n_pre=5, n_train=5, n_node=5, early_stop=False)
+        flow_vi.fit(x_obs, x_err, n_pre=5, n_train=5, n_node=5, early_stop=False, seed=0)
         flow_vi.save("test_flowvi_notransfer")
         loaded = FlowVI.load("test_flowvi_notransfer")
         assert loaded.transfer is None

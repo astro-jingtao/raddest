@@ -37,6 +37,7 @@ def fit_tiny_flowvi():
         x_err_min=0,
         x_err_max=float(x_err.max()) * 1.2,
         early_stop=False,
+        seed=0,
     )
     return flow_vi, jnp.asarray(x_obs), jnp.asarray(x_err)
 

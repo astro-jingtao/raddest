@@ -50,6 +50,7 @@ class TestPostShift:
             early_stop=True,
             max_stuck=5,
             stuck_frac=0.01,
+            seed=0,
         )
 
         _, p_old = flow_vi.ks_test(x_obs_shift, x_err, N=10000)

@@ -72,7 +72,7 @@ class TestGenXobsTransWrappers:
     def test_no_transfer(self):
         x_obs, x_err = make_data()
         flow_vi = FlowVI(x_min=0, x_max=4, x_err_min=0, x_err_max=0.5)
-        flow_vi.fit(x_obs, x_err, n_pre=5, n_train=5, n_node=5, early_stop=False)
+        flow_vi.fit(x_obs, x_err, n_pre=5, n_train=5, n_node=5, early_stop=False, seed=0)
         _x_gen, _x_err_gen, x_obs_gen = gen_xobs_trans(
             flow_vi.flow, 50, x_min=0.5, x_max=3.5, x_err_min=0.0, x_err_max=0.5, return_numpy=True
         )
@@ -209,6 +209,7 @@ class TestFlowVIFitOptions:
             skip_fitting_if_init_good=True,
             init_good_threshold=-1.0,
             verbose=True,
+            seed=0,
         )
         assert flow_vi.fitted
         assert flow_vi.loss == []
@@ -226,6 +227,7 @@ class TestFlowVIFitOptions:
             skip_fitting_if_init_good=True,
             init_good_threshold=0.99,
             verbose=True,
+            seed=0,
         )
         assert flow_vi.fitted
         assert "KS test p-value" in capsys.readouterr().out
@@ -244,6 +246,7 @@ class TestFlowVIFitOptions:
             max_stuck=1,
             stuck_frac=1e-9,
             verbose=False,
+            seed=0,
         )
         assert flow_vi.fitted
 
@@ -265,6 +268,7 @@ class TestFlowVIFitOptions:
             n_node=5,
             early_stop=False,
             re_estimate_transer_params=True,
+            seed=0,
         )
         assert len(flow_vi.transfer_params) == 2
 
@@ -285,7 +289,14 @@ class TestFlowVIFitOptions:
         x_obs, x_err = make_data(200)
         flow_vi = FlowVI(x_min=0, x_max=4, x_err_min=0, x_err_max=0.5)
         flow_vi.fit(
-            x_obs, x_err, n_pre=5, n_train=5, n_node=5, early_stop=False, derive_uv_bounds=True
+            x_obs,
+            x_err,
+            n_pre=5,
+            n_train=5,
+            n_node=5,
+            early_stop=False,
+            derive_uv_bounds=True,
+            seed=0,
         )
         assert flow_vi.fitted
 
