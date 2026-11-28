@@ -982,7 +982,15 @@ class EnergyLoss:
     over off-diagonal pairs and every ``sqrt`` is floored, so gradients with
     respect to ``params`` are finite (differentiating the V-statistic
     :func:`energy_distance_jax` hits the zero self-distances on the diagonal
-    of the distance matrix and yields NaN gradients).
+    of the distance matrix and yields NaN gradients). ``scale`` (one positive
+    multiplier per feature) is applied to both samples before the distances,
+    as in :func:`energy_test`: it decides which feature the loss weights, so
+    a scale that weights ``y`` more makes the fit look harder at ``y``. A
+    common factor scales the loss and its gradient by the same factor and
+    leaves the minimizer and the covariance unchanged. Only a numeric vector
+    is accepted here: the synthetic sample moves with ``params``, so a scale
+    computed from the pooled sample would make the metric depend on
+    ``params`` (the ``"unit_variance"`` preset of the tests is refused).
 
     Calling the instance evaluates the loss; :meth:`value_and_grad` returns
     the loss and its gradient. Both run through module-level jitted kernels
@@ -1021,6 +1029,9 @@ class EnergyLoss:
     seed : int, numpy.random.Generator or None, optional
         Seed or generator for the two fixed unit-normal draws; None draws
         fresh randomness. Default is None.
+    scale : array_like or None, optional
+        One positive multiplier per feature, shape ``(2,)``, applied to both
+        samples before the distances (None: no scaling). Default is None.
     """
 
     def __init__(
@@ -1036,22 +1047,35 @@ class EnergyLoss:
         y_min: float | None = None,
         y_max: float | None = None,
         seed: int | np.random.Generator | None = None,
+        scale: ArrayLike | None = None,
     ) -> None:
         """Resolve the clip bounds, draw the fixed noise, store the loss inputs."""
         if y_min is None:
             y_min = float(np.min(y_kdt))
         if y_max is None:
             y_max = float(np.max(y_kdt))
+        if isinstance(scale, str):
+            raise TypeError(
+                'scale must be a numeric vector on the loss, not the "unit_variance" preset: '
+                "the synthetic sample moves with the parameters, so a pooled-sample scale "
+                "would make the metric depend on them"
+            )
+        scale = _check_scale(scale, 2)
 
         rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
         self.func_x2y_jax = func_x2y_jax
         obs_2d = _as_jax_float(np.stack([np.asarray(x_obs), np.asarray(y_obs)], axis=1))
         eps_dtype = obs_2d.dtype
+        scale = (
+            jnp.ones((2,), dtype=obs_2d.dtype)
+            if scale is None
+            else _as_jax_float(scale).astype(obs_2d.dtype)
+        )
         # the draws are taken in float64 and cast, so a float32 design is the
         # same draw whether or not jax's 64-bit mode is on
         eps = (rng.standard_normal(len(x_gen)).astype(eps_dtype) for _ in range(2))
         self._inputs = (
-            obs_2d,
+            obs_2d * scale,
             _as_jax_float(x_gen),
             _as_jax_float(x_obs_gen),
             _as_jax_float(next(eps)),
@@ -1061,6 +1085,7 @@ class EnergyLoss:
             y_min,
             y_max,
             _as_jax_float(np.mean(y_kdt).astype(eps_dtype)),
+            scale,
         )
 
     def __call__(self, params: jax.Array) -> jax.Array:
@@ -1096,14 +1121,17 @@ def _synthetic_points(
     params: jax.Array, inputs: tuple[jax.Array, ...], *, func_x2y_jax: Callable
 ) -> jax.Array:
     """The synthetic 2D sample of :class:`EnergyLoss` at ``params``: ``(N, 2)``
-    points ``(x_obs_gen, y_obs_gen)``, see :class:`EnergyLoss` for the recipe."""
-    _, x_gen, x_obs_gen, eps_scatter, eps_obs, y_kdt, y_err_kdt, y_min, y_max, y_fill = inputs
+    points ``(x_obs_gen, y_obs_gen)`` in the loss's scaled coordinates, see
+    :class:`EnergyLoss` for the recipe."""
+    _, x_gen, x_obs_gen, eps_scatter, eps_obs, y_kdt, y_err_kdt, y_min, y_max, y_fill, scale = (
+        inputs
+    )
     y_pred = func_x2y_jax(x_gen, params, eps_scatter)
     y_pred = jnp.clip(y_pred, y_min, y_max)
     y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
     y_err_matched = match_y_err_jax(y_pred, y_kdt, y_err_kdt)
     y_obs_gen = y_pred + eps_obs * y_err_matched
-    return jnp.stack([x_obs_gen, y_obs_gen], axis=1)
+    return jnp.stack([x_obs_gen, y_obs_gen], axis=1) * scale
 
 
 def _energy_loss(
@@ -1237,6 +1265,7 @@ def construct_energy_loss(
     y_min: float | None = None,
     y_max: float | None = None,
     seed: int | np.random.Generator | None = None,
+    scale: ArrayLike | None = None,
 ) -> EnergyLoss:
     """Build a differentiable energy-distance loss for gradient-based fitting.
 
@@ -1254,7 +1283,8 @@ def construct_energy_loss(
     :func:`energy_distance_jax` hits the zero self-distances on the diagonal
     of the distance matrix and yields NaN gradients). See :class:`EnergyLoss`
     for the parameters and the ``value_and_grad`` companion; ``seed`` draws
-    the two fixed unit-normal draws (None: fresh randomness).
+    the two fixed unit-normal draws (None: fresh randomness) and ``scale``
+    is the per-feature multiplier of the loss (a numeric vector).
     """
     return EnergyLoss(
         func_x2y_jax=func_x2y_jax,
@@ -1267,4 +1297,5 @@ def construct_energy_loss(
         y_min=y_min,
         y_max=y_max,
         seed=seed,
+        scale=scale,
     )

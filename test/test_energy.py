@@ -449,7 +449,9 @@ class TestFloat64Route:
 
     def test_x64_mode_computes_in_float64(self):
         # jax's 64-bit mode must be on before jax is imported, so the check
-        # runs in a fresh interpreter (on CPU: this process holds the GPU)
+        # runs in a fresh interpreter (on CPU: this process holds the GPU);
+        # the scale invariance of the sandwich rides along: in float32 the
+        # Hessian carries about 1e-3 relative noise, amplified by its inverse
         script = textwrap.dedent(
             """
             import numpy as np
@@ -471,6 +473,17 @@ class TestFloat64Route:
             )
             value, grad = loss.value_and_grad(jnp.asarray([1.0, 0.5, 0.1]))
             assert value.dtype == jnp.float64 and np.all(np.isfinite(grad))
+            # a common scale factor scales the Hessian and the scores alike:
+            # the sandwich is invariant where the arithmetic noise is negligible
+            p = jnp.asarray([1.0, 0.5, 0.1])
+            loss_c = EnergyLoss(
+                func_x2y_jax=lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                x_obs=x[:, 0], y_obs=x[:, 1], x_gen=y[:, 0], x_obs_gen=y[:, 0],
+                y_kdt=y[:, 1], y_err_kdt=np.full(60, 0.1), seed=0, scale=[2.5, 2.5],
+            )
+            np.testing.assert_allclose(loss_c(p), 2.5 * loss(p), rtol=1e-12)
+            np.testing.assert_allclose(loss_c.hessian(p), 2.5 * loss.hessian(p), rtol=1e-9)
+            np.testing.assert_allclose(loss_c.sandwich(p).cov, loss.sandwich(p).cov, rtol=1e-9)
             print("ok")
             """
         )
@@ -1022,6 +1035,96 @@ class TestConstructEnergyLoss:
 
         grads = jax.grad(loss)(jnp.asarray([3.0, 1.0, 0.6], dtype=jnp.float32))
         assert jnp.all(jnp.isfinite(grads))
+
+
+class TestEnergyLossScale:
+    """``scale`` of the loss: applied to both samples, a common factor scales
+    the loss, its gradient, its scores and its Hessian alike (so the estimate
+    and the sandwich do not change), different multipliers reweight the
+    features, and the tests' ``"unit_variance"`` preset is refused."""
+
+    @staticmethod
+    def _linear_jax(x, params, eps) -> jax.Array:
+        return params[0] * x + params[1] + params[2] * eps
+
+    @classmethod
+    def _build(cls, scale, seed=0) -> EnergyLoss:
+        rng = np.random.default_rng(13)
+        n = 200
+        x_gen = rng.uniform(1, 10, size=n)
+        x_obs_gen = x_gen + rng.normal(scale=0.1, size=n)
+        y_kdt = np.linspace(5, 50, 400)
+        y_err_kdt = np.full(400, 0.5)
+        x_obs = rng.uniform(1, 10, size=n)
+        y_obs = 3 * x_obs + 1 + rng.normal(scale=0.6, size=n)
+        return construct_energy_loss(
+            cls._linear_jax,
+            x_obs,
+            y_obs,
+            x_gen,
+            x_obs_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=y_err_kdt,
+            seed=seed,
+            scale=scale,
+        )
+
+    GOOD = jnp.asarray([3.0, 1.0, 0.6], dtype=jnp.float32)
+    BAD = jnp.asarray([3.0, 4.0, 0.6], dtype=jnp.float32)  # wrong y intercept only
+
+    def test_unit_scale_is_the_identity(self):
+        loss, loss_ones = self._build(None), self._build([1.0, 1.0])
+        for params in (self.GOOD, self.BAD):
+            assert float(loss(params)) == float(loss_ones(params))
+            np.testing.assert_array_equal(
+                loss.value_and_grad(params)[1], loss_ones.value_and_grad(params)[1]
+            )
+        np.testing.assert_array_equal(loss_ones._inputs[-1], jnp.ones((2,), dtype=jnp.float32))
+
+    def test_common_factor_scales_loss_gradient_scores_and_hessian(self):
+        c = 2.5
+        loss, loss_c = self._build(None), self._build([c, c])
+        for params in (self.GOOD, self.BAD):
+            # float32 sums over 200x200 distances: 1e-4 relative on the loss,
+            # 1e-3 on the gradient
+            np.testing.assert_allclose(float(loss_c(params)), c * float(loss(params)), rtol=1e-4)
+            g, g_c = loss.value_and_grad(params)[1], loss_c.value_and_grad(params)[1]
+            np.testing.assert_allclose(g_c, c * g, rtol=1e-3, atol=1e-6)
+        # the score covariances, the Hessian, and the sandwich at BAD (the
+        # wrong intercept): float32 cancellations leave about 1e-2 noise in
+        # the per-point scores (up to 10% in the Hessian at GOOD, where
+        # synthetic points fall next to observed ones) — the exact
+        # invariance of the sandwich is checked in float64 in TestFloat64Route
+        scores, scores_c = loss.scores(self.BAD), loss_c.scores(self.BAD)
+        for a, a_c in zip(scores, scores_c):
+            np.testing.assert_allclose(
+                np.cov(a_c, rowvar=False), c**2 * np.cov(a, rowvar=False), rtol=2e-2
+            )
+        np.testing.assert_allclose(
+            loss_c.hessian(self.BAD), c * loss.hessian(self.BAD), rtol=1e-2, atol=1e-5
+        )
+        np.testing.assert_allclose(
+            loss_c.sandwich(self.BAD).std, loss.sandwich(self.BAD).std, rtol=1e-2
+        )
+
+    def test_scale_decides_which_feature_the_loss_weights(self):
+        # only y depends on the parameters here, so a small y weight makes the
+        # loss nearly flat in them: the excess of BAD over GOOD shrinks by the
+        # weight's order of magnitude (a pure x distance would not see BAD at all)
+        loss, loss_y = self._build(None), self._build([1.0, 0.05])
+        excess = float(loss(self.BAD)) - float(loss(self.GOOD))
+        excess_y = float(loss_y(self.BAD)) - float(loss_y(self.GOOD))
+        assert excess > 0
+        assert excess_y < 0.02 * excess
+
+    def test_validation(self):
+        loss = self._build(None)
+        assert loss._inputs[-1].shape == (2,)
+        for bad in ([1.0], np.ones(3), [1.0, 0.0], [1.0, -1.0], [1.0, np.nan]):
+            with pytest.raises(ValueError, match="scale"):
+                self._build(bad)
+        with pytest.raises(TypeError, match="unit_variance"):
+            self._build("unit_variance")
 
 
 class TestEnergyLossScores:

@@ -1533,9 +1533,13 @@ class RegressorEnergyGrad(RegressorBase):
     The synthetic sample is generated differentiably from the parameters
     (reparameterized fixed noise) and the energy distance to the observed
     sample is minimized with an optax optimizer; see
-    `raddest.reg.energy.construct_energy_loss` for the exact loss form.
-    :meth:`covariance` gives the sandwich covariance of the estimate and
-    :meth:`bootstrap` refits it on resampled data with a fresh synthetic side.
+    `raddest.reg.energy.construct_energy_loss` for the exact loss form. The
+    ``scale`` of :meth:`fit` is the per-feature multiplier of that distance:
+    it decides how much a misfit of ``y`` weighs against a misfit of ``x``
+    (a common factor changes nothing but the loss's units). :meth:`covariance`
+    gives the sandwich covariance of the estimate and :meth:`bootstrap` refits
+    it on resampled data with a fresh synthetic side, both by default on the
+    scale of the last fit.
     """
 
     def __init__(
@@ -1563,6 +1567,7 @@ class RegressorEnergyGrad(RegressorBase):
         n_seeds: int = 1,
         optimizer: optax.GradientTransformation | None = None,
         verbose: bool = False,
+        scale: ArrayLike | None = None,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
@@ -1615,6 +1620,17 @@ class RegressorEnergyGrad(RegressorBase):
         verbose : bool, optional
             If True, print the loss and parameters at every check.
             Default is False.
+        scale : array_like or None, optional
+            One positive multiplier per feature ``(x, y)``, shape ``(2,)``,
+            applied to both samples of the energy distance before the
+            distances (None: no scaling). Default is None. A common factor
+            scales the loss and its gradient alike and leaves the estimate
+            and the covariance unchanged; different multipliers change which
+            feature's misfit the loss weights. Stored as ``fit_scale_`` and
+            reused by :meth:`covariance` and :meth:`bootstrap`. A numeric
+            vector only: the ``"unit_variance"`` preset of the tests is
+            refused here (the synthetic sample moves with the parameters, so
+            a pooled-sample scale would make the metric depend on them).
         x_range : array_like or None, optional
             Range of error-free x values to consider. If None, an internal default is used.
         x_err_range : array_like or None, optional
@@ -1637,13 +1653,15 @@ class RegressorEnergyGrad(RegressorBase):
         fit_seed_ : int
             The effective seed of this fit (a fresh draw when ``seed`` was
             None), for :meth:`covariance` and for reproducing the fit.
+        fit_scale_ : ndarray or None
+            The ``scale`` of this fit, for :meth:`covariance` and
+            :meth:`bootstrap`.
         """
         if seed is None:
             seed = fresh_seed()
         elif isinstance(seed, np.random.Generator):
             seed = int(seed.integers(0, 2**32))
-        self.fit_seed_ = seed
-        return self._fit(
+        params, loss_history = self._fit(
             x_obs,
             y_obs,
             params_0,
@@ -1657,11 +1675,15 @@ class RegressorEnergyGrad(RegressorBase):
             n_seeds=n_seeds,
             optimizer=optimizer,
             verbose=verbose,
+            scale=scale,
             x_range=x_range,
             x_err_range=x_err_range,
             y_range=y_range,
             y_err_range=y_err_range,
         )
+        self.fit_seed_ = seed
+        self.fit_scale_ = None if scale is None else np.asarray(scale, dtype=float)
+        return params, loss_history
 
     def _fit(
         self,
@@ -1679,6 +1701,7 @@ class RegressorEnergyGrad(RegressorBase):
         n_seeds: int,
         optimizer: optax.GradientTransformation | None,
         verbose: bool,
+        scale: ArrayLike | None,
         x_range: tuple[float, float] | None,
         x_err_range: tuple[float, float] | None,
         y_range: tuple[float, float] | None,
@@ -1698,6 +1721,7 @@ class RegressorEnergyGrad(RegressorBase):
             N=N,
             seed=seed,
             n_seeds=n_seeds,
+            scale=scale,
             x_range=x_range,
             x_err_range=x_err_range,
             y_range=y_range,
@@ -1741,6 +1765,7 @@ class RegressorEnergyGrad(RegressorBase):
         N: int,
         seed: int | np.random.Generator,
         n_seeds: int,
+        scale: ArrayLike | None,
         x_range: tuple[float, float] | None,
         x_err_range: tuple[float, float] | None,
         y_range: tuple[float, float] | None,
@@ -1782,6 +1807,7 @@ class RegressorEnergyGrad(RegressorBase):
                     y_min=y_range[0],
                     y_max=y_range[1],
                     seed=rng_eps,
+                    scale=scale,
                 )
             )
         return losses
@@ -1795,6 +1821,7 @@ class RegressorEnergyGrad(RegressorBase):
         N: int = 1000,
         seed: int | np.random.Generator | None = None,
         n_seeds: int = 1,
+        scale: ArrayLike | None = None,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
@@ -1837,6 +1864,12 @@ class RegressorEnergyGrad(RegressorBase):
         n_seeds : int, optional
             Number of synthetic designs averaged, as in :meth:`fit`. Default
             is 1.
+        scale : array_like or None, optional
+            The per-feature multiplier of the loss, as in :meth:`fit`. None
+            (the default) reuses ``fit_scale_``, the scale of the last
+            :meth:`fit`: the sandwich is the covariance of the estimator that
+            the fit defined, and a different scale defines a different
+            estimator. Without a previous fit, None is no scaling.
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
 
@@ -1850,6 +1883,8 @@ class RegressorEnergyGrad(RegressorBase):
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
         if seed is None:
             seed = getattr(self, "fit_seed_", None)
+        if scale is None:
+            scale = getattr(self, "fit_scale_", None)
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
         losses = self._build_losses(
@@ -1858,6 +1893,7 @@ class RegressorEnergyGrad(RegressorBase):
             N=N,
             seed=seed,
             n_seeds=n_seeds,
+            scale=scale,
             x_range=x_range,
             x_err_range=x_err_range,
             y_range=y_range,
@@ -1889,6 +1925,7 @@ class RegressorEnergyGrad(RegressorBase):
         alpha: float = 0.05,
         seed: int | np.random.Generator | None = None,
         verbose: bool = False,
+        scale: ArrayLike | None = None,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
@@ -1937,6 +1974,11 @@ class RegressorEnergyGrad(RegressorBase):
             draws fresh randomness. Default is None.
         verbose : bool, optional
             Passed to the refits. Default is False.
+        scale : array_like or None, optional
+            The per-feature multiplier of every refit's loss, as in
+            :meth:`fit`. None (the default) reuses ``fit_scale_``, the scale
+            of the last :meth:`fit`, so that the replicates refit the same
+            estimator; without a previous fit, None is no scaling.
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
 
@@ -1960,6 +2002,8 @@ class RegressorEnergyGrad(RegressorBase):
         params = np.asarray(params, dtype=float)
         z = scipy_norm.ppf(1 - alpha / 2)
 
+        if scale is None:
+            scale = getattr(self, "fit_scale_", None)
         rngs = spawn_rngs(seed, B)
         replicates = np.empty((B, params.size))
         n_unique = np.empty(B, dtype=int)
@@ -1985,6 +2029,7 @@ class RegressorEnergyGrad(RegressorBase):
                 n_seeds=n_seeds,
                 optimizer=None,
                 verbose=verbose,
+                scale=scale,
                 x_range=x_range,
                 x_err_range=x_err_range,
                 y_range=y_range,

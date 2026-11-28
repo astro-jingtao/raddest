@@ -548,6 +548,7 @@ class TestEnergyGradCovariance:
             N=150,
             seed=0,
             n_seeds=2,
+            scale=None,
             x_range=None,
             x_err_range=None,
             y_range=None,
@@ -560,6 +561,56 @@ class TestEnergyGradCovariance:
             h_inv @ (sum(np.cov(b, rowvar=False, ddof=1) / len(b) for b in sim_pieces) / 4) @ h_inv
         )
         np.testing.assert_allclose(sw2.simulation, expected_sim, rtol=1e-5)
+
+
+class TestEnergyGradScale:
+    KW = {"N": 150, "n_step": 300, "check_per_step": 100}
+    P0 = [1.5, 0.0, 0.2]
+
+    def test_unit_scale_is_the_identity_and_a_common_factor_changes_nothing(
+        self, fitted_regressors
+    ):
+        _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
+        theta, history = reg.fit(x_obs, y_obs, self.P0, seed=0, **self.KW)
+        assert reg.fit_scale_ is None
+        theta_ones, history_ones = reg.fit(x_obs, y_obs, self.P0, seed=0, scale=[1, 1], **self.KW)
+        np.testing.assert_array_equal(theta_ones, theta)
+        np.testing.assert_array_equal(history_ones, history)
+        np.testing.assert_array_equal(reg.fit_scale_, [1.0, 1.0])
+
+        theta_c, history_c = reg.fit(x_obs, y_obs, self.P0, seed=0, scale=[2.5, 2.5], **self.KW)
+        np.testing.assert_allclose(theta_c, theta, rtol=1e-3, atol=1e-4)
+        np.testing.assert_allclose(history_c[0], 2.5 * history[0], rtol=1e-5)
+        # the sandwich is invariant too; in float32 its Hessian carries about
+        # 1e-3 relative noise that the inverse amplifies, so the standard
+        # errors agree only to a few per cent (the exact statement is checked
+        # in float64 in test_energy.py)
+        cov = reg.covariance(x_obs, y_obs, theta, N=150, seed=0, scale=[1, 1])
+        cov_c = reg.covariance(x_obs, y_obs, theta_c, N=150, seed=0, scale=[2.5, 2.5])
+        np.testing.assert_allclose(cov_c.std, cov.std, rtol=0.1)
+
+    def test_covariance_and_bootstrap_reuse_the_fit_scale(self, fitted_regressors):
+        _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
+        theta, _ = reg.fit(x_obs, y_obs, self.P0, seed=0, scale=[1, 3], **self.KW)
+        np.testing.assert_array_equal(reg.fit_scale_, [1.0, 3.0])
+        cov_default = reg.covariance(x_obs, y_obs, theta, N=150, seed=0)
+        np.testing.assert_allclose(
+            reg.covariance(x_obs, y_obs, theta, N=150, seed=0, scale=[1, 3]).cov, cov_default.cov
+        )
+        cov_unscaled = reg.covariance(x_obs, y_obs, theta, N=150, seed=0, scale=[1, 1])
+        assert not np.allclose(cov_unscaled.cov, cov_default.cov, rtol=1e-3)
+
+        boot_kw = {"B": 2, "N": 100, "n_step": 100, "check_per_step": 100, "seed": 0}
+        boot_default = reg.bootstrap(x_obs, y_obs, theta, **boot_kw)
+        boot_scaled = reg.bootstrap(x_obs, y_obs, theta, scale=[1, 3], **boot_kw)
+        np.testing.assert_array_equal(boot_scaled.params, boot_default.params)
+        boot_unscaled = reg.bootstrap(x_obs, y_obs, theta, scale=[1, 1], **boot_kw)
+        assert not np.array_equal(boot_unscaled.params, boot_default.params)
+
+    def test_preset_refused_on_the_loss(self, fitted_regressors):
+        _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
+        with pytest.raises(TypeError, match="unit_variance"):
+            reg.fit(x_obs, y_obs, self.P0, seed=0, scale="unit_variance", N=100, n_step=100)
 
 
 class TestEnergyGradBootstrap:
