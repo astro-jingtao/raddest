@@ -42,12 +42,12 @@ jobs:
             python-version: '3.13'
           - os: macos-latest
             python-version: '3.13'
-          # No windows leg: the ndtest git dependency's f2py build cannot be
-          # satisfied here — its setup.py unconditionally moves a `.libs`
-          # directory that the meson f2py backend (forced on py3.12+ and
-          # setuptools>=74, i.e. every current runner) never creates. The fix
-          # belongs to ndtest's packaging; restore this leg once ndtest builds
-          # under the meson backend on Windows.
+          # ndtest 0.4.0 builds on Windows: meson-python backend, the GNU
+          # runtime linked statically into the extension, so the import needs
+          # no toolchain directory on PATH. The runner image carries the
+          # MinGW-w64 toolchain (gfortran included) the build uses.
+          - os: windows-latest
+            python-version: '3.13'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -62,7 +62,7 @@ jobs:
         # ndtest (the git dependency, pinned to its 0.4.0 release) builds with
         # meson-python in an isolated environment, as a plain pip install does;
         # the Fortran compiler comes from the runner image (installed above on
-        # macOS).
+        # macOS; the Windows image carries MinGW-w64's gfortran).
         run: |
           python -m pip install --upgrade pip
           pip install -e . -r requirements-dev.txt

@@ -284,7 +284,8 @@ class TestLogLinearEnergyPTJaxBackend:
         def no_fork():
             raise AssertionError("the jax grid backend forked a worker process")
 
-        monkeypatch.setattr(os, "fork", no_fork)
+        # raising=False: os.fork does not exist on Windows, where nothing forks
+        monkeypatch.setattr(os, "fork", no_fork, raising=False)
         params_mean, _, res_arr = regressor_pt_jax.fit(
             x_obs,
             y_obs,
