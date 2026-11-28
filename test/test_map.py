@@ -194,11 +194,32 @@ class TestGetXYWTrans:
             **RANGES_KW,
             int_method="ghq",
             n=5,
+            seed=0,
             **tkw,
         )
         _, _, w_batched = get_xyw_trans(x_obs, y_obs, x_err, y_err, kde_batch_size=512, **common)
         _, _, w_unbatched = get_xyw_trans(x_obs, y_obs, x_err, y_err, kde_batch_size=None, **common)
         np.testing.assert_allclose(w_batched, w_unbatched, rtol=1e-6, atol=0)
+
+    def test_seed_fixes_the_kde_sample(self, obs_data, tiny_flows):
+        # the p(y) KDE rests on a fresh flowy sample per call: two default
+        # calls differ by its Monte Carlo noise, the same seed gives the same
+        # design, for both integration methods
+        x_obs, x_err, y_obs, y_err = obs_data
+        xflow, yflow = tiny_flows
+        tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
+        common = dict(flowx=xflow.flow, flowy=yflow.flow, **RANGES_KW, n=4, **tkw)
+        for int_method in ("ghq", "qmc"):
+            kw = {**common, "int_method": int_method}
+            a = get_xyw_trans(x_obs, y_obs, x_err, y_err, seed=3, **kw)
+            b = get_xyw_trans(x_obs, y_obs, x_err, y_err, seed=3, **kw)
+            c = get_xyw_trans(x_obs, y_obs, x_err, y_err, seed=4, **kw)
+            for arr_a, arr_b in zip(a, b):
+                np.testing.assert_array_equal(arr_a, arr_b)
+            assert not np.allclose(np.asarray(a[2]), np.asarray(c[2]))
+        fresh_a = get_xyw_trans(x_obs, y_obs, x_err, y_err, **common)
+        fresh_b = get_xyw_trans(x_obs, y_obs, x_err, y_err, **common)
+        assert not np.array_equal(np.asarray(fresh_a[2]), np.asarray(fresh_b[2]))
 
 
 class TestKdePdfBatch:
@@ -385,6 +406,7 @@ class TestGetXYWTransRangeBoundary:
             flowy=yflow.flow,
             int_method="ghq",
             n=1,
+            seed=0,
             **bounds,
             **tkw,
         )
@@ -397,6 +419,7 @@ class TestGetXYWTransRangeBoundary:
             flowy=yflow.flow,
             int_method="ghq",
             n=1,
+            seed=0,
             **wide,
             **tkw,
         )

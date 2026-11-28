@@ -1,3 +1,4 @@
+import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
@@ -9,6 +10,7 @@ from raddest.reg.mock import gen_xy_obs_prepare
 from raddest.transfer import NegLogPlus, XShiftNegLogPlus
 from raddest.x_xerr import (
     construct_x_xerr_w,
+    flow_params_init,
     gen_xobs_trans,
     gen_xobs_trans_log_rotation,
     gen_xobs_trans_neglogplus,
@@ -323,3 +325,44 @@ class TestConstructXXerrWMethods:
             jnp.asarray([1.0, 2.0]), jnp.asarray([0.1, 0.2]), n_node=6, int_method="inter_grid"
         )
         assert x_ext.shape == (2, 6)
+
+
+class TestFlowVIFitSeed:
+    def test_seed_reaches_the_flow_fit(self, monkeypatch):
+        x_obs, x_err = make_data(50)
+        seen = {}
+
+        def fake_nf_fit_general(x_obs, x_err, **kwargs):
+            seen.update(kwargs)
+            return "flow", [], None
+
+        monkeypatch.setattr("raddest.api.flowvi.nf_fit_general", fake_nf_fit_general)
+        flow_vi = FlowVI(x_min=0, x_max=4, x_err_min=0, x_err_max=0.5)
+        flow_vi.fit(x_obs, x_err, seed=7)
+        assert seen["seed"] == 7
+        flow_vi.fit(x_obs, x_err)
+        assert seen["seed"] is None
+
+    @pytest.mark.slow
+    def test_fit_reproducible_under_seed(self):
+        data = make_data(200)  # once: make_data advances a module-level generator
+
+        def fit(seed):
+            _flow, params = flow_params_init(
+                *data,
+                x_min=0,
+                x_max=4,
+                x_err_min=0,
+                x_err_max=0.5,
+                guess_method="poisson",
+                n_pre=2,
+                seed=seed,
+            )
+            return [np.asarray(leaf) for leaf in jax.tree_util.tree_leaves(params)]
+
+        a = fit(1)
+        b = fit(1)
+        for arr_a, arr_b in zip(a, b):
+            np.testing.assert_array_equal(arr_a, arr_b)
+        c = fit(2)
+        assert any(not np.array_equal(arr_a, arr_c) for arr_a, arr_c in zip(a, c))

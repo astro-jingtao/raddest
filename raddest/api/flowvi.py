@@ -17,7 +17,7 @@ import optax
 from pzflow import Flow
 
 from raddest.reg.energy import energy_test
-from raddest.reg.mock import spawn_rngs
+from raddest.tools import spawn_rngs
 from raddest.transfer import Transfer
 from raddest.x_xerr import construct_nf_fit_func, construct_x_xerr_w, gen_xobs_trans, nf_fit_general
 
@@ -150,6 +150,7 @@ class FlowVI:
         stuck_frac: float = 0.05,
         re_estimate_transer_params: bool = False,
         verbose: bool = False,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
         """
         Fit the normalizing flow model of data and uncertainty joint distribution (x, x_err),
@@ -211,6 +212,15 @@ class FlowVI:
             training, if a transfer function is used.
         verbose : bool, default=False
             If True, print progress information during training.
+        seed : int, numpy.random.Generator or None, optional
+            Fixes every random draw of the fit: the pre-training's batching,
+            the noise of a 'poisson', 'SNR', or 'auto' shrinkage guess, the
+            random initialization of a flow built here, the sample of the
+            initialization check (skip_fitting_if_init_good), and the QMC
+            nodes (int_method='qmc'); the full training itself is a
+            full-batch gradient loop with no randomness. None (default)
+            draws fresh randomness, so two fits of the same data differ like
+            two training runs; pass a seed for a reproducible flow.
 
         Returns
         -------
@@ -272,6 +282,7 @@ class FlowVI:
             skip_fitting_if_init_good=skip_fitting_if_init_good,
             init_good_theshold=init_good_threshold,
             init_check_N=init_check_N,
+            seed=seed,
         )
 
         self.fitted = True
@@ -334,10 +345,17 @@ class FlowVI:
         )
 
     def log_likelihood(
-        self, x_obs: ArrayLike, x_err: ArrayLike, n_node: int = 21, qmc: bool = False
+        self,
+        x_obs: ArrayLike,
+        x_err: ArrayLike,
+        n_node: int = 21,
+        qmc: bool = False,
+        *,
+        seed: int | np.random.Generator | None = None,
     ) -> jnp.ndarray:
         """Weighted-flow log-likelihood of the observed pair on the
-        integration grid (ghq or qmc)."""
+        integration grid (ghq or qmc). ``seed`` is the Sobol scramble of the
+        qmc grid; None scrambles fresh (ghq is deterministic)."""
 
         self.check_fit()
 
@@ -351,6 +369,7 @@ class FlowVI:
             transfer_params=self.transfer_params,
             n_node=n_node,
             int_method="qmc" if qmc else "ghq",
+            seed=seed,
         )
 
         # building the jitted likelihood compiles it; the compilation depends

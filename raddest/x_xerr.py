@@ -21,7 +21,13 @@ from pzflow import Flow, distributions
 from pzflow.bijectors import Chain, RollingSplineCoupling, ShiftBounds
 
 from raddest.shrink import shrink_data
-from raddest.tools import get_ext_w, get_ext_w_inter_grid, get_ext_w_qmc, transform_data
+from raddest.tools import (
+    get_ext_w,
+    get_ext_w_inter_grid,
+    get_ext_w_qmc,
+    int_seeds,
+    transform_data,
+)
 from raddest.transfer import LogRotation, NegLogPlus, NegLogPlusXShift, Transfer, XShiftNegLogPlus
 
 
@@ -176,16 +182,18 @@ def construct_x_xerr_w(
     int_method: str = "ghq",
     transfer: Transfer | None = None,
     transfer_params: ArrayLike | None = None,
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """
     Here x_obs and x_err are the original value
     x_min, x_max, x_err_min, x_err_max are for original value
+    seed: the Sobol scramble of int_method='qmc'; None scrambles fresh
     """
 
     if int_method == "ghq":
         _x_ext, _x_err_ext, w = get_ext_w(n_node, x_obs, x_err)
     elif int_method == "qmc":
-        _x_ext, _x_err_ext, w = get_ext_w_qmc(n_node, x_obs, x_err)
+        _x_ext, _x_err_ext, w = get_ext_w_qmc(n_node, x_obs, x_err, seed=seed)
     elif int_method == "inter_grid":
         _x_ext, _x_err_ext, w = get_ext_w_inter_grid(n_node, x_obs, x_err)
     else:
@@ -267,6 +275,7 @@ def flow_params_init(
     transfer_params: ArrayLike | None = None,
     n_pre: int = 100,
     verbose: bool = False,
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[Flow, list]:
     """Initialize the flow: shrinkage-based pre-fit and parameter extraction.
 
@@ -276,7 +285,12 @@ def flow_params_init(
     here (``flow=None``) gets raddest's pinned latent distribution,
     ``pzflow.distributions.CentBeta13(2, 5)``. Returns (flow, params) where
     params are the flow's trainable parameter entries.
+
+    ``seed`` fixes the three random steps: the noise of the 'poisson', 'SNR',
+    and 'auto' shrinkage guesses, the random initialization of a flow built
+    here, and the pre-training's batching. None (default) draws fresh.
     """
+    shrink_seed, flow_seed, train_seed = int_seeds(seed, 3)
 
     if n_pre > 0:
         x_obs_shrink, x_err_shrink = shrink_data(
@@ -285,6 +299,7 @@ def flow_params_init(
             method=guess_method,
             to_recalibrate=guess_recalibrate,
             verbose=guess_verbose,
+            seed=shrink_seed,
         )
 
         is_in_range = (
@@ -315,12 +330,16 @@ def flow_params_init(
                 RollingSplineCoupling(2),
             )
 
-            flow = Flow(["x_obs", "x_err"], bijector=bijector, latent=_default_latent())
+            flow = Flow(
+                ["x_obs", "x_err"], bijector=bijector, latent=_default_latent(), seed=flow_seed
+            )
         else:
-            flow = Flow(["x_obs", "x_err"], latent=_default_latent())
+            flow = Flow(["x_obs", "x_err"], latent=_default_latent(), seed=flow_seed)
 
     if n_pre > 0:
-        _ = flow.train(data_pd, convolve_errs=False, epochs=n_pre, progress_bar=verbose)
+        _ = flow.train(
+            data_pd, convolve_errs=False, epochs=n_pre, progress_bar=verbose, seed=train_seed
+        )
 
     if find_uv_bounds(flow._bijector_info) is None:
         raise ValueError(
@@ -392,10 +411,21 @@ def nf_fit_general(
     transfer: Transfer | None = None,
     transfer_params: ArrayLike | None = None,
     verbose: bool = False,
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[Flow, list, list]:
     """Fit the (x, x_err) flow: integrate, initialize, optionally skip the
     training when the initialization already passes the KS check, then run
-    the optax loop. Returns (flow, loss_history, transfer_params)."""
+    the optax loop. Returns (flow, loss_history, transfer_params).
+
+    ``seed`` fixes every random draw of the fit — the QMC nodes of
+    ``int_method='qmc'``, the shrinkage guess's noise, the built flow's
+    initialization, the pre-training's batching, and the sample of the
+    initialization check — through child seeds; the full training itself is
+    a full-batch gradient loop with no randomness. None (default) draws
+    fresh, so two default fits of the same data differ like two training
+    runs.
+    """
+    qmc_seed, init_seed, check_seed = int_seeds(seed, 3)
 
     u_ext, v_ext, w = construct_x_xerr_w(
         x_obs,
@@ -408,6 +438,7 @@ def nf_fit_general(
         int_method=int_method,
         transfer=transfer,
         transfer_params=transfer_params,
+        seed=qmc_seed,
     )
 
     flow, params = flow_params_init(
@@ -426,6 +457,7 @@ def nf_fit_general(
         transfer_params=transfer_params,
         n_pre=n_pre,
         verbose=verbose,
+        seed=init_seed,
     )
 
     if skip_fitting_if_init_good:
@@ -439,6 +471,7 @@ def nf_fit_general(
             transfer=transfer,
             transfer_params=transfer_params,
             return_numpy=True,
+            seed=check_seed,
         )
 
         _, p = ks2d2s(x_obs_gen, x_err_gen, x_obs, x_err)

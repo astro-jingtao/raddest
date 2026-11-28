@@ -29,6 +29,7 @@ def fit_flow(v_obs, v_err):
         x_max=float(v_obs.max()) * 1.1,
         x_err_min=0,
         x_err_max=float(v_err.max()) * 1.2,
+        seed=0,  # any fixed seed: the pre-training batches and the built flow's initialization are random
     )
     return flow
 
@@ -54,7 +55,7 @@ params_ml, params_std, cov = regressor.fit(
 )
 ```
 
-`fit` runs gradient ascent on the exact likelihood (Gauss-Hermite integration over the error convolution) and returns the ML parameters, their std from the inverse Hessian, and the covariance. Start `sig` (last element) positive; bad starts mostly manifest as slow convergence — check `verbose=True` output.
+`fit` runs gradient ascent on the exact likelihood (Gauss-Hermite integration over the error convolution) and returns the ML parameters, their std from the inverse Hessian, and the covariance (evaluated on the integration design the optimizer ran on). Start `sig` (last element) positive; bad starts mostly manifest as slow convergence — check `verbose=True` output. The integration weights rest on a 20000-point KDE sample of p(y) drawn fresh on every call: `seed=` (any fixed seed) on `fit`, `log_likelihood`, `log_posterior`, `get_cov`, `get_posterior_qmc`, and `get_posterior_mcmc` fixes that design and the posterior tools' own draws, so pass the same seed to calls whose numbers must be comparable.
 
 Piecewise variant: `PiecewiseLogLinearML(xflow, yflow, n_piece)` with parameter layout `(b0, x0, k_1..k_n, dx_1..dx_{n-1}, sig)` — intercept and first breakpoint, per-piece slopes, breakpoint spacings (positive), and scatter.
 

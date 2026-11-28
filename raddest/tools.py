@@ -22,6 +22,31 @@ if TYPE_CHECKING:
     from pzflow import Flow
 
 
+def spawn_rngs(seed: int | np.random.Generator | None, n: int) -> list[np.random.Generator]:
+    """``n`` independent generators from a seed, a generator, or None.
+
+    An int or None goes through ``np.random.SeedSequence(seed).spawn(n)``;
+    a generator is advanced by ``n`` integer draws that seed the children.
+    """
+    if isinstance(seed, np.random.Generator):
+        return [np.random.default_rng(s) for s in seed.integers(0, 2**32, size=n)]
+    return [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(n)]
+
+
+def fresh_seed() -> int:
+    """A fresh int seed, drawn from a private generator so numpy's global RNG
+    is left untouched; the seed an entry point resolves ``seed=None`` to when
+    it must record or reuse it."""
+    return int(np.random.default_rng().integers(2**31 - 1))
+
+
+def int_seeds(seed: int | np.random.Generator | None, n: int) -> list[int]:
+    """``n`` independent int seeds from a seed, a generator, or None (fresh):
+    for the libraries that take an int (pzflow's ``seed``, scipy's QMC)."""
+    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+    return [int(s) for s in rng.integers(1, 2**31 - 1, size=n)]
+
+
 def get_wy_1d(n: int) -> tuple[jax.Array, jax.Array]:
     """Gauss-Hermite nodes and weights as (1, n) row arrays."""
     x, w = hermgauss(n)
@@ -73,9 +98,12 @@ def get_ext_w_qmc(
     n: int,
     x_obs: ArrayLike,
     x_err: ArrayLike,
+    *,
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Quasi-Monte-Carlo standard-normal draws as nodes with uniform weights;
-    n is rounded up to a power of 2 (with a printed notice)."""
+    n is rounded up to a power of 2 (with a printed notice). ``seed`` is the
+    seed of the Sobol scramble; None scrambles fresh."""
 
     if not is_2power(n):
         print(f"n={n} is not a power of 2, rounding to {round_to_2power(n)}")
@@ -91,6 +119,7 @@ def get_ext_w_qmc(
                     1,
                 ]
             ],
+            seed=seed,
         )
         .random(n)
         .T
@@ -178,9 +207,12 @@ def get_ext_w_2d_qmc(
     x_err: ArrayLike,
     y_err: ArrayLike,
     n: int,
+    *,
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """2D quasi-Monte-Carlo nodes with uniform weights; n rounds up to a
-    power of 2 (with a printed notice)."""
+    power of 2 (with a printed notice). ``seed`` is the seed of the Sobol
+    scramble; None scrambles fresh."""
 
     if not is_2power(n):
         print(f"n={n} is not a power of 2, rounding to {round_to_2power(n)}")
@@ -202,6 +234,7 @@ def get_ext_w_2d_qmc(
                     1,
                 ],
             ],
+            seed=seed,
         )
         .random(n)
         .T

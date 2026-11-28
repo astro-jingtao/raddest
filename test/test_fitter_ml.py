@@ -508,3 +508,48 @@ class TestRegressorGridLayering:
     def test_energy_regressor_is_grid_not_ks(self):
         assert issubclass(RegressorEnergyPT, RegressorGrid)
         assert not issubclass(RegressorEnergyPT, RegressorKS)
+
+
+@pytest.mark.slow
+class TestMLSeeds:
+    def test_design_and_fit_reproducible_under_seed(self, ml_regressor, obs_data):
+        x_obs, x_err, y_obs, y_err = obs_data
+        params = jnp.asarray([2.0, 0.5, 0.1])
+        # the integration design rests on a fresh KDE sample: two default
+        # calls differ, the same seed gives the same likelihood
+        ll_a = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=1)
+        ll_b = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=1)
+        assert float(ll_a[0]) == float(ll_b[0])
+        ll_fresh = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params)
+        assert float(ll_fresh[0]) != float(ll_a[0])
+        ll_c = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=2)
+        assert float(ll_c[0]) != float(ll_a[0])
+
+        fit_a = ml_regressor.fit(x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, seed=1)
+        fit_b = ml_regressor.fit(x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, seed=1)
+        for arr_a, arr_b in zip(fit_a, fit_b):
+            np.testing.assert_array_equal(np.asarray(arr_a), np.asarray(arr_b))
+        # the covariance comes from the design the trainer ran on
+        cov_design = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], n=21, seed=1)
+        np.testing.assert_allclose(np.asarray(fit_a[2]), np.asarray(cov_design), rtol=1e-6)
+
+    def test_posterior_tools_reproducible_under_seed(self, ml_regressor, obs_data):
+        x_obs, x_err, y_obs, y_err = obs_data
+        kw = {"l_bounds": [1.5, 0.0, 0.05], "u_bounds": [2.5, 1.0, 0.2], "m": 3}
+        grid_a, w_a = ml_regressor.get_posterior_qmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
+        grid_b, w_b = ml_regressor.get_posterior_qmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
+        np.testing.assert_array_equal(grid_a, grid_b)
+        np.testing.assert_array_equal(np.asarray(w_a), np.asarray(w_b))
+        grid_c, _ = ml_regressor.get_posterior_qmc(x_obs, x_err, y_obs, y_err, seed=2, **kw)
+        assert not np.array_equal(grid_a, grid_c)
+
+        nwalkers = 6
+        initial_state = jnp.asarray(
+            np.random.default_rng(0).normal([2.0, 0.5, 0.1], 0.05, size=(nwalkers, 3))
+        )
+        kw = {"ndim": 3, "initial_state": initial_state, "nsteps": 20}
+        chain_a = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
+        chain_b = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
+        np.testing.assert_array_equal(chain_a.chain, chain_b.chain)
+        chain_c = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=2, **kw)
+        assert not np.array_equal(chain_a.chain, chain_c.chain)

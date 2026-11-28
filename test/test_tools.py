@@ -180,3 +180,21 @@ class TestSmallHelpers:
         u, v = transform_data(x, x_err, NegLogPlus(), [1.5, 0.1])
         assert u.shape == x.shape
         assert v.shape == x_err.shape
+
+
+class TestQmcSeeds:
+    def test_seed_fixes_the_scramble(self):
+        x_obs = np.array([0.0, 1.0, 2.0])
+        x_err = np.array([0.1, 0.2, 0.3])
+        y_obs = x_obs + 1.0
+        y_err = x_err
+        a = get_ext_w_qmc(8, x_obs, x_err, seed=1)
+        b = get_ext_w_qmc(8, x_obs, x_err, seed=1)
+        c = get_ext_w_qmc(8, x_obs, x_err, seed=2)
+        np.testing.assert_array_equal(np.asarray(a[0]), np.asarray(b[0]))
+        assert not np.array_equal(np.asarray(a[0]), np.asarray(c[0]))
+        a2 = get_ext_w_2d_qmc(x_obs, y_obs, x_err, y_err, 8, seed=1)
+        b2 = get_ext_w_2d_qmc(x_obs, y_obs, x_err, y_err, 8, seed=1)
+        c2 = get_ext_w_2d_qmc(x_obs, y_obs, x_err, y_err, 8, seed=2)
+        np.testing.assert_array_equal(np.asarray(a2[0]), np.asarray(b2[0]))
+        assert not np.array_equal(np.asarray(a2[1]), np.asarray(c2[1]))

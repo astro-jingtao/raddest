@@ -613,8 +613,10 @@ class TestEnergyPTConfidenceSet:
         # reproducible under the seed on the numpy backend
         again = regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
         np.testing.assert_array_equal(cs.p, again.p)
-        # a grid narrower than the set is censored on every axis
-        narrow = [np.linspace(1.9, 2.1, 3), np.linspace(0.4, 0.6, 3), np.linspace(0.08, 0.12, 3)]
+        # a grid narrower than the set is censored on every axis (the b range
+        # 0.4-0.6 sat at the edge of the set on this fixture: a marginal
+        # p-value at its ends flipped with the GPU's run-to-run noise)
+        narrow = [np.linspace(1.9, 2.1, 3), np.linspace(0.45, 0.55, 3), np.linspace(0.08, 0.12, 3)]
         cs_narrow = regressor_pt.confidence_set(x_obs, y_obs, narrow, N=200, num_process=2, seed=3)
         assert cs_narrow.censored.all()
         with pytest.raises(ValueError, match="alpha"):

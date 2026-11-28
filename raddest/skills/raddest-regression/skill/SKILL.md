@@ -15,7 +15,7 @@ You fit a y-versus-x relation to astronomical-style data where each point carrie
 2. **Two flows before any regressor.** Every regressor needs an xflow and a yflow, each a FlowVI fitted to that variable's (value, error) pairs. An unfitted flow passed to a regressor is a defect.
 3. **Never instantiate `PiecewiseLogLinearStudentTML`.** It is documented as not implemented and raises NameError as shipped.
 4. **Never fit a method because it is first in a list.** Pick per the decision table below; the families differ in what they assume and what they cost.
-5. **Pass `seed=` whenever a result must be reproducible.** The random entry points of raddest (`sample`, `ks_test`, `energy_test`, the energy regressors' fits) default to `seed=None`, fresh randomness: two default runs differ. A fixed `seed` makes a run repeatable; examples and tests always pass one.
+5. **Pass `seed=` whenever a result must be reproducible.** Every random entry point of raddest (`FlowVI.fit`, `sample`, `ks_test`, `energy_test`, every regressor fit, `covariance`, the ML posterior tools) defaults to `seed=None`, fresh randomness: two default runs differ. A fixed `seed` makes a run repeatable; examples and tests always pass one.
 
 ## Data Requirements
 

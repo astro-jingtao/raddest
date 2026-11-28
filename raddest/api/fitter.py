@@ -60,13 +60,12 @@ from raddest.reg.func_jax import (
 )
 from raddest.reg.map import get_w_add_lognorm, get_xyw_trans
 from raddest.reg.mock import (
-    fresh_seed,
     gen_xy_obs_prepare,
     linear_scatter,
     loglinear_scatter,
     loglinear_scatter_student_t,
-    spawn_rngs,
 )
+from raddest.tools import fresh_seed, spawn_rngs
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
@@ -547,9 +546,13 @@ class RegressorML(RegressorBase):
         kde_batch_size: int | None = 10000,
         ignore_y_err_c_y: bool = False,
         int_method: str = "ghq",
+        seed: int | np.random.Generator | None = None,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Integration points and weights via get_xyw_trans (ranges default
-        from the flows)."""
+        from the flows). ``seed`` fixes the integration design's random
+        draws (the 20000-point KDE sample of p(y), the Sobol scramble for
+        ``int_method='qmc'``); None draws fresh, so two calls differ by the
+        KDE's Monte Carlo noise."""
 
         x_range, x_err_range, y_range, y_err_range = self._set_range(
             x_range, x_err_range, y_range, y_err_range
@@ -576,9 +579,26 @@ class RegressorML(RegressorBase):
             y_transfer=self.yflow.transfer,
             y_transfer_params=self.yflow.transfer_params,
             n=n,
+            seed=seed,
         )
 
         return x_ext, y_ext, w
+
+    def _cov_from_design(
+        self, x_obs: ArrayLike, params: ArrayLike, x_ext: jax.Array, y_ext: jax.Array, w: jax.Array
+    ) -> jax.Array:
+        """Covariance from the negative inverse Hessian of the log-likelihood
+        on the given integration design, scaled per sample."""
+
+        # make sure params is a jnp array
+        # it will affect the shape of the hessian
+        params = jnp.asarray(params)
+
+        n_sample = np.asarray(x_obs).size
+        hessian = self._dd_log_likelihood_ext(params, x_ext, y_ext, w)
+        # we use the mean of the log-likelihood as the loss
+        # here we divide the number of samples to get the true covariance
+        return -jnp.linalg.inv(hessian[0][0]) / n_sample
 
     def get_cov(
         self,
@@ -590,19 +610,13 @@ class RegressorML(RegressorBase):
         **kwargs: ArrayLike,
     ) -> jax.Array:
         """Covariance from the negative inverse Hessian of the log-likelihood,
-        scaled per sample."""
-
-        # make sure params is a jnp array
-        # it will affect the shape of the hessian
-        params = jnp.asarray(params)
+        scaled per sample. ``seed`` (keyword) fixes the integration design;
+        pass the seed of the ``fit`` that produced ``params`` to evaluate on
+        its design (``fit`` itself does so)."""
 
         x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, **kwargs)
 
-        n_sample = x_obs.size
-        hessian = self._dd_log_likelihood_ext(params, x_ext, y_ext, w)
-        # we use the mean of the log-likelihood as the loss
-        # here we divide the number of samples to get the true covariance
-        return -jnp.linalg.inv(hessian[0][0]) / n_sample
+        return self._cov_from_design(x_obs, params, x_ext, y_ext, w)
 
     def log_likelihood(
         self,
@@ -654,7 +668,9 @@ class RegressorML(RegressorBase):
         **kwargs: ArrayLike,
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Gradient fit via the compiled trainer; returns (params_ml,
-        params_std, cov)."""
+        params_std, cov). The covariance is evaluated on the integration
+        design the trainer optimized on (one ``get_ext_data`` call, whatever
+        ``seed`` says)."""
 
         params_ml: jnp.ndarray
         params_std: jnp.ndarray
@@ -676,7 +692,7 @@ class RegressorML(RegressorBase):
             )
         )
 
-        cov = self.get_cov(x_obs, x_err, y_obs, y_err, params_ml, **kwargs)
+        cov = self._cov_from_design(x_obs, params_ml, x_ext, y_ext, w)
 
         params_std = jnp.sqrt(jnp.diag(cov))
 
@@ -692,20 +708,26 @@ class RegressorML(RegressorBase):
         l_bounds: ArrayLike,
         u_bounds: ArrayLike,
         m: int = 15,
+        seed: int | np.random.Generator | None = None,
         **kwargs: ArrayLike,
     ) -> tuple[np.ndarray, jax.Array]:
         """Sobol-QMC posterior grid over [l_bounds, u_bounds] with importance
-        weights exp(log_posterior - max)."""
+        weights exp(log_posterior - max). ``seed`` fixes the Sobol scramble
+        and, through a child, the integration design of the posterior
+        evaluation; None draws fresh."""
 
         if len(l_bounds) != len(u_bounds):
             raise ValueError("l_bounds and u_bounds should have the same length.")
 
+        sobol_rng, design_rng = spawn_rngs(seed, 2)
         d = len(l_bounds)
-        sampler = qmc.Sobol(d=d, scramble=True)
+        sampler = qmc.Sobol(d=d, scramble=True, seed=sobol_rng)
 
         params_grid = qmc.scale(sampler.random_base2(m=m), l_bounds, u_bounds)
 
-        log_posterior = self.log_posterior(x_obs, x_err, y_obs, y_err, params_grid, **kwargs)
+        log_posterior = self.log_posterior(
+            x_obs, x_err, y_obs, y_err, params_grid, seed=design_rng, **kwargs
+        )
 
         weight = jnp.exp(log_posterior - jnp.nanmax(log_posterior))
 
@@ -724,9 +746,13 @@ class RegressorML(RegressorBase):
         sampler_kwargs: dict | None = None,
         run_mcmc_kwargs: dict | None = None,
         sampler: emcee.EnsembleSampler | None = None,
+        seed: int | np.random.Generator | None = None,
         **kwargs: ArrayLike,
     ) -> emcee.EnsembleSampler:
-        """Run emcee on the log posterior over the pre-computed grid."""
+        """Run emcee on the log posterior over the pre-computed grid.
+        ``seed`` fixes the chain's random moves and, through a child, the
+        integration design; None draws fresh. A sampler passed in keeps its
+        own random state (set its ``random_state`` instead)."""
 
         if sampler_kwargs is None:
             sampler_kwargs = {}
@@ -734,7 +760,8 @@ class RegressorML(RegressorBase):
         if run_mcmc_kwargs is None:
             run_mcmc_kwargs = {}
 
-        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, **kwargs)
+        design_rng, chain_rng = spawn_rngs(seed, 2)
+        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, seed=design_rng, **kwargs)
 
         def log_prob_target(params: jax.Array) -> jax.Array:
             n_sample = x_obs.size
@@ -749,6 +776,11 @@ class RegressorML(RegressorBase):
             sampler = emcee.EnsembleSampler(
                 nwalkers, ndim, log_prob_target, vectorize=True, **sampler_kwargs
             )
+            # a fresh sampler starts from numpy's global RNG state; the seed
+            # replaces it with a private one
+            sampler.random_state = np.random.RandomState(
+                int(chain_rng.integers(2**31 - 1))
+            ).get_state()
 
         sampler.run_mcmc(initial_state, nsteps, **run_mcmc_kwargs)
 

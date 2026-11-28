@@ -11,6 +11,14 @@ import numpy as np
 from numpy.typing import ArrayLike
 import statsmodels.api as sm
 
+from raddest.tools import spawn_rngs
+
+
+def _rng_of(seed: int | np.random.Generator | None) -> np.random.Generator:
+    """The generator behind a ``seed`` argument: itself when a Generator, a
+    fresh one when None."""
+    return seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
+
 
 @jit
 def shrink_gg(x_obs: ArrayLike, x_err: ArrayLike) -> jax.Array:
@@ -28,12 +36,16 @@ def shrink_gg(x_obs: ArrayLike, x_err: ArrayLike) -> jax.Array:
 def shrink_possion(
     x_obs: ArrayLike,
     x_err: ArrayLike,
+    *,
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Poisson-error shrinkage via the SNR solution (no closed form).
 
     Model: x_err = k * x**1/2 + b + d, d ~ N(0, sigma^2); x_obs = x + e,
     e ~ N(0, x_err^2). Steals the population estimate from the SNR method,
-    then regresses sqrt(x_pred) on x_err for the predicted scale.
+    then regresses sqrt(x_pred) on x_err for the predicted scale. ``seed``
+    seeds the noise added to the predicted errors (:func:`err_add_noise`);
+    None draws fresh randomness.
     """
     k, b, sigma, mu_x, S_x = solve_SNR(x_obs, x_err)
 
@@ -54,7 +66,7 @@ def shrink_possion(
     # x_pred = (w_pop * x_pred_pop + w_obs * x_pred_obs +
     #           w_err * x_pred_err) / (w_pop + w_obs + w_err)
 
-    x_err_pred = err_add_noise(np.asarray(x_err), sigma)
+    x_err_pred = err_add_noise(np.asarray(x_err), sigma, seed=seed)
     # x_err_pred = x_err
 
     return x_pred_err, x_err_pred
@@ -119,12 +131,16 @@ def solve_SNR(
 def shrink_SNR(
     x_obs: ArrayLike,
     x_err: ArrayLike,
+    *,
+    seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array, np.ndarray]:
     """Inverse-variance shrinkage using the SNR error-model solution.
 
     Model: x_err = k * x + b + d, d ~ N(0, sigma^2); x_obs = x + e,
     e ~ N(0, x_err^2). Weights the population mean, the observation, and the
-    error-corrected prediction by their inverse variances.
+    error-corrected prediction by their inverse variances. ``seed`` seeds the
+    noise added to the predicted errors (:func:`err_add_noise`); None draws
+    fresh randomness.
     """
     k, b, sigma, mu_x, S_x = solve_SNR(x_obs, x_err)
 
@@ -141,7 +157,7 @@ def shrink_SNR(
         w_pop + w_obs + w_err
     )
 
-    x_err_pred = err_add_noise(np.asarray(x_err), sigma)
+    x_err_pred = err_add_noise(np.asarray(x_err), sigma, seed=seed)
 
     return x_pred, x_err_pred
 
@@ -164,22 +180,24 @@ def _shrink_auto(
     to_recalibrate: bool | None,
     return_best_info: bool,
     verbose: bool,
+    seed: int | np.random.Generator | None,
 ) -> (
     tuple[jax.Array | np.ndarray, jax.Array | np.ndarray]
     | tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, str]
 ):
-    """Try every (method, recalibrate) pair and keep the best ks2d2s p-value."""
+    """Try every (method, recalibrate) pair and keep the best ks2d2s p-value;
+    every method draws from its own child of ``seed``."""
     if to_recalibrate is not None:
         print("Warning: is_recalibrate is ignored when method is set to auto.")
 
     x_sh_lst = []
     p_value_lst = []
     info_lst = []
-    for m in ["gg", "poisson", "SNR"]:
+    for m, rng in zip(["gg", "poisson", "SNR"], spawn_rngs(seed, 3)):
         for recal in [True, False]:
-            x_sh, x_err_sh = shrink_data(x_obs, x_err, method=m, to_recalibrate=recal)
+            x_sh, x_err_sh = shrink_data(x_obs, x_err, method=m, to_recalibrate=recal, seed=rng)
             x_sh_lst.append((x_sh, x_err_sh))
-            x_obs_mock = x_sh + np.random.normal(0, x_err_sh)
+            x_obs_mock = x_sh + rng.normal(0, x_err_sh)
             p_value_lst.append(ks2d2s(x_obs, x_err, x_obs_mock, x_err_sh)[1])
             info_lst.append(f"{m}, recalibrate={recal}")
 
@@ -200,15 +218,16 @@ def _apply_shrink_method(
     x_obs: np.ndarray,
     x_err: np.ndarray,
     method: str,
+    seed: int | np.random.Generator | None,
 ) -> tuple[jax.Array | np.ndarray, jax.Array | np.ndarray]:
     """Dispatch one shrinkage method over numpy inputs."""
     if method == "gg":
         x_shrink = shrink_gg(x_obs, x_err)
         x_err_shrink = x_err
     elif method == "poisson":
-        x_shrink, x_err_shrink = shrink_possion(x_obs, x_err)
+        x_shrink, x_err_shrink = shrink_possion(x_obs, x_err, seed=seed)
     elif method == "SNR":
-        x_shrink, x_err_shrink = shrink_SNR(x_obs, x_err)
+        x_shrink, x_err_shrink = shrink_SNR(x_obs, x_err, seed=seed)
     elif method == "none":
         x_shrink = x_obs
         x_err_shrink = x_err
@@ -225,6 +244,7 @@ def shrink_data(
     to_recalibrate: bool | None = None,
     return_best_info: bool = False,
     verbose: bool = False,
+    seed: int | np.random.Generator | None = None,
 ) -> (
     tuple[jax.Array | np.ndarray, jax.Array | np.ndarray]
     | tuple[jax.Array | np.ndarray, jax.Array | np.ndarray, str]
@@ -237,6 +257,9 @@ def shrink_data(
     to_recalibrate: OLS-recalibrate the shrunk values against x_obs.
     return_best_info: with method='auto', also return the winning
     "method, recalibrate" description string.
+    seed: 'poisson' and 'SNR' add Gaussian noise to the predicted errors and
+    'auto' adds noise to its mock samples; seed fixes those draws, None
+    (default) draws fresh randomness. 'gg' and 'none' are deterministic.
     jax array inputs come back as jax arrays, numpy as numpy.
     """
     if method == "auto":
@@ -246,6 +269,7 @@ def shrink_data(
             to_recalibrate=to_recalibrate,
             return_best_info=return_best_info,
             verbose=verbose,
+            seed=seed,
         )
 
     is_x_jax_arr = isinstance(x_obs, jnp.ndarray)
@@ -256,7 +280,7 @@ def shrink_data(
     if is_x_err_jax_arr:
         x_err = np.array(x_err)
 
-    x_shrink, x_err_shrink = _apply_shrink_method(x_obs, x_err, method)
+    x_shrink, x_err_shrink = _apply_shrink_method(x_obs, x_err, method, seed)
 
     # None and False are equivalent
     if to_recalibrate:
@@ -274,18 +298,21 @@ def err_add_noise(
     x_err: np.ndarray,
     sigma: float,
     maxiter: int = 100,
+    *,
+    seed: int | np.random.Generator | None = None,
 ) -> np.ndarray:
     """Add N(0, sigma) noise to x_err, resampling negatives until non-negative.
 
     Gives up after maxiter rounds, zeroing any remaining negative values with
-    a printed warning.
+    a printed warning. ``seed`` fixes the noise; None draws fresh randomness.
     """
-    x_err_noisy = x_err + np.random.normal(0, sigma, size=x_err.size)
+    rng = _rng_of(seed)
+    x_err_noisy = x_err + rng.normal(0, sigma, size=x_err.size)
     iteration = 0
 
     while np.any(x_err_noisy < 0) and iteration < maxiter:
         mask = x_err_noisy < 0
-        x_err_noisy[mask] = x_err[mask] + np.random.normal(0, sigma, size=np.sum(mask))
+        x_err_noisy[mask] = x_err[mask] + rng.normal(0, sigma, size=np.sum(mask))
         iteration += 1
 
     if iteration == maxiter:

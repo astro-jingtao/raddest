@@ -213,3 +213,85 @@ class TestCompareLoglinear:
             y_obs=y_obs,
         )
         assert 0 <= p <= 1
+
+
+class TestMockSeeds:
+    @staticmethod
+    def _tables() -> tuple[np.ndarray, np.ndarray]:
+        return np.linspace(2, 100, 200), np.full(200, 0.5)
+
+    def test_x2y_and_comparators_follow_the_rng(self):
+        rng = np.random.default_rng(5)
+        x_gen = rng.uniform(1, 10, size=60)
+        y_kdt, y_err_kdt = self._tables()
+        a = loglinear_x2y(
+            x_gen, x_gen, y_kdt, y_err_kdt, k=2.0, b=0.5, sig=0.1, rng=np.random.default_rng(3)
+        )
+        b = loglinear_x2y(
+            x_gen, x_gen, y_kdt, y_err_kdt, k=2.0, b=0.5, sig=0.1, rng=np.random.default_rng(3)
+        )
+        np.testing.assert_array_equal(a[1], b[1])
+        x_obs = rng.uniform(1, 10, size=60)
+        y_obs = 10 ** (2 * np.log10(x_obs) + 0.5 + rng.normal(scale=0.1, size=60))
+        kw = {"x_obs": x_obs, "y_obs": y_obs}
+        da = get_ks_reg_loglinear(
+            x_gen, x_gen, y_kdt, y_err_kdt, (2.0, 0.5, 0.1), rng=np.random.default_rng(3), **kw
+        )
+        db = get_ks_reg_loglinear(
+            x_gen, x_gen, y_kdt, y_err_kdt, (2.0, 0.5, 0.1), rng=np.random.default_rng(3), **kw
+        )
+        assert da == db
+        ca = compare_loglinear(
+            2.0,
+            0.5,
+            0.1,
+            x_gen=x_gen,
+            x_obs_gen=x_gen,
+            y_gen_kdt=y_kdt,
+            y_err_gen_kdt=y_err_kdt,
+            rng=np.random.default_rng(3),
+            **kw,
+        )
+        assert ca == da
+
+    def test_gen_xy_obs_loglinear_reproducible_under_seed(self, tiny_flows):
+        xflow, yflow = tiny_flows
+        kw = {
+            "x_range": (0.5, 3.5),
+            "x_err_range": (0.0, 0.4),
+            "y_range": (1.0, 100.0),
+            "y_err_range": (0.0, 10.0),
+            "k": 2.0,
+            "b": 0.5,
+            "sig": 0.1,
+            "n": 100,
+            "x_transfer": xflow.transfer,
+            "x_transfer_params": xflow.transfer_params,
+            "y_transfer": yflow.transfer,
+            "y_transfer_params": yflow.transfer_params,
+            "return_numpy": True,
+        }
+        a = gen_xy_obs_loglinear(xflow.flow, yflow.flow, seed=3, **kw)
+        b = gen_xy_obs_loglinear(xflow.flow, yflow.flow, seed=3, **kw)
+        np.testing.assert_array_equal(a[0], b[0])
+        np.testing.assert_array_equal(a[1], b[1])
+        c = gen_xy_obs_loglinear(xflow.flow, yflow.flow, seed=4, **kw)
+        assert not np.array_equal(a[0], c[0])
+        assert not np.array_equal(a[1], c[1])
+        n = gen_xy_obs_loglinear_neglogplus(
+            xflow.flow,
+            yflow.flow,
+            x_range=kw["x_range"],
+            x_err_range=kw["x_err_range"],
+            y_range=kw["y_range"],
+            y_err_range=kw["y_err_range"],
+            k=kw["k"],
+            b=kw["b"],
+            sig=kw["sig"],
+            x_transfer_params=xflow.transfer_params,
+            y_transfer_params=yflow.transfer_params,
+            n=kw["n"],
+            return_numpy=True,
+            seed=3,
+        )
+        np.testing.assert_array_equal(n[1], b[1])

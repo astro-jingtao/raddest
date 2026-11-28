@@ -40,7 +40,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 
-from raddest.reg.mock import fresh_seed
+from raddest.tools import fresh_seed
 
 
 def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:

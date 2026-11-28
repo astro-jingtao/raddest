@@ -4,6 +4,7 @@ against the observed 2D sample with the two-sample KS test."""
 from __future__ import annotations
 
 from ndtest.ksnd import ks2d2s
+import numpy as np
 from numpy.typing import ArrayLike
 
 from raddest.reg.mock import loglinear_generator_cond
@@ -20,10 +21,15 @@ def get_ks_reg_loglinear(
     y_obs: ArrayLike,
     nboot: int | None = None,
     n_jobs: int = 1,
+    rng: np.random.Generator | None = None,
 ) -> tuple[float, float]:
-    """2D two-sample KS of the loglinear mock against the observed sample."""
+    """2D two-sample KS of the loglinear mock against the observed sample.
+    ``rng`` (a Generator) seeds the mock's scatter and observation noise;
+    None leaves them to numpy's global RNG. With ``nboot`` the bootstrap of
+    ``ks2d2s`` draws from numpy's global RNG inside ndtest and is not seeded
+    here."""
 
-    _, _, y_obs_gen = loglinear_generator_cond(x_gen, y_kdt, y_err_kdt, params)
+    _, _, y_obs_gen = loglinear_generator_cond(x_gen, y_kdt, y_err_kdt, params, rng=rng)
 
     return ks2d2s(x_obs_gen, y_obs_gen, x_obs, y_obs, nboot=nboot, n_jobs=n_jobs)
 
@@ -41,6 +47,7 @@ def compare_loglinear(
     y_obs: ArrayLike,
     nboot: int | None = None,
     n_jobs: int = 1,
+    rng: np.random.Generator | None = None,
 ) -> tuple[float, float]:
     """get_ks_reg_loglinear with the model triple expanded into arguments."""
     return get_ks_reg_loglinear(
@@ -53,4 +60,5 @@ def compare_loglinear(
         y_obs=y_obs,
         nboot=nboot,
         n_jobs=n_jobs,
+        rng=rng,
     )

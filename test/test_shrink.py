@@ -103,3 +103,31 @@ class TestErrAddNoise:
         out = err_add_noise(np.full(50, 0.001), sigma=100.0, maxiter=2)
         assert (out >= 0).all()
         assert "Max iterations reached" in capsys.readouterr().out
+
+
+class TestShrinkSeeds:
+    def test_poisson_snr_auto_reproducible_under_seed(self):
+        rng = np.random.default_rng(1)
+        x = rng.uniform(2, 3, size=2000)
+        x_err = 0.1 * np.sqrt(x) + rng.uniform(0.1, 5, size=2000)
+        x_obs = rng.normal(x, x_err)
+        for method in ["poisson", "SNR", "auto"]:
+            a = shrink_data(x_obs, x_err, method=method, seed=3)
+            b = shrink_data(x_obs, x_err, method=method, seed=3)
+            for arr_a, arr_b in zip(a, b):
+                np.testing.assert_array_equal(np.asarray(arr_a), np.asarray(arr_b))
+        # the noisy methods follow the seed; gg ignores it
+        for method in ["poisson", "SNR"]:
+            c = shrink_data(x_obs, x_err, method=method, seed=4)
+            assert not np.array_equal(
+                np.asarray(shrink_data(x_obs, x_err, method=method, seed=3)[1]), np.asarray(c[1])
+            )
+        assert np.array_equal(
+            np.asarray(shrink_data(x_obs, x_err, method="gg", seed=3)[0]),
+            np.asarray(shrink_data(x_obs, x_err, method="gg", seed=4)[0]),
+        )
+        # a fresh default draw differs from a seeded one
+        d = shrink_data(x_obs, x_err, method="SNR")
+        assert not np.array_equal(
+            np.asarray(shrink_data(x_obs, x_err, method="SNR")[1]), np.asarray(d[1])
+        )
