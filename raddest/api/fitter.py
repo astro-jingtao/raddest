@@ -66,7 +66,7 @@ from raddest.reg.mock import (
     loglinear_scatter,
     loglinear_scatter_student_t,
 )
-from raddest.tools import fresh_seed, spawn_rngs
+from raddest.tools import fresh_seed, int_seeds, spawn_rngs
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
@@ -110,6 +110,13 @@ def _as_jax_float(a: ArrayLike) -> jax.Array:
     float."""
     arr = jnp.asarray(a)
     return arr if jnp.issubdtype(arr.dtype, jnp.floating) else arr.astype(float)
+
+
+def _int_seed(seed: int | np.random.Generator) -> int:
+    """A constructor ``seed`` as an int: itself, or one draw of a Generator."""
+    if isinstance(seed, np.random.Generator):
+        return int(seed.integers(0, 2**32))
+    return int(seed)
 
 
 class RegressorBase:
@@ -1541,18 +1548,32 @@ class RegressorEnergyGrad(RegressorBase):
     it decides how much a misfit of ``y`` weighs against a misfit of ``x``
     (a common factor changes nothing but the loss's units). :meth:`covariance`
     gives the sandwich covariance of the estimate and :meth:`bootstrap` refits
-    it on resampled data with a fresh synthetic side, both by default on the
-    scale of the last fit.
+    it on resampled data with a fresh synthetic side.
+
+    The constructor's ``seed`` is the one authority over the regressor's
+    randomness: :meth:`fit` draws its synthetic design from it,
+    :meth:`covariance` evaluates the sandwich on that same design, and
+    :meth:`bootstrap` derives every replicate's draws from it. The ``scale``
+    is a property of the data, not of the regressor: :meth:`covariance` and
+    :meth:`bootstrap` take it explicitly and do not reuse the fit's.
     """
 
     def __init__(
-        self, xflow: FlowVI, yflow: FlowVI, *, func_x2y: Callable, func_x2y_jax: Callable
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        *,
+        func_x2y: Callable,
+        func_x2y_jax: Callable,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
-        """Store the numpy and jax scatter functions."""
+        """Store the numpy and jax scatter functions and the regressor's
+        ``seed`` (a Generator is consumed for one int seed)."""
 
         super().__init__(xflow, yflow, func_x2y=func_x2y)
 
         self.func_x2y_jax = func_x2y_jax
+        self.seed = None if seed is None else _int_seed(seed)
 
     def fit(
         self,
@@ -1566,7 +1587,6 @@ class RegressorEnergyGrad(RegressorBase):
         atol: float = 1e-4,
         rtol: float = 1e-4,
         check_per_step: int = 100,
-        seed: int | np.random.Generator | None = None,
         n_seeds: int = 1,
         optimizer: optax.GradientTransformation | None = None,
         verbose: bool = False,
@@ -1602,15 +1622,6 @@ class RegressorEnergyGrad(RegressorBase):
             Default is 1e-4.
         check_per_step : int, optional
             The convergence check runs every this many steps. Default is 100.
-        seed : int, numpy.random.Generator or None, optional
-            Seed of the whole synthetic side of every design: the two flow
-            draws with their observation noise, the scatter, and the y
-            observation noise. None (default) draws fresh randomness, so two
-            default fits differ; a Generator is consumed for one int seed.
-            The effective seed is stored as ``fit_seed_``: a default fit is
-            not reproducible afterwards unless ``fit_seed_`` is kept, and
-            :meth:`covariance` reuses it so that the sandwich is evaluated on
-            the fitting design.
         n_seeds : int, optional
             Number of independent synthetic designs (each drawn from
             ``seed``) whose energy losses are averaged. The simulation part
@@ -1629,11 +1640,13 @@ class RegressorEnergyGrad(RegressorBase):
             distances (None: no scaling). Default is None. A common factor
             scales the loss and its gradient alike and leaves the estimate
             and the covariance unchanged; different multipliers change which
-            feature's misfit the loss weights. Stored as ``fit_scale_`` and
-            reused by :meth:`covariance` and :meth:`bootstrap`. A numeric
-            vector only: the ``"unit_variance"`` preset of the tests is
-            refused here (the synthetic sample moves with the parameters, so
-            a pooled-sample scale would make the metric depend on them).
+            feature's misfit the loss weights, so they define a different
+            estimator: pass the same ``scale`` to :meth:`covariance` and
+            :meth:`bootstrap` yourself, they do not reuse it (the fit's
+            scale is recorded as ``fit_scale_`` for that). A numeric vector
+            only: the ``"unit_variance"`` preset of the tests is refused here
+            (the synthetic sample moves with the parameters, so a
+            pooled-sample scale would make the metric depend on them).
         x_range : array_like or None, optional
             Range of error-free x values to consider. If None, an internal default is used.
         x_err_range : array_like or None, optional
@@ -1654,16 +1667,16 @@ class RegressorEnergyGrad(RegressorBase):
         Attributes
         ----------
         fit_seed_ : int
-            The effective seed of this fit (a fresh draw when ``seed`` was
-            None), for :meth:`covariance` and for reproducing the fit.
+            The effective seed of this fit: the constructor's ``seed``, or a
+            fresh draw when the regressor has none. :meth:`covariance`
+            evaluates on this design when the regressor is unseeded; a fit
+            made with it on a seeded regressor
+            (``type(self)(..., seed=fit_seed_)``) repeats this one.
         fit_scale_ : ndarray or None
-            The ``scale`` of this fit, for :meth:`covariance` and
-            :meth:`bootstrap`.
+            The ``scale`` of this fit, recorded for :meth:`covariance` and
+            :meth:`bootstrap`, which take ``scale`` explicitly.
         """
-        if seed is None:
-            seed = fresh_seed()
-        elif isinstance(seed, np.random.Generator):
-            seed = int(seed.integers(0, 2**32))
+        seed = self.seed if self.seed is not None else fresh_seed()
         params, loss_history = self._fit(
             x_obs,
             y_obs,
@@ -1822,7 +1835,6 @@ class RegressorEnergyGrad(RegressorBase):
         params: ArrayLike,
         *,
         N: int = 1000,
-        seed: int | np.random.Generator | None = None,
         n_seeds: int = 1,
         scale: ArrayLike | None = None,
         x_range: tuple[float, float] | None = None,
@@ -1853,26 +1865,15 @@ class RegressorEnergyGrad(RegressorBase):
             The fitted parameters.
         N : int, optional
             Number of synthetic points per design. Default is 1000.
-        seed : int, numpy.random.Generator or None, optional
-            Seed of the synthetic designs. None (the default) reuses
-            ``fit_seed_``, the seed of the last :meth:`fit` on this
-            regressor, so that the sandwich is evaluated on the fitting
-            design: the estimate is the realized minimum of that design's
-            loss, and one design-sd away from a design's own minimum its
-            curvature along the flat directions is systematically too small
-            (the sandwich then overestimates the variance by a median factor
-            of about 12 on the example mock). Pass the same ``N``,
-            ``n_seeds``, and ranges as the fit. Without a previous fit, None
-            draws fresh randomness. Default is None.
         n_seeds : int, optional
             Number of synthetic designs averaged, as in :meth:`fit`. Default
             is 1.
         scale : array_like or None, optional
-            The per-feature multiplier of the loss, as in :meth:`fit`. None
-            (the default) reuses ``fit_scale_``, the scale of the last
-            :meth:`fit`: the sandwich is the covariance of the estimator that
-            the fit defined, and a different scale defines a different
-            estimator. Without a previous fit, None is no scaling.
+            The per-feature multiplier of the loss, as in :meth:`fit`;
+            None (the default) is no scaling. It is not reused from the fit:
+            the sandwich is the covariance of the estimator that the fit
+            defined, and a different scale defines a different estimator, so
+            pass the fit's scale here (``fit_scale_`` holds it).
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
 
@@ -1881,13 +1882,22 @@ class RegressorEnergyGrad(RegressorBase):
         SandwichCovariance
             ``cov`` (the covariance matrix), ``data`` and ``simulation`` (its
             two parts), and ``std`` (the standard errors).
+
+        Notes
+        -----
+        The sandwich is evaluated on the fitting design: the synthetic design
+        comes from the regressor's ``seed``, which :meth:`fit` drew from too;
+        on an unseeded regressor it is the ``fit_seed_`` of the last fit (the
+        estimate is the realized minimum of that design's loss, and one
+        design-sd away from a design's own minimum its curvature along the
+        flat directions is systematically too small — the sandwich then
+        overestimates the variance by a median factor of about 12 on the
+        example mock), and without a previous fit it is fresh. Pass the same
+        ``N``, ``n_seeds``, and ranges as the fit: they define the design.
         """
         if n_seeds < 1:
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
-        if seed is None:
-            seed = getattr(self, "fit_seed_", None)
-        if scale is None:
-            scale = getattr(self, "fit_scale_", None)
+        seed = self.seed if self.seed is not None else getattr(self, "fit_seed_", None)
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
         losses = self._build_losses(
@@ -1926,7 +1936,6 @@ class RegressorEnergyGrad(RegressorBase):
         rtol: float = 1e-4,
         check_per_step: int = 100,
         alpha: float = 0.05,
-        seed: int | np.random.Generator | None = None,
         verbose: bool = False,
         scale: ArrayLike | None = None,
         x_range: tuple[float, float] | None = None,
@@ -1937,26 +1946,25 @@ class RegressorEnergyGrad(RegressorBase):
         """Bootstrap the fitted parameters, refitting ``B`` times.
 
         Every replicate refits from ``params`` with a fresh synthetic side
-        (its own child seed of ``seed``: flow draws, scatter, observation
-        noise), so the replicate spread carries the simulation part of the
-        estimator's variance as well as its data part — an interval from
-        refits that keep one synthetic sample is an interval for that
-        sample's minimizer, not for the truth. The data of each replicate
-        come from ``method``: ``'pairs'`` resamples the ``M`` observed
-        ``(x, y)`` pairs with replacement (no model assumption; about 63% of
-        the points of a replicate are distinct); ``'parametric'`` draws a new
-        dataset of ``M`` pairs from the fitted model (:meth:`sample` at
-        ``params``; assumes the model and the flows describe the population).
-        The interval is the normal approximation ``params +/- z_(1 -
-        alpha/2) * std`` around the estimate. The replicates are returned
-        for other interval constructions, with one caveat: a ``'pairs'``
-        replicate distribution is centred on the dataset's pseudo-truth —
-        the estimate minus the simulation offset of the point fit's own
-        synthetic design, a shift of about one simulation standard error —
-        so a percentile interval read off the replicates directly is shifted
-        by that amount; recentre them first (add ``params -
-        replicates.mean(axis=0)``). ``'parametric'`` replicates are centred
-        on ``params`` by construction.
+        (its own child seed: flow draws, scatter, observation noise), so the
+        replicate spread carries the simulation part of the estimator's
+        variance as well as its data part — an interval from refits that
+        keep one synthetic sample is an interval for that sample's minimizer,
+        not for the truth. The data of each replicate come from ``method``:
+        ``'pairs'`` resamples the ``M`` observed ``(x, y)`` pairs with
+        replacement (no model assumption; about 63% of the points of a
+        replicate are distinct); ``'parametric'`` draws a new dataset of
+        ``M`` pairs from the fitted model (:meth:`sample` at ``params``;
+        assumes the model and the flows describe the population). The
+        interval is the normal approximation ``params +/- z_(1 - alpha/2) *
+        std`` around the estimate. The replicates are returned for other
+        interval constructions, with one caveat: a ``'pairs'`` replicate
+        distribution is centred on the dataset's pseudo-truth — the estimate
+        minus the simulation offset of the point fit's own synthetic design,
+        a shift of about one simulation standard error — so a percentile
+        interval read off the replicates directly is shifted by that amount;
+        recentre them first (add ``params - replicates.mean(axis=0)``).
+        ``'parametric'`` replicates are centred on ``params`` by construction.
 
         Parameters
         ----------
@@ -1972,16 +1980,14 @@ class RegressorEnergyGrad(RegressorBase):
             The :meth:`fit` settings of every refit (same defaults).
         alpha : float, optional
             Two-sided level of the interval. Default is 0.05.
-        seed : int, numpy.random.Generator or None, optional
-            Seed of the replicate draws (data and synthetic sides); None
-            draws fresh randomness. Default is None.
         verbose : bool, optional
             Passed to the refits. Default is False.
         scale : array_like or None, optional
             The per-feature multiplier of every refit's loss, as in
-            :meth:`fit`. None (the default) reuses ``fit_scale_``, the scale
-            of the last :meth:`fit`, so that the replicates refit the same
-            estimator; without a previous fit, None is no scaling.
+            :meth:`fit`; None (the default) is no scaling. It is not reused
+            from the fit: the replicates refit the estimator their scale
+            defines, so pass the fit's scale here to refit the fitted
+            estimator (``fit_scale_`` holds it).
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
 
@@ -1992,6 +1998,13 @@ class RegressorEnergyGrad(RegressorBase):
             their standard deviation; ``ci_lower``/``ci_upper`` ``(p,)``: the
             normal interval around ``params``; ``n_unique`` ``(B,)``: the
             number of distinct data points of each replicate.
+
+        Attributes
+        ----------
+        bootstrap_seed_ : int
+            The seed the replicate draws derive from: a child of the
+            regressor's ``seed``, or a fresh draw on every call when the
+            regressor is unseeded.
         """
         if method not in ("pairs", "parametric"):
             raise ValueError(f"method must be 'pairs' or 'parametric', not {method!r}")
@@ -2005,8 +2018,11 @@ class RegressorEnergyGrad(RegressorBase):
         params = np.asarray(params, dtype=float)
         z = scipy_norm.ppf(1 - alpha / 2)
 
-        if scale is None:
-            scale = getattr(self, "fit_scale_", None)
+        # the replicates' seed is a child of the regressor's, not the
+        # regressor's itself: the draws of the replicates stay off the
+        # fitting design's stream
+        seed = int_seeds(self.seed, 1)[0] if self.seed is not None else fresh_seed()
+        self.bootstrap_seed_ = seed
         rngs = spawn_rngs(seed, B)
         replicates = np.empty((B, params.size))
         n_unique = np.empty(B, dtype=int)
@@ -2326,12 +2342,20 @@ class LogLinearEnergyGrad(RegressorEnergyGrad):
     """Log-linear regression fitted by minimizing the energy distance.
 
     The model is y = 10^(k * log10(x) + b + sig * eps) with eps a fixed
-    unit-normal draw; parameters are (k, b, sig).
+    unit-normal draw; parameters are (k, b, sig). ``seed`` is the
+    regressor's seed, as in `RegressorEnergyGrad`.
     """
 
-    def __init__(self, xflow: FlowVI, yflow: FlowVI) -> None:
-        """Assembles the loglinear scatter pair with the gradient strategy."""
+    def __init__(
+        self, xflow: FlowVI, yflow: FlowVI, *, seed: int | np.random.Generator | None = None
+    ) -> None:
+        """Assembles the loglinear scatter pair with the gradient strategy
+        and the regressor's ``seed``."""
 
         super().__init__(
-            xflow, yflow, func_x2y=loglinear_scatter, func_x2y_jax=loglinear_scatter_jax
+            xflow,
+            yflow,
+            func_x2y=loglinear_scatter,
+            func_x2y_jax=loglinear_scatter_jax,
+            seed=seed,
         )

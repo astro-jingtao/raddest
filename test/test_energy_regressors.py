@@ -74,8 +74,14 @@ def fitted_regressors():
 
     regressor_pt = LogLinearEnergyPT(xflow, yflow, permutations=50)
     regressor_pt_jax = LogLinearEnergyPT(xflow, yflow, permutations=50, backend="jax", seed=0)
-    regressor_grad = LogLinearEnergyGrad(xflow, yflow)
+    regressor_grad = LogLinearEnergyGrad(xflow, yflow, seed=0)
     return regressor_pt, regressor_pt_jax, regressor_grad, x_obs, x_err, y_obs, y_err
+
+
+def _grad_parts(fitted_regressors):
+    """(grad regressor, x_obs, y_obs, xflow, yflow) of the module fixture."""
+    regressor_grad, x_obs, y_obs = fitted_regressors[2], fitted_regressors[3], fitted_regressors[5]
+    return regressor_grad, x_obs, y_obs, regressor_grad.xflow, regressor_grad.yflow
 
 
 @pytest.mark.slow
@@ -144,25 +150,36 @@ class TestLogLinearEnergyPT:
         assert E_uv != pytest.approx(E, rel=1e-3)
         assert 0 < p_uv <= 1
 
-    def test_grad_fit_reproducible_under_seed(self, fitted_regressors):
-        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+    def test_grad_fit_reproducible_under_the_constructor_seed(self, fitted_regressors):
+        regressor_grad, x_obs, y_obs, xflow, yflow = _grad_parts(fitted_regressors)
         kw = {"N": 200, "n_step": 300, "check_per_step": 100}
 
-        p_a, h_a = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
-        p_b, h_b = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
-        p_c, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=1, **kw)
+        p_a, h_a = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        p_b, h_b = LogLinearEnergyGrad(xflow, yflow, seed=0).fit(
+            x_obs, y_obs, [1.5, 0.0, 0.2], **kw
+        )
+        p_c, _ = LogLinearEnergyGrad(xflow, yflow, seed=1).fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
         np.testing.assert_array_equal(p_a, p_b)
         np.testing.assert_array_equal(h_a, h_b)
         assert not np.allclose(p_a, p_c)
 
-        p_d, h_d = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, n_seeds=2, **kw)
+        p_d, h_d = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], n_seeds=2, **kw)
         assert p_d.shape == (3,)
         assert len(h_d) == len(h_a)
         with pytest.raises(ValueError, match="n_seeds"):
-            regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, n_seeds=0, **kw)
+            regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], n_seeds=0, **kw)
+        # the seed is a constructor argument only
+        with pytest.raises(TypeError, match="seed"):
+            regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
+        with pytest.raises(TypeError, match="seed"):
+            regressor_grad.covariance(x_obs, y_obs, p_a, N=200, seed=0)
+        with pytest.raises(TypeError, match="seed"):
+            regressor_grad.bootstrap(x_obs, y_obs, p_a, B=2, N=100, n_step=100, seed=0)
 
-    def test_default_seed_is_fresh_and_recorded(self, fitted_regressors):
-        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+    def test_unseeded_fit_is_fresh_and_recorded(self, fitted_regressors):
+        _, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        xflow, yflow = _grad_parts(fitted_regressors)[3:]
+        regressor_grad = LogLinearEnergyGrad(xflow, yflow)
         kw = {"N": 200, "n_step": 300, "check_per_step": 100}
         # no seed: two fits differ, and each records its effective seed
         p_a, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
@@ -171,22 +188,29 @@ class TestLogLinearEnergyPT:
         p_b, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
         assert regressor_grad.fit_seed_ != seed_a
         assert not np.allclose(p_a, p_b)
-        # the recorded seed reproduces the fit, and covariance reuses it by
-        # default: the default call is the one on the fitting design
-        p_a2, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=seed_a, **kw)
+        # the recorded seed reproduces the fit on a seeded regressor
+        seeded = LogLinearEnergyGrad(xflow, yflow, seed=seed_a)
+        p_a2, _ = seeded.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
         np.testing.assert_array_equal(p_a2, p_a)
-        sw_default = regressor_grad.covariance(x_obs, y_obs, p_a2, N=200)
-        sw_design = regressor_grad.covariance(x_obs, y_obs, p_a2, N=200, seed=seed_a)
+        assert seeded.fit_seed_ == seed_a
+        # the unseeded regressor's covariance is on the design of its LAST
+        # fit: a seeded regressor carrying that fit's recorded seed gives the
+        # same sandwich, one carrying another seed does not
+        sw_default = regressor_grad.covariance(x_obs, y_obs, p_b, N=200)
+        sw_design = LogLinearEnergyGrad(xflow, yflow, seed=regressor_grad.fit_seed_).covariance(
+            x_obs, y_obs, p_b, N=200
+        )
         np.testing.assert_array_equal(sw_default.cov, sw_design.cov)
-        sw_other = regressor_grad.covariance(x_obs, y_obs, p_a2, N=200, seed=seed_a + 1)
+        sw_other = LogLinearEnergyGrad(xflow, yflow, seed=seed_a).covariance(
+            x_obs, y_obs, p_b, N=200
+        )
         assert not np.allclose(sw_other.cov, sw_design.cov)
         # a Generator is consumed for one int seed; the recorded seed
         # reproduces that fit
-        p_g, _ = regressor_grad.fit(
-            x_obs, y_obs, [1.5, 0.0, 0.2], seed=np.random.default_rng(5), **kw
-        )
-        p_g2, _ = regressor_grad.fit(
-            x_obs, y_obs, [1.5, 0.0, 0.2], seed=regressor_grad.fit_seed_, **kw
+        from_gen = LogLinearEnergyGrad(xflow, yflow, seed=np.random.default_rng(5))
+        p_g, _ = from_gen.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        p_g2, _ = LogLinearEnergyGrad(xflow, yflow, seed=from_gen.fit_seed_).fit(
+            x_obs, y_obs, [1.5, 0.0, 0.2], **kw
         )
         np.testing.assert_array_equal(p_g2, p_g)
 
@@ -317,7 +341,7 @@ class TestLogLinearEnergyGrad:
 
         params_0 = jnp.asarray([1.5, 0.0, 0.2], dtype=jnp.float32)
         params_hat, loss_history = regressor_grad.fit(
-            x_obs, y_obs, params_0, N=300, lr=5e-2, n_step=2000, check_per_step=100, seed=0
+            x_obs, y_obs, params_0, N=300, lr=5e-2, n_step=2000, check_per_step=100
         )
 
         assert loss_history[-1] < loss_history[0]
@@ -602,15 +626,15 @@ class TestEnergyGradCovariance:
     def test_reproducible_parts_and_n_seeds(self, fitted_regressors):
         _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
         kw = {"N": 150, "n_step": 200, "check_per_step": 100}
-        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
-        sw = regressor_grad.covariance(x_obs, y_obs, theta, N=150, seed=0)
+        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        sw = regressor_grad.covariance(x_obs, y_obs, theta, N=150)
         assert sw.cov.shape == (3, 3)
         np.testing.assert_allclose(sw.cov, sw.data + sw.simulation, rtol=1e-6)
         assert np.all(np.linalg.eigvalsh(sw.cov) >= -1e-12)
         assert np.all(np.diag(sw.data) > 0)
         assert np.all(np.diag(sw.simulation) > 0)
         np.testing.assert_allclose(sw.std, np.sqrt(np.diag(sw.cov)))
-        again = regressor_grad.covariance(x_obs, y_obs, theta, N=150, seed=0)
+        again = regressor_grad.covariance(x_obs, y_obs, theta, N=150)
         np.testing.assert_allclose(again.cov, sw.cov, rtol=1e-5)
         with pytest.raises(ValueError, match="n_seeds"):
             regressor_grad.covariance(x_obs, y_obs, theta, n_seeds=0)
@@ -618,7 +642,7 @@ class TestEnergyGradCovariance:
         # is the n_seeds=1 one (child 0 of the seed), the second is new, and the
         # simulation part is the sum of both designs' score covariances over
         # 4 N (one design of 2 N points)
-        sw2 = regressor_grad.covariance(x_obs, y_obs, theta, N=150, seed=0, n_seeds=2)
+        sw2 = regressor_grad.covariance(x_obs, y_obs, theta, N=150, n_seeds=2)
         np.testing.assert_allclose(sw2.cov, sw2.data + sw2.simulation, rtol=1e-6)
         losses = regressor_grad._build_losses(
             x_obs,
@@ -650,54 +674,59 @@ class TestEnergyGradScale:
         self, fitted_regressors
     ):
         _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
-        theta, history = reg.fit(x_obs, y_obs, self.P0, seed=0, **self.KW)
+        theta, history = reg.fit(x_obs, y_obs, self.P0, **self.KW)
         assert reg.fit_scale_ is None
-        theta_ones, history_ones = reg.fit(x_obs, y_obs, self.P0, seed=0, scale=[1, 1], **self.KW)
+        theta_ones, history_ones = reg.fit(x_obs, y_obs, self.P0, scale=[1, 1], **self.KW)
         np.testing.assert_array_equal(theta_ones, theta)
         np.testing.assert_array_equal(history_ones, history)
         np.testing.assert_array_equal(reg.fit_scale_, [1.0, 1.0])
 
-        theta_c, history_c = reg.fit(x_obs, y_obs, self.P0, seed=0, scale=[2.5, 2.5], **self.KW)
+        theta_c, history_c = reg.fit(x_obs, y_obs, self.P0, scale=[2.5, 2.5], **self.KW)
         np.testing.assert_allclose(theta_c, theta, rtol=1e-3, atol=1e-4)
         np.testing.assert_allclose(history_c[0], 2.5 * history[0], rtol=1e-5)
         # the sandwich is invariant too; in float32 its Hessian carries about
         # 1e-3 relative noise that the inverse amplifies, so the standard
         # errors agree only to a few per cent (the exact statement is checked
         # in float64 in test_energy.py)
-        cov = reg.covariance(x_obs, y_obs, theta, N=150, seed=0, scale=[1, 1])
-        cov_c = reg.covariance(x_obs, y_obs, theta_c, N=150, seed=0, scale=[2.5, 2.5])
+        cov = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1])
+        cov_c = reg.covariance(x_obs, y_obs, theta_c, N=150, scale=[2.5, 2.5])
         np.testing.assert_allclose(cov_c.std, cov.std, rtol=0.1)
 
-    def test_covariance_and_bootstrap_reuse_the_fit_scale(self, fitted_regressors):
+    def test_covariance_and_bootstrap_take_the_scale_explicitly(self, fitted_regressors):
+        # the fit's scale is recorded but not reused: the default is no
+        # scaling, so the estimator's own sandwich asks for its scale
         _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
-        theta, _ = reg.fit(x_obs, y_obs, self.P0, seed=0, scale=[1, 3], **self.KW)
+        theta, _ = reg.fit(x_obs, y_obs, self.P0, scale=[1, 3], **self.KW)
         np.testing.assert_array_equal(reg.fit_scale_, [1.0, 3.0])
-        cov_default = reg.covariance(x_obs, y_obs, theta, N=150, seed=0)
-        np.testing.assert_allclose(
-            reg.covariance(x_obs, y_obs, theta, N=150, seed=0, scale=[1, 3]).cov, cov_default.cov
+        cov_default = reg.covariance(x_obs, y_obs, theta, N=150)
+        cov_unscaled = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1])
+        cov_scaled = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 3])
+        np.testing.assert_allclose(cov_default.cov, cov_unscaled.cov, rtol=1e-5)
+        assert not np.allclose(cov_scaled.cov, cov_default.cov, rtol=1e-3)
+        # passing the recorded scale back gives the fitted estimator's sandwich
+        np.testing.assert_array_equal(
+            reg.covariance(x_obs, y_obs, theta, N=150, scale=reg.fit_scale_).cov, cov_scaled.cov
         )
-        cov_unscaled = reg.covariance(x_obs, y_obs, theta, N=150, seed=0, scale=[1, 1])
-        assert not np.allclose(cov_unscaled.cov, cov_default.cov, rtol=1e-3)
 
-        boot_kw = {"B": 2, "N": 100, "n_step": 100, "check_per_step": 100, "seed": 0}
+        boot_kw = {"B": 2, "N": 100, "n_step": 100, "check_per_step": 100}
         boot_default = reg.bootstrap(x_obs, y_obs, theta, **boot_kw)
-        boot_scaled = reg.bootstrap(x_obs, y_obs, theta, scale=[1, 3], **boot_kw)
-        np.testing.assert_array_equal(boot_scaled.params, boot_default.params)
         boot_unscaled = reg.bootstrap(x_obs, y_obs, theta, scale=[1, 1], **boot_kw)
-        assert not np.array_equal(boot_unscaled.params, boot_default.params)
+        boot_scaled = reg.bootstrap(x_obs, y_obs, theta, scale=[1, 3], **boot_kw)
+        np.testing.assert_array_equal(boot_default.params, boot_unscaled.params)
+        assert not np.array_equal(boot_scaled.params, boot_default.params)
 
     def test_preset_refused_on_the_loss(self, fitted_regressors):
         _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
         with pytest.raises(TypeError, match="unit_variance"):
-            reg.fit(x_obs, y_obs, self.P0, seed=0, scale="unit_variance", N=100, n_step=100)
+            reg.fit(x_obs, y_obs, self.P0, scale="unit_variance", N=100, n_step=100)
 
 
 class TestEnergyGradBootstrap:
     def test_pairs_and_parametric(self, fitted_regressors):
         _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
-        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], N=100, n_step=300, seed=0)
+        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], N=100, n_step=300)
         kw = {"B": 3, "N": 100, "n_step": 500}
-        res = regressor_grad.bootstrap(x_obs, y_obs, theta, seed=1, **kw)
+        res = regressor_grad.bootstrap(x_obs, y_obs, theta, **kw)
         assert res.params.shape == (3, 3)
         assert res.std.shape == (3,)
         assert np.all(res.std > 0)
@@ -706,9 +735,23 @@ class TestEnergyGradBootstrap:
         # a pairs resample keeps about 63% of the points distinct
         assert np.all((res.n_unique > 0.5 * len(x_obs)) & (res.n_unique < len(x_obs)))
         assert res.method == "pairs"
-        again = regressor_grad.bootstrap(x_obs, y_obs, theta, seed=1, **kw)
+        # the replicates follow the regressor's seed: the same regressor
+        # (or one built with the same seed) repeats them, another seed differs
+        again = regressor_grad.bootstrap(x_obs, y_obs, theta, **kw)
         np.testing.assert_array_equal(res.params, again.params)
-        res_par = regressor_grad.bootstrap(x_obs, y_obs, theta, seed=1, method="parametric", **kw)
+        same = LogLinearEnergyGrad(regressor_grad.xflow, regressor_grad.yflow, seed=0)
+        np.testing.assert_array_equal(same.bootstrap(x_obs, y_obs, theta, **kw).params, res.params)
+        other = LogLinearEnergyGrad(regressor_grad.xflow, regressor_grad.yflow, seed=7)
+        assert not np.array_equal(other.bootstrap(x_obs, y_obs, theta, **kw).params, res.params)
+        # an unseeded regressor draws fresh replicates every call and records
+        # the seed they came from
+        unseeded = LogLinearEnergyGrad(regressor_grad.xflow, regressor_grad.yflow)
+        first = unseeded.bootstrap(x_obs, y_obs, theta, **kw)
+        second = unseeded.bootstrap(x_obs, y_obs, theta, **kw)
+        assert not np.array_equal(first.params, second.params)
+        assert isinstance(unseeded.bootstrap_seed_, int)
+        np.testing.assert_array_equal(res.params, same.bootstrap(x_obs, y_obs, theta, **kw).params)
+        res_par = regressor_grad.bootstrap(x_obs, y_obs, theta, method="parametric", **kw)
         assert res_par.method == "parametric"
         assert np.all(res_par.n_unique == len(x_obs))
         assert not np.array_equal(res_par.params, res.params)

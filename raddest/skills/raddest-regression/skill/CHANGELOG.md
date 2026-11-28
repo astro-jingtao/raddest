@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-29
+
+### Changed
+
+- Hard Rule 5 and the method guide: `LogLinearEnergyGrad` takes its `seed` at construction — one seed authority for `fit`, `covariance` and `bootstrap`, which take none; `covariance` evaluates on the fitting design through it. `covariance` and `bootstrap` take `scale` explicitly (default: no scaling) and no longer reuse the fit's; `fit_scale_` is the value to pass back.
+
 ## 2026-11-28
 
 ### Changed
