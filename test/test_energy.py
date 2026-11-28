@@ -427,9 +427,29 @@ class TestFreshSeedsByDefault:
             )
 
         assert make()(params)[0, 0] != make()(params)[0, 0]
-        # within one closure the draw is fixed for its lifetime
-        compare = make()
-        np.testing.assert_array_equal(compare(params), compare(params))
+
+        def make_seeded(seed):
+            return construct_energy_compare_jax(
+                lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                permutations=20,
+                seed=seed,
+            )
+
+        # every call draws a fresh noise block from the closure's seeded
+        # stream, so two calls of one closure differ and two closures built
+        # with the same seed replay the same sequence
+        compare = make_seeded(0)
+        first, second = compare(params), compare(params)
+        assert first[0, 0] != second[0, 0]
+        replay = make_seeded(0)
+        np.testing.assert_array_equal(replay(params), first)
+        np.testing.assert_array_equal(replay(params), second)
 
 
 class TestFloat64Route:
