@@ -1,6 +1,7 @@
 import numpy as np
 
 from raddest.api.flowvi import FlowVI
+import raddest.reg.ks as ks_mod
 from raddest.reg.ks import (
     compare_loglinear,
     get_ks_reg_loglinear,
@@ -168,27 +169,44 @@ class TestGenXYObsLoglinear:
 
 
 class TestGetKSRegLoglinear:
-    def test_runs_with_nboot(self):
-        rng = np.random.default_rng(3)
+    @staticmethod
+    def _inputs(seed: int) -> tuple[tuple, dict]:
+        rng = np.random.default_rng(seed)
         x_gen = rng.uniform(1, 10, size=60)
         y_kdt = np.linspace(2, 100, 200)
         y_err_kdt = np.full(200, 0.5)
         x_obs = rng.uniform(1, 10, size=60)
         y_obs = 10 ** (2 * np.log10(x_obs) + 0.5 + rng.normal(scale=0.1, size=60))
+        return (x_gen, x_gen, y_kdt, y_err_kdt), {"x_obs": x_obs, "y_obs": y_obs}
 
-        np.random.seed(0)
-        _D, p = get_ks_reg_loglinear(
-            x_gen,
-            x_gen,
-            y_kdt,
-            y_err_kdt,
-            (2.0, 0.5, 0.1),
-            x_obs=x_obs,
-            y_obs=y_obs,
-            nboot=20,
-            n_jobs=1,
-        )
+    PARAMS = (2.0, 0.5, 0.1)
+
+    def test_runs_with_nboot(self):
+        args, kw = self._inputs(3)
+        _D, p = get_ks_reg_loglinear(*args, self.PARAMS, nboot=20, n_jobs=1, **kw)
         assert 0 <= p <= 1
+
+    def test_bootstrap_follows_the_rng(self, monkeypatch):
+        seen = {}
+
+        def fake_ks2d2s(*args, **kwargs):
+            seen.update(kwargs)
+            return 0.0, 0.5
+
+        monkeypatch.setattr(ks_mod, "ks2d2s", fake_ks2d2s)
+        args, kw = self._inputs(3)
+        rng = np.random.default_rng(7)
+        get_ks_reg_loglinear(*args, self.PARAMS, nboot=50, rng=rng, **kw)
+        assert seen["rng"] is rng
+        assert seen["nboot"] == 50
+
+    def test_bootstrap_reproducible_under_the_rng(self):
+        args, kw = self._inputs(3)
+        results = [
+            get_ks_reg_loglinear(*args, self.PARAMS, nboot=50, rng=np.random.default_rng(7), **kw)
+            for _ in range(2)
+        ]
+        assert results[0] == results[1]
 
 
 class TestCompareLoglinear:

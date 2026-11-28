@@ -5,7 +5,9 @@
 pytest
 pytest-cov
 ruff
-# fitter.py imports ndtest unconditionally; it is not on PyPI.
-ndtest @ git+https://github.com/astro-jingtao/ndtest
+# fitter.py imports ndtest unconditionally; it is not on PyPI. Pinned to the
+# release whose ks2d2s takes rng and which builds with meson-python in an
+# isolated environment.
+ndtest @ git+https://github.com/astro-jingtao/ndtest@v0.4.0
 # git filter that normalizes *.ipynb on add (keep code+outputs); see README.
 nbstripout

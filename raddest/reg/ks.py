@@ -24,14 +24,14 @@ def get_ks_reg_loglinear(
     rng: np.random.Generator | None = None,
 ) -> tuple[float, float]:
     """2D two-sample KS of the loglinear mock against the observed sample.
-    ``rng`` (a Generator) seeds the mock's scatter and observation noise;
-    None leaves them to numpy's global RNG. With ``nboot`` the bootstrap of
-    ``ks2d2s`` draws from numpy's global RNG inside ndtest and is not seeded
-    here."""
+    ``rng`` (a Generator) seeds the mock's scatter and observation noise and,
+    with ``nboot``, the bootstrap resamples of ``ks2d2s`` (ndtest draws them
+    from the generator it is given, after the mock's draws); None leaves
+    both to fresh randomness."""
 
     _, _, y_obs_gen = loglinear_generator_cond(x_gen, y_kdt, y_err_kdt, params, rng=rng)
 
-    return ks2d2s(x_obs_gen, y_obs_gen, x_obs, y_obs, nboot=nboot, n_jobs=n_jobs)
+    return ks2d2s(x_obs_gen, y_obs_gen, x_obs, y_obs, nboot=nboot, n_jobs=n_jobs, rng=rng)
 
 
 def compare_loglinear(
