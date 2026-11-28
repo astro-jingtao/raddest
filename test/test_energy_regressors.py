@@ -404,7 +404,7 @@ class TestBackendFitParity:
         # every column — parameters, statistics, and permutation p-values —
         # is identical for the same seed whatever numpy's global RNG holds
         np.testing.assert_array_equal(fit(5, 3), fit(5, 99))
-        assert not np.allclose(fit(5, 3)[:, 3], fit(6, 3)[:, 3])
+        assert not np.allclose(fit(5, 3)[:, 4], fit(6, 3)[:, 4])
 
     def test_scale_preset_weights_both_backends(self, fitted_regressors):
         regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
@@ -422,12 +422,41 @@ class TestBackendFitParity:
                 scale="unit_variance",
                 **({"backend": "jax"} if reg.backend == "jax" else {}),
             )
+            # res_arr columns: the three parameters, the statistic, the p-value
             res_raw = reg.fit(x_obs, y_obs, **kw)[2]
             res_uv = reg_uv.fit(x_obs, y_obs, **kw)[2]
             assert np.all(np.isfinite(res_uv))
-            assert not np.allclose(res_uv[:, 3], res_raw[:, 3], rtol=1e-3)
+            assert not np.allclose(res_uv[:, 4], res_raw[:, 4], rtol=1e-3)
         with pytest.raises(ValueError, match="unit_variance"):
             LogLinearEnergyPT(regressor_pt.xflow, regressor_pt.yflow, scale="standardize")
+
+    def test_law_weight_guides_both_backends_and_is_no_confidence_set(self, fitted_regressors):
+        regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+        params_list = [
+            np.linspace(1.8, 2.2, 3),
+            np.linspace(0.3, 0.7, 3),
+            np.linspace(0.05, 0.15, 2),
+        ]
+        kw = {"params_list": params_list, "N": 300, "max_i": 1, "refine": False, "seed": 0}
+        for reg in (regressor_pt, regressor_pt_jax):
+            reg_law = type(reg)(
+                reg.xflow,
+                reg.yflow,
+                permutations=30,
+                weight="law",
+                **({"backend": "jax"} if reg.backend == "jax" else {}),
+            )
+            # res_arr columns: the three parameters, the statistic, the p-value
+            res_law = reg_law.fit(x_obs, y_obs, **kw)[2]
+            assert np.all(np.isfinite(res_law))
+            assert np.all((res_law[:, 4] > 0) & (res_law[:, 4] <= 1))
+            # a grid point far from the truth falls below the permutation
+            # floor of 30 permutations, which the law resolves
+            assert res_law[:, 4].min() < 1 / 31
+            with pytest.raises(ValueError, match="confidence_set"):
+                reg_law.confidence_set(x_obs, y_obs, params_list, N=100, seed=0)
+        with pytest.raises(ValueError, match="weight"):
+            LogLinearEnergyPT(regressor_pt.xflow, regressor_pt.yflow, weight="z")
 
     def test_fit_seed_reaches_the_ks_compare(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors

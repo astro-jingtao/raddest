@@ -51,6 +51,7 @@ from raddest.reg.energy import (
     construct_energy_compare_jax,
     construct_energy_loss,
     energy_test,
+    is_unit_variance,
 )
 from raddest.reg.func import generate_piecewise_linear, saturated_linear_smooth
 from raddest.reg.func_jax import (
@@ -2099,6 +2100,17 @@ class RegressorEnergyPT(RegressorGrid):
         features by their spread, so an axis spanning a wider range
         dominates the test. Fixed at construction, since the grid weights
         are the p-values of one test. Default is None.
+    weight : {'permutation', 'law'}, optional
+        What weights the grid: ``'permutation'`` (default), the permutation
+        p-value, floored at ``1 / (permutations + 1)`` — beyond the floor the
+        weights carry no information and the grid is guided by noise; or
+        ``'law'``, the rank-one law's closed-form p-value
+        (`raddest.reg.energy.energy_null`): no permutations, no floor, exact
+        for a ridge-like pooled sample (the regression plane) and
+        conservative otherwise, and within the permutation floor it ranks
+        the grid points exactly as the permutation p-value does. The law
+        guides a grid; it is not a test — :meth:`confidence_set` refuses it.
+        Default is 'permutation'.
     """
 
     def __init__(
@@ -2117,6 +2129,7 @@ class RegressorEnergyPT(RegressorGrid):
         gen_new_grid: str | Callable = "mean_std",
         seed: int | None = None,
         scale: ArrayLike | None = None,
+        weight: str = "permutation",
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -2124,6 +2137,9 @@ class RegressorEnergyPT(RegressorGrid):
             raise ValueError(f"backend must be 'numpy' or 'jax', not {backend}")
         if backend == "jax" and chunk_size is not None:
             raise ValueError("chunked estimation is only available with the numpy backend")
+        if weight not in ("permutation", "law"):
+            raise ValueError(f"weight must be 'permutation' or 'law', not {weight!r}")
+        is_unit_variance(scale)
 
         super().__init__(
             xflow,
@@ -2137,16 +2153,22 @@ class RegressorEnergyPT(RegressorGrid):
         self.func_x2y_jax = func_x2y_jax
         self.backend = backend
         self.scale = scale
+        self.weight = weight
         self.compare_constructor = partial(
             construct_energy_compare,
             permutations=permutations,
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
             scale=scale,
+            weight=weight,
         )
         if backend == "jax":
             self.compare_batch_constructor = partial(
-                construct_energy_compare_jax, permutations=permutations, seed=seed, scale=scale
+                construct_energy_compare_jax,
+                permutations=permutations,
+                seed=seed,
+                scale=scale,
+                weight=weight,
             )
 
     def confidence_set(
@@ -2216,6 +2238,11 @@ class RegressorEnergyPT(RegressorGrid):
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+        if self.weight != "permutation":
+            raise ValueError(
+                "confidence_set inverts the exact permutation test; it needs "
+                f"weight='permutation', not {self.weight!r}"
+            )
         compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
             x_obs,
             y_obs,
@@ -2270,10 +2297,12 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         gen_new_grid: str | Callable = "mean_std",
         seed: int | None = None,
         scale: ArrayLike | None = None,
+        weight: str = "permutation",
     ) -> None:
         """Assembles the loglinear scatter pair with the energy strategy
         (``permutations``, ``chunk_size``/``chunk_iter``, ``backend``,
-        ``gen_new_grid``, ``seed``, and ``scale`` as in `RegressorEnergyPT`)."""
+        ``gen_new_grid``, ``seed``, ``scale``, and ``weight`` as in
+        `RegressorEnergyPT`)."""
 
         super().__init__(
             xflow,
@@ -2289,6 +2318,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
             gen_new_grid=gen_new_grid,
             seed=seed,
             scale=scale,
+            weight=weight,
         )
 
 

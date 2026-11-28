@@ -20,6 +20,11 @@ Three flavors are provided for the fitting optimizers:
   quadratic form), plus :func:`construct_energy_compare_jax`, which evaluates
   a whole parameter grid in one jax process — the GPU-parallel alternative to
   the multiprocess numpy path.
+- :func:`energy_null` — the permutation null in closed form: the exact mean
+  and standard deviation of the statistic over the random splits of the pooled
+  sample, and the rank-one law's p-value, with no permutation floor; the grid
+  comparators and the energy grid regressors weight a grid by it under
+  ``weight="law"``.
 
 The flavors' statistics are checked against recorded reference values (see
 ``test/test_energy.py``). The jax flavors compute in float32 — in float64
@@ -39,6 +44,7 @@ import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
+from scipy.stats import chi2 as _chi2
 
 from raddest.tools import fresh_seed
 
@@ -430,9 +436,170 @@ def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:
 UNIT_VARIANCE = "unit_variance"
 
 
-def _is_preset(scale: ArrayLike | None) -> bool:
-    """True for the ``"unit_variance"`` preset, False for None or a numeric
-    vector; any other string raises."""
+def _subset_size_ratios(nx: int, n: int) -> list[float]:
+    """``(nx)_r / (n)_r`` for ``r = 0 .. 4``: the ratios of falling factorials
+    of a subset of size ``nx`` drawn from ``n`` points, the probabilities
+    that ``r`` given distinct points all lie in a random subset."""
+    return [math.prod((nx - i) / (n - i) for i in range(r)) for r in range(5)]
+
+
+def _null_moments_from_sums(
+    trace: float, sq_sum: float, diag_sq: float, nx: int, n: int
+) -> tuple[float, float]:
+    """Mean and standard deviation of the energy distance over the random
+    splits of a pooled sample of ``n`` points with ``nx`` in the first sample,
+    from three sums of the matrix ``A = -C d C`` (``d`` the pooled distance
+    matrix, ``C`` the centering projection): its trace, the sum of its
+    squared entries, and the sum of its squared diagonal. The statistic is
+    ``a' A a / (rho^2 (1 - rho)^2 n^2)`` with ``a`` the indicator of the
+    subset and ``rho = nx / n``; its first two moments follow from the
+    probability that the distinct indices of a term of ``a' A a`` and its
+    square all lie in the subset (:func:`energy_null` for the formulas)."""
+    e = _subset_size_ratios(nx, n)
+    rho = nx / n
+    quad = trace**2 + 2 * sq_sum - 7 * diag_sq
+    cubic = 12 * diag_sq - 2 * trace**2 - 4 * sq_sum
+    mean_t = (e[1] - e[2]) * trace
+    second_t = (e[3] - e[4]) * cubic + (e[2] - e[4]) * quad + (e[1] - e[4]) * diag_sq
+    var_t = second_t - mean_t**2
+    denom = rho**2 * (1 - rho) ** 2 * n**2
+    return mean_t / denom, math.sqrt(max(var_t, 0.0)) / denom
+
+
+class EnergyNull(NamedTuple):
+    """The permutation null of the energy distance in closed form, as
+    returned by :func:`energy_null`.
+
+    ``stat`` is the observed energy distance, ``mean`` and ``sd`` the exact
+    mean and standard deviation of its permutation null (identities of the
+    permutation distribution, holding for any two samples), ``z`` the
+    standardized statistic, and ``p_law`` the p-value of the rank-one law,
+    ``chi2.sf(1 + sqrt(2) z, 1)`` — exact when one eigenvalue of the
+    double-centred distance matrix carries the spectrum (a ridge-like pooled
+    sample), conservative by factors of 1.5-20 for isotropic samples, and the
+    only p-value below ``1 / (1 + permutations)`` the package offers. The
+    remaining fields need ``spectrum=True``: ``skew`` and ``kurtosis`` are the
+    predicted skewness and excess kurtosis of the null (near ``sqrt(8)`` and
+    ``12`` when the rank-one law holds, smaller otherwise), ``top_share`` the
+    fraction of the spectral second moment in the first eigenvalue, and
+    ``d_eff`` the degrees of freedom of the scaled chi-square of the same
+    skewness, ``8 / skew^2`` (1 under the rank-one law, larger for a wider
+    spectrum)."""
+
+    stat: float
+    mean: float
+    sd: float
+    z: float
+    p_law: float
+    skew: float | None = None
+    kurtosis: float | None = None
+    top_share: float | None = None
+    d_eff: float | None = None
+
+
+def energy_null(
+    x: ArrayLike, y: ArrayLike, *, scale: ArrayLike | None = None, spectrum: bool = False
+) -> EnergyNull:
+    """Closed form of the permutation null of the energy distance between two
+    samples: its exact mean and standard deviation, the standardized observed
+    statistic, and the rank-one law's p-value.
+
+    Over the random splits of the pooled sample the energy distance is a
+    quadratic form ``a' A a`` in the subset indicator ``a``, with
+    ``A = -C d C`` the negated, double-centred pooled distance matrix. The
+    expectation of ``a' A a`` and of its square follow from the probabilities
+    that the distinct indices of each term all lie in the random subset —
+    ratios of falling factorials — so the null's mean and sd are two sums
+    over ``A`` (:func:`_null_moments_from_sums`), available for the price of
+    the distance matrix the test computes anyway and exact for any two
+    samples at any size. The *shape* of the null is fixed by the spectrum of
+    ``A``: when one eigenvalue dominates (the pooled sample is a ridge — a
+    curve with thin scatter, the typical regression plane) the statistic is
+    a scaled ``chi2_1`` and ``1 + sqrt(2) z`` is ``chi2_1``-distributed, which
+    gives ``p_law``; it is the heaviest-tailed member of the family, so for
+    isotropic samples it is conservative (the true p-value at a given ``z``
+    is smaller by factors of 1.5-20). ``spectrum=True`` adds the
+    eigendecomposition (``O(n^3)``) and reports the predicted skewness and
+    kurtosis that license the law.
+
+    Parameters
+    ----------
+    x : array_like
+        First sample, shape ``(N, D)``.
+    y : array_like
+        Second sample, shape ``(M, D)``; ``D`` must match ``x``.
+    scale : array_like, str or None, optional
+        Per-feature multipliers, or the ``"unit_variance"`` preset, as in
+        :func:`energy_test`; the null is that of the rescaled statistic.
+        Default is None.
+    spectrum : bool, optional
+        Also report the spectral diagnostics (skewness, kurtosis, top share,
+        effective degrees of freedom); costs an eigendecomposition. Default
+        is False.
+
+    Returns
+    -------
+    EnergyNull
+        ``stat``, ``mean``, ``sd``, ``z``, ``p_law``; the spectral fields
+        when ``spectrum`` is True, None otherwise.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if x.ndim < 2 or y.ndim < 2:
+        raise ValueError(f"x and y must be at least 2D (N, D), not {x.shape} and {y.shape}")
+    if x.shape[1:] != y.shape[1:]:
+        raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
+        raise ValueError("Input contains NaN or Inf")
+    nx, ny = len(x), len(y)
+    n = nx + ny
+    if nx == 0 or ny == 0:
+        raise ValueError("both samples must be non-empty")
+    if n < 4:
+        raise ValueError(f"the closed-form null needs at least 4 pooled points, not {n}")
+    scale = _resolve_scale(scale, x, y)
+    if scale is not None:
+        x = x * scale
+        y = y * scale
+    d = cdist(np.concatenate([x, y]), np.concatenate([x, y]))
+    centered = -(d - d.mean(axis=1)[:, None] - d.mean(axis=1)[None, :] + d.mean())
+    mean, sd = _null_moments_from_sums(
+        float(np.trace(centered)),
+        float(np.sum(centered**2)),
+        float(np.sum(np.diag(centered) ** 2)),
+        nx,
+        n,
+    )
+    if sd == 0:
+        raise ValueError("the pooled sample has no spread: the permutation null is a single point")
+    s_xx = d[:nx, :nx].sum()
+    s_yy = d[nx:, nx:].sum()
+    s_xy = d[:nx, nx:].sum()
+    stat = float(_energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny))
+    z = (stat - mean) / sd
+    if not spectrum:
+        return EnergyNull(stat, mean, sd, z, float(_chi2.sf(1 + math.sqrt(2) * z, 1)))
+    w = np.linalg.eigvalsh(centered)[::-1]
+    w = np.clip(w, 0.0, None)
+    w = w[w > 1e-10 * w[0]]
+    s2, s3, s4 = float(np.sum(w**2)), float(np.sum(w**3)), float(np.sum(w**4))
+    skew = math.sqrt(8) * s3 / s2**1.5
+    return EnergyNull(
+        stat,
+        mean,
+        sd,
+        z,
+        float(_chi2.sf(1 + math.sqrt(2) * z, 1)),
+        skew,
+        12 * s4 / s2**2,
+        float(w[0] ** 2 / s2),
+        8 / skew**2,
+    )
+
+
+def is_unit_variance(scale: ArrayLike | None) -> bool:
+    """True for the ``"unit_variance"`` preset (:func:`energy_test`), False
+    for None or a numeric vector; any other string raises."""
     if not isinstance(scale, str):
         return False
     if scale != UNIT_VARIANCE:
@@ -447,7 +614,7 @@ def _resolve_scale(scale: ArrayLike | None, x: np.ndarray, y: np.ndarray) -> np.
     ``"unit_variance"`` is ``1 / std`` of every feature of the pooled sample
     (permutation-invariant, so the test stays exact), None and a numeric
     vector pass through :func:`_check_scale`."""
-    if _is_preset(scale):
+    if is_unit_variance(scale):
         pooled_std = np.std(np.concatenate([x, y], axis=0), axis=0)
         if np.any(pooled_std == 0):
             raise ValueError(
@@ -473,7 +640,7 @@ def _grid_scale(
     numeric vector. The preset needs a spread in every feature of the
     observed sample; with one, every grid point's pooled sample (the
     synthetic sample joined to the observed one) has it too."""
-    if _is_preset(scale):
+    if is_unit_variance(scale):
         obs = np.stack([np.asarray(x_obs, dtype=float), np.asarray(y_obs, dtype=float)], axis=1)
         if np.any(np.std(obs, axis=0) == 0):
             raise ValueError(
@@ -671,6 +838,88 @@ def _masked_energy_stats(d: jax.Array, nx: int, masks: jax.Array) -> jax.Array:
     return stats  # row 0: observed split; rows 1..: permuted splits
 
 
+def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array]:
+    """The jax form of :func:`_null_moments_from_sums` on a pooled distance
+    matrix: the mean and sd of the energy distance over the random splits
+    with ``nx`` points in the first sample (``nx`` and the pooled size are
+    static, so the subset-size ratios are python floats). A pooled sample
+    without spread gives sd 0 and a NaN or infinite ``z`` downstream."""
+    n = d.shape[0]
+    row_mean = jnp.mean(d, axis=1)
+    centered = -(d - row_mean[:, None] - row_mean[None, :] + jnp.mean(d))
+    trace = jnp.trace(centered)
+    sq_sum = jnp.sum(centered**2)
+    diag_sq = jnp.sum(jnp.diag(centered) ** 2)
+    e = _subset_size_ratios(nx, n)
+    rho = nx / n
+    quad = trace**2 + 2 * sq_sum - 7 * diag_sq
+    cubic = 12 * diag_sq - 2 * trace**2 - 4 * sq_sum
+    mean_t = (e[1] - e[2]) * trace
+    second_t = (e[3] - e[4]) * cubic + (e[2] - e[4]) * quad + (e[1] - e[4]) * diag_sq
+    var_t = jnp.maximum(second_t - mean_t**2, 0.0)
+    denom = rho**2 * (1 - rho) ** 2 * n**2
+    return mean_t / denom, jnp.sqrt(var_t) / denom
+
+
+def _grid_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> jax.Array | None:
+    """The permutation masks shared by the grid under ``weight='permutation'``
+    (one set on purpose: each grid point's p-value is exact against these
+    shared splits, and per-point masks raise the per-grid-point cost by
+    28-61% without a measurable reduction of the fit's spread across noise
+    seeds); None under ``weight='law'``, which permutes nothing."""
+    if weight == "law":
+        return None
+    return _permutation_masks(n, nx, permutations, seed)
+
+
+def _grid_point_output(
+    inputs: tuple[jax.Array, jax.Array, jax.Array],
+    *,
+    func_x2y_jax: Callable,
+    x_gen_j: jax.Array,
+    x_obs_gen_j: jax.Array,
+    y_kdt_j: jax.Array,
+    y_err_kdt_j: jax.Array,
+    y_fill: jax.Array,
+    y_min: float,
+    y_max: float,
+    obs_2d: jax.Array,
+    scale_fn: Callable[[jax.Array], jax.Array],
+    weight: str,
+    masks: jax.Array | None,
+    permutations: int,
+) -> jax.Array:
+    """One grid point of :func:`construct_energy_compare_jax`: the synthetic
+    sample at ``params`` (the recipe of :class:`EnergyLoss`), its scaled pooled
+    distance matrix, and under ``weight='permutation'`` the statistic with its
+    permutation p-value ``(stat, p)``, under ``weight='law'`` the statistic
+    with its null's closed-form mean and sd ``(stat, mean, sd)``."""
+    params, eps_scatter, eps_obs = inputs
+    y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
+    y_pred = jnp.clip(y_pred, y_min, y_max)
+    y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
+    y_err_matched = match_y_err_jax(y_pred, y_kdt_j, y_err_kdt_j)
+    gen_2d = jnp.stack([x_obs_gen_j, y_pred + eps_obs * y_err_matched], axis=1)
+    z = scale_fn(jnp.concatenate([gen_2d, obs_2d], axis=0))
+    d = _jax_cdist(z, z)
+    if weight == "law":
+        stat = _masked_energy_stats(d, x_gen_j.shape[0], jnp.zeros((0, z.shape[0]), d.dtype))[0]
+        mean, sd = _null_moments_jax(d, x_gen_j.shape[0])
+        return jnp.stack([stat, mean, sd])
+    stats = _masked_energy_stats(d, x_gen_j.shape[0], masks)
+    count = jnp.sum(stats[1:] >= stats[0])
+    p_value = (1 + count) / (1 + permutations)
+    return jnp.stack([stats[0], p_value])
+
+
+def _law_p_value(stat: np.ndarray, mean: np.ndarray, sd: np.ndarray) -> np.ndarray:
+    """The rank-one law's p-value from the statistic and its null moments
+    (float64 on the host): ``chi2.sf(1 + sqrt(2) z, 1)`` with
+    ``z = (stat - mean) / sd``."""
+    z = (stat - mean) / sd
+    return _chi2.sf(1 + math.sqrt(2) * z, 1)
+
+
 @partial(jax.jit, static_argnames=("permutations",))
 def _energy_test_jax_kernel(x: jax.Array, y: jax.Array, permutations: int, seed: int) -> jax.Array:
     """Observed statistic and the two tail counts of :func:`energy_test_jax` in
@@ -786,6 +1035,7 @@ def construct_energy_compare(
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
     scale: ArrayLike | None = None,
+    weight: str = "permutation",
     y_min: float | None = None,
     y_max: float | None = None,
 ) -> Callable[..., tuple[float, float]]:
@@ -799,7 +1049,11 @@ def construct_energy_compare(
     keyword ``seed``: given, the point's scatter, observation noise, and
     permutations all come from ``numpy.random.default_rng(seed)``; without it
     they come from numpy's global RNG and a fresh generator, and neither the
-    generator nor the test receives an ``rng`` keyword.
+    generator nor the test receives an ``rng`` keyword. ``weight="law"``
+    replaces the permutation p-value by the rank-one law's closed-form
+    p-value (:func:`energy_null`): no permutations, a p-value with no floor,
+    exact for a ridge-like pooled sample and conservative otherwise — for
+    guiding a grid, not for a test.
 
     Parameters
     ----------
@@ -831,6 +1085,10 @@ def construct_energy_compare(
         Per-feature multipliers of the test, or the ``"unit_variance"``
         preset (computed on each grid point's own pooled synthetic-and-
         observed sample), as in :func:`energy_test`. Default is None.
+    weight : {'permutation', 'law'}, optional
+        ``'permutation'`` (default): the permutation p-value;
+        ``'law'``: the rank-one law's closed-form p-value (:func:`energy_null`),
+        with ``permutations`` unused. Default is 'permutation'.
     y_min : float or None, optional
         Clip lower bound for the predicted y; the minimum of ``y_kdt`` when
         None. Default is None.
@@ -841,10 +1099,12 @@ def construct_energy_compare(
     Returns
     -------
     callable
-        ``energy_compare(*params, seed=None) -> (test_stat, p_value)``.
+        ``energy_compare(*params, seed=None) -> (test_stat, p_value)`` —
+        the permutation p-value, or the law's under ``weight='law'``.
     """
-
-    _is_preset(scale)
+    if weight not in ("permutation", "law"):
+        raise ValueError(f"weight must be 'permutation' or 'law', not {weight!r}")
+    is_unit_variance(scale)
     obs = np.stack([np.asarray(x_obs, dtype=float), np.asarray(y_obs, dtype=float)], axis=1)
     x_obs_gen = np.asarray(x_obs_gen, dtype=float)
 
@@ -854,6 +1114,9 @@ def construct_energy_compare(
             x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs
         )
         gen = np.stack([x_obs_gen, np.asarray(y_obs_gen, dtype=float)], axis=1)
+        if weight == "law":
+            null = energy_null(gen, obs, scale=scale)
+            return null.stat, null.p_law
         return energy_test(
             gen,
             obs,
@@ -881,6 +1144,7 @@ def construct_energy_compare_jax(
     permutations: int = 200,
     seed: int | None = None,
     scale: ArrayLike | None = None,
+    weight: str = "permutation",
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare function for grid-search energy fitting.
 
@@ -894,7 +1158,10 @@ def construct_energy_compare_jax(
     observation noise draw (a fresh block per call, reproducible from
     ``seed``), as the numpy backend does, so no single noise realization
     shifts the whole grid; the permutation masks are shared across the grid.
-
+    ``weight='law'`` evaluates no permutations: each grid point's statistic is
+    standardized by the closed-form moments of its own null and the rank-one
+    law gives the p-value (:func:`energy_null`), computed on the device in
+    float32 and converted on the host.
     Running in a single process is what avoids the per-worker GPU-context
     OOM of the multiprocess numpy backend; the parallelism comes from the
     batched ``(P, n) @ (n, n)`` statistic matmuls on the device.
@@ -936,13 +1203,21 @@ def construct_energy_compare_jax(
         the grid evaluation (so the scale follows the synthetic sample, which
         depends on the parameters), as in :func:`energy_test`. Default is
         None.
+    weight : {'permutation', 'law'}, optional
+        ``'permutation'`` (default): the permutation p-value;
+        ``'law'``: the rank-one law's closed-form p-value (:func:`energy_null`),
+        with ``permutations`` unused and no masks built. Default is
+        'permutation'.
 
     Returns
     -------
     callable
         ``energy_compare_batch(params_grid) -> (G, 2)`` array of
-        ``(test_stat, p_value)`` rows, one per grid point.
+        ``(test_stat, p_value)`` rows, one per grid point — the permutation
+        p-value, or the law's under ``weight='law'``.
     """
+    if weight not in ("permutation", "law"):
+        raise ValueError(f"weight must be 'permutation' or 'law', not {weight!r}")
     if y_min is None:
         y_min = float(np.min(y_kdt))
     if y_max is None:
@@ -969,28 +1244,29 @@ def construct_energy_compare_jax(
     # (jax random permutations or batched argsort) raise the per-grid-point
     # cost by 28-61% without a measurable reduction of the fit's spread across
     # noise seeds.
-    masks = _permutation_masks(obs_2d.shape[0] + len(x_gen), len(x_gen), permutations, seed)
-
-    def _one_grid_point(inputs: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
-        params, eps_scatter, eps_obs = inputs
-        y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
-        y_pred = jnp.clip(y_pred, y_min, y_max)
-        y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
-        y_err_matched = match_y_err_jax(y_pred, y_kdt_j, y_err_kdt_j)
-        y_obs_gen = y_pred + eps_obs * y_err_matched
-        gen_2d = jnp.stack([x_obs_gen_j, y_obs_gen], axis=1)
-        z = scale_fn(jnp.concatenate([gen_2d, obs_2d], axis=0))
-        d = _jax_cdist(z, z)
-        stats = _masked_energy_stats(d, len(x_gen), masks)
-        count = jnp.sum(stats[1:] >= stats[0])
-        p_value = (1 + count) / (1 + permutations)
-        return jnp.stack([stats[0], p_value])
+    masks = _grid_masks(weight, obs_2d.shape[0] + len(x_gen), len(x_gen), permutations, seed)
+    point = partial(
+        _grid_point_output,
+        func_x2y_jax=func_x2y_jax,
+        x_gen_j=x_gen_j,
+        x_obs_gen_j=x_obs_gen_j,
+        y_kdt_j=y_kdt_j,
+        y_err_kdt_j=y_err_kdt_j,
+        y_fill=y_fill,
+        y_min=y_min,
+        y_max=y_max,
+        obs_2d=obs_2d,
+        scale_fn=scale_fn,
+        weight=weight,
+        masks=masks,
+        permutations=permutations,
+    )
 
     # one jitted call evaluates the whole grid: lax.map walks the grid points
     # sequentially on the device, so peak memory stays at one point's
     # distance matrix and permutation intermediates.
     def run_grid(params_grid: jax.Array, eps: jax.Array) -> jax.Array:
-        return jax.lax.map(_one_grid_point, (params_grid, eps[0], eps[1]))
+        return jax.lax.map(point, (params_grid, eps[0], eps[1]))
 
     run_grid = jax.jit(run_grid)
 
@@ -999,7 +1275,10 @@ def construct_energy_compare_jax(
         if params_grid.ndim != 2:
             raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
         eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
-        out = np.asarray(run_grid(params_grid, eps))
+        out = np.asarray(run_grid(params_grid, eps), dtype=np.float64)
+        if weight == "law":
+            out[:, 1] = _law_p_value(out[:, 0], out[:, 1], out[:, 2])
+            out = out[:, :2]
         return out
 
     return energy_compare_batch

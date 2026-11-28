@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from scipy.spatial import KDTree
 from scipy.spatial.distance import cdist
+from scipy.stats import chi2 as scipy_chi2, spearmanr
 
 from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond
@@ -25,6 +26,7 @@ from raddest.reg.energy import (
     construct_energy_loss,
     energy_distance_jax,
     energy_distance_numpy,
+    energy_null,
     energy_test,
     energy_test_jax,
     match_y_err_jax,
@@ -612,6 +614,131 @@ class TestEnergyTestScale:
             energy_test_jax(x_c, y_c, permutations=20, scale="unit_variance", seed=0)
 
 
+class TestEnergyNull:
+    """The closed-form permutation null: exact first two moments on every
+    split, the rank-one law tracking the permutation p-value on a ridge, and
+    the spectral diagnostics."""
+
+    @staticmethod
+    def _ridge(n, b, rng) -> np.ndarray:
+        x = rng.uniform(0.1, 10, n)
+        y = 10 ** (1.3 * np.log10(x) + b + rng.normal(0, 0.2, n))
+        return np.stack([x, y], 1)
+
+    def test_moments_are_exact_over_every_split(self):
+        # 8 pooled points, 4 in the first sample: all 70 splits enumerated
+        rng = np.random.default_rng(3)
+        x, y = rng.normal(size=(4, 2)), rng.normal(size=(4, 2)) + 0.5
+        null = energy_null(x, y)
+        z = np.concatenate([x, y])
+        d = cdist(z, z)
+        stats = []
+        for first in itertools.combinations(range(8), 4):
+            a = np.isin(np.arange(8), first)
+            s_xx = d[np.ix_(a, a)].sum()
+            s_yy = d[np.ix_(~a, ~a)].sum()
+            s_xy = d[np.ix_(a, ~a)].sum()
+            stats.append(2 * s_xy / 16 - s_xx / 16 - s_yy / 16)
+        stats = np.array(stats)
+        np.testing.assert_allclose(null.mean, stats.mean(), rtol=1e-12)
+        np.testing.assert_allclose(null.sd, stats.std(), rtol=1e-12)
+        assert null.z == pytest.approx((null.stat - null.mean) / null.sd)
+        assert null.p_law == pytest.approx(float(scipy_chi2.sf(1 + np.sqrt(2) * null.z, 1)))
+        assert null.skew is None
+        assert null.kurtosis is None
+
+    def test_moments_match_the_permutation_null_and_the_law_tracks_its_p_value(self):
+        # regression plane (a ridge): the closed-form mean and sd of the
+        # statistic match 2000 permutations to the Monte Carlo error, and the
+        # law's p-value ranks the grid exactly as the permutation p-value
+        # does within the permutation floor while resolving below it
+        rng = np.random.default_rng(1)
+        data = self._ridge(1000, 0.1, rng)
+        rows = []
+        for shift in np.concatenate([[0.0, 0.0, 0.0], np.linspace(0.02, 0.2, 12)]):
+            gen = self._ridge(1000, 0.1 + shift, rng)
+            null = energy_null(data, gen)
+            stat, p_perm = energy_test(data, gen, permutations=2000, rng=np.random.default_rng(0))
+            assert stat == pytest.approx(null.stat, rel=1e-12)
+            rows.append((shift, null.mean, null.sd, null.z, null.p_law, p_perm))
+        rows = np.array(rows)
+        resolvable = (rows[:, 5] < 0.5) & (rows[:, 5] > 1 / 2001)
+        assert resolvable.sum() >= 3
+        assert spearmanr(rows[resolvable, 4], rows[resolvable, 5])[0] == pytest.approx(1.0)
+        floored = rows[:, 5] <= 1 / 2001
+        assert floored.sum() >= 5
+        assert np.all(rows[floored, 4] < 1 / 2001)  # the law resolves below the floor
+        assert np.all(np.diff(rows[floored, 4][np.argsort(rows[floored, 0])]) < 0)
+
+    def test_moments_match_the_permutation_null(self):
+        rng = np.random.default_rng(5)
+        data = self._ridge(400, 0.1, rng)
+        gen = self._ridge(600, 0.1, rng)
+        null = energy_null(data, gen)
+        z = np.concatenate([data, gen])
+        d = cdist(z, z)
+        n, nx = len(z), len(data)
+        masks = np.zeros((20000, n))
+        for j in range(len(masks)):
+            masks[j, rng.choice(n, nx, replace=False)] = 1.0
+        left = masks @ d
+        s_xx = (left * masks).sum(axis=1)
+        s_xy = (left * (1 - masks)).sum(axis=1)
+        s_yy = d.sum() - s_xx - 2 * s_xy
+        stats = 2 * s_xy / (nx * (n - nx)) - s_xx / nx**2 - s_yy / (n - nx) ** 2
+        np.testing.assert_allclose(
+            null.mean, stats.mean(), rtol=3 * stats.std() / stats.mean() / np.sqrt(2 * len(stats))
+        )
+        np.testing.assert_allclose(null.sd, stats.std(ddof=1), rtol=0.02)
+
+    def test_spectrum_diagnostics(self):
+        rng = np.random.default_rng(7)
+        ridge = energy_null(self._ridge(1000, 0.1, rng), self._ridge(1000, 0.1, rng), spectrum=True)
+        # a ridge: one eigenvalue carries the spectrum, the law's shape
+        assert ridge.top_share > 0.85
+        assert 2.3 < ridge.skew <= np.sqrt(8) + 1e-6
+        assert 8 < ridge.kurtosis <= 12 + 1e-6
+        assert ridge.d_eff == pytest.approx(8 / ridge.skew**2, rel=1e-6)
+        assert ridge.d_eff < 1.5
+        flat = energy_null(rng.normal(size=(500, 2)), rng.normal(size=(500, 2)), spectrum=True)
+        # isotropic in 2D: far from rank one, nearer a scaled chi2_2
+        assert flat.top_share < 0.7
+        assert 1.6 < flat.skew < 2.0
+        assert 2.2 < flat.d_eff < 2.8
+        # the spectral second moment is the sum of squared entries of the
+        # centered matrix, which also fixes the large-n sd
+        assert flat.sd < flat.mean  # the null is a right-skewed positive variable
+
+    def test_scale_and_validation(self):
+        rng = np.random.default_rng(9)
+        x, y = rng.normal(size=(60, 2)), rng.normal(size=(60, 2)) + 0.4
+        null = energy_null(x, y)
+        unit = energy_null(x, y, scale=[1.0, 1.0])
+        assert (unit.stat, unit.mean, unit.sd, unit.p_law) == (
+            null.stat,
+            null.mean,
+            null.sd,
+            null.p_law,
+        )
+        scaled = energy_null(x, y, scale=[2.0, 2.0])
+        assert scaled.stat == pytest.approx(2 * null.stat)
+        assert scaled.mean == pytest.approx(2 * null.mean)
+        assert scaled.sd == pytest.approx(2 * null.sd)
+        assert scaled.z == pytest.approx(null.z)
+        assert scaled.p_law == pytest.approx(null.p_law)
+        uv = energy_null(x * [10.0, 0.1], y * [10.0, 0.1], scale="unit_variance")
+        assert uv.z != pytest.approx(null.z, rel=1e-3)
+        for bad in ("standardize",):
+            with pytest.raises(ValueError, match="unit_variance"):
+                energy_null(x, y, scale=bad)
+        with pytest.raises(ValueError, match="non-empty"):
+            energy_null(x, y[:0])
+        with pytest.raises(ValueError, match="4 pooled"):
+            energy_null(x[:2], y[:1])
+        with pytest.raises(ValueError, match="no spread"):
+            energy_null(np.zeros((5, 2)), np.zeros((5, 2)))
+
+
 class TestEnergyTestChunked:
     """Chunked estimation mode (chunk_size/chunk_iter)."""
 
@@ -999,6 +1126,42 @@ class TestConstructEnergyCompareJax:
                 scale="unit_variance",
             )
 
+    def test_law_weight_matches_the_closed_form_null(self):
+        # weight="law" evaluates no permutations: each grid point returns its
+        # statistic and the rank-one law's p-value, which equal energy_null on
+        # that point's synthetic sample (float32 device moments: 1e-4)
+        x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs()
+        seed = 0
+        common = {"y_kdt": y_kdt, "y_err_kdt": y_err_kdt, "permutations": 50, "seed": seed}
+        compare_law = construct_energy_compare_jax(
+            self.linear_jax, x_obs, y_obs, x_gen, x_obs_gen, weight="law", **common
+        )
+        compare_perm = construct_energy_compare_jax(
+            self.linear_jax, x_obs, y_obs, x_gen, x_obs_gen, **common
+        )
+        params = np.array([[3.0, 1.0, 0.6], [5.0, 1.0, 0.6], [3.0, 2.0, 0.6]])
+        law, perm = compare_law(params), compare_perm(params)
+        assert law.shape == (3, 2)
+        eps = np.random.default_rng(seed).standard_normal((2, len(params), len(x_gen)))
+        obs = np.stack([x_obs, y_obs], axis=1)
+        for i, p in enumerate(params):
+            y_pred = np.clip(p[0] * x_gen + p[1] + p[2] * eps[0, i], y_kdt.min(), y_kdt.max())
+            y_err_matched = y_err_kdt[np.argmin(np.abs(y_kdt[:, None] - y_pred[None, :]), axis=0)]
+            gen = np.stack([x_obs_gen, y_pred + eps[1, i] * y_err_matched], axis=1)
+            null = energy_null(gen, obs)
+            assert law[i, 0] == pytest.approx(null.stat, rel=1e-4)
+            assert law[i, 1] == pytest.approx(null.p_law, rel=1e-4, abs=1e-6)
+            np.testing.assert_allclose(law[i, 0], perm[i, 0], rtol=RTOL_JAX, atol=1e-4)
+        # the law resolves what the 50-permutation p-value cannot, and ranks
+        # the grid the same way where the permutation p-value is resolvable
+        assert np.all(np.diff(law[:, 1]) < 0) == (np.all(np.diff(perm[:, 1]) < 0))
+        assert law[1, 1] < 1 / 51
+        assert perm[1, 1] >= 1 / 51
+        with pytest.raises(ValueError, match="weight"):
+            construct_energy_compare_jax(
+                self.linear_jax, x_obs, y_obs, x_gen, x_obs_gen, weight="z", **common
+            )
+
     def test_good_params_smaller_statistic_and_larger_p(self):
         x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs()
         compare = construct_energy_compare_jax(
@@ -1094,6 +1257,30 @@ class TestConstructEnergyCompare:
         stat_bad, p_bad = compare(5.0, 1.0)
         assert stat_good < stat_bad
         assert p_good > p_bad
+
+    def test_law_weight_reaches_the_compare(self):
+        x_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._setup()
+        gen_cond = construct_generator_cond(lambda x, params: params[0] * x + params[1])
+        compare = construct_energy_compare(
+            gen_cond, x_gen, x_gen, y_kdt, y_err_kdt, x_obs=x_obs, y_obs=y_obs, weight="law"
+        )
+        # the same global seed gives both weights the same synthetic sample,
+        # hence the same statistic; the law's p-value is that of the closed
+        # form on this (ridge-like) sample and sits near the permutation's
+        np.random.seed(0)
+        stat, p_law = compare(3.0, 1.0)
+        compare_perm = construct_energy_compare(
+            gen_cond, x_gen, x_gen, y_kdt, y_err_kdt, x_obs=x_obs, y_obs=y_obs, permutations=200
+        )
+        np.random.seed(0)
+        stat_perm, p_perm = compare_perm(3.0, 1.0)
+        assert stat == pytest.approx(stat_perm, rel=1e-12)
+        assert 0 < p_law <= 1
+        assert 0.3 < p_law / p_perm < 3
+        with pytest.raises(ValueError, match="weight"):
+            construct_energy_compare(
+                gen_cond, x_gen, x_gen, y_kdt, y_err_kdt, x_obs=x_obs, y_obs=y_obs, weight="z"
+            )
 
     def test_scale_preset_reaches_the_test(self):
         x_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._setup()
