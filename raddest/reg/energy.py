@@ -598,7 +598,10 @@ def construct_energy_compare(
     parameter point the conditional generator produces synthetic observations,
     which are compared to the observed sample as 2D points ``(x, y)`` via
     :func:`energy_test`. The closure references only numpy objects, so it is
-    safe to run inside joblib worker processes (no jax import).
+    safe to run inside joblib worker processes (no jax import). It accepts a
+    keyword ``seed``: given, the point's scatter, observation noise, and
+    permutations all come from ``numpy.random.default_rng(seed)``; without it
+    they come from numpy's global RNG and a fresh generator.
 
     Parameters
     ----------
@@ -636,17 +639,25 @@ def construct_energy_compare(
     Returns
     -------
     callable
-        ``energy_compare(*params) -> (test_stat, p_value)``.
+        ``energy_compare(*params, seed=None) -> (test_stat, p_value)``.
     """
 
     obs = np.stack([np.asarray(x_obs, dtype=float), np.asarray(y_obs, dtype=float)], axis=1)
     x_obs_gen = np.asarray(x_obs_gen, dtype=float)
 
-    def energy_compare(*params: float) -> tuple[float, float]:
-        _, _, y_obs_gen = generator_cond(x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max)
+    def energy_compare(*params: float, seed: int | None = None) -> tuple[float, float]:
+        rng = np.random.default_rng(seed) if seed is not None else None
+        _, _, y_obs_gen = generator_cond(
+            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, rng=rng
+        )
         gen = np.stack([x_obs_gen, np.asarray(y_obs_gen, dtype=float)], axis=1)
         return energy_test(
-            gen, obs, permutations=permutations, chunk_size=chunk_size, chunk_iter=chunk_iter
+            gen,
+            obs,
+            permutations=permutations,
+            rng=rng,
+            chunk_size=chunk_size,
+            chunk_iter=chunk_iter,
         )
 
     return energy_compare

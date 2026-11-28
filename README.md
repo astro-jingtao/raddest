@@ -61,7 +61,7 @@ Two options tame the `O((N + M)^2 * permutations)` cost of each grid point: `chu
 regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, backend="jax")
 ```
 
-The jax backend draws its noise from `seed` (constructor keyword, default 0): every grid point gets its own scatter and observation noise, and the permutation masks are shared across the grid. On either backend, `fit(seed=...)` fixes the synthetic-side inputs shared by all grid points (the x draw and the y error-matching table).
+The jax backend draws its noise from `seed` (constructor keyword, default 0): every grid point gets its own scatter and observation noise, and the permutation masks are shared across the grid. On either backend, `fit(seed=...)` fixes the synthetic-side inputs shared by all grid points (the x draw and the y error-matching table); on the numpy backend it also gives every grid point its own seed for its scatter, observation noise, and permutations, so two fits with the same seed are identical to the last bit.
 
 See `example/fit_loglinear_energy.ipynb` for a run of both optimizers and both grid backends.
 

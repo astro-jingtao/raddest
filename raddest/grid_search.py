@@ -52,12 +52,22 @@ def print_mean_std_loglinear(
     print(f"sig: {_mean[2]:.3f} +/- {_std[2]:.3f}")
 
 
+def child_seeds(seed: int | None, n: int) -> list[int | None]:
+    """``n`` independent integer seeds derived from ``seed``; all None when
+    ``seed`` is None."""
+    if seed is None:
+        return [None] * n
+    return [int(s) for s in np.random.SeedSequence(seed).generate_state(n, dtype=np.uint64)]
+
+
 def grid_search(
     func: Callable,
     parmas: list,
     parser: Callable,
     num_process: int = 10,
     batch_func: Callable | None = None,
+    *,
+    seed: int | None = None,
 ) -> np.ndarray:
     """Evaluate ``func`` on the full cartesian product of ``parmas``.
 
@@ -66,10 +76,19 @@ def grid_search(
     ``(G, n_out)`` array, one output row per grid point. This is the hook a
     jax backend uses to evaluate the grid inside one process (no joblib
     workers).
+
+    ``seed`` (per-point backend only) gives every grid point its own child
+    seed, passed to ``func`` as the keyword ``seed`` — the point's draws are
+    then reproducible and independent of numpy's global RNG. Without a seed
+    ``func`` is called as ``func(*args)``. Ignored with ``batch_func``.
     """
     iargs = list(itertools.product(*parmas))
     if batch_func is None:
-        res = Parallel(n_jobs=num_process)(delayed(func)(*args) for args in iargs)
+        point_seeds = child_seeds(seed, len(iargs))
+        res = Parallel(n_jobs=num_process)(
+            delayed(func)(*args, **({} if s is None else {"seed": s}))
+            for args, s in zip(iargs, point_seeds)
+        )
     else:
         params_grid = np.asarray(iargs, dtype=float)
         res = list(map(tuple, batch_func(params_grid)))
@@ -90,20 +109,32 @@ def zoom_in_grid(
     atol: float = 1e-3,
     verbose: bool = False,
     batch_func: Callable | None = None,
+    seed: int | None = None,
 ) -> np.ndarray:
     """Iterate grid_search with grids regenerated from the weighted fit,
     stopping when the first three weighted means converge (rtol/atol) or
-    after max_i rounds."""
+    after max_i rounds. ``seed`` gives each round its own child seed for the
+    per-point draws (see :func:`grid_search`)."""
     n_par = len(params)
-    res_arr = grid_search(func, params, parser, num_process=num_process, batch_func=batch_func)
+    round_seeds = child_seeds(seed, 1 + max_i)
+    res_arr = grid_search(
+        func, params, parser, num_process=num_process, batch_func=batch_func, seed=round_seeds[0]
+    )
     res_mean, res_std = get_weighted_res(res_arr[:, :n_par].T, res_arr[:, w_index])
 
     if verbose:
         print_mean_std(res_mean, res_std)
 
-    for _ in range(max_i):
+    for i in range(max_i):
         params = gen_new_grid(res_arr, n_par=n_par, w_index=w_index)
-        res_arr = grid_search(func, params, parser, num_process=num_process, batch_func=batch_func)
+        res_arr = grid_search(
+            func,
+            params,
+            parser,
+            num_process=num_process,
+            batch_func=batch_func,
+            seed=round_seeds[i + 1],
+        )
         res_mean_new, res_std_new = get_weighted_res(res_arr[:, :n_par].T, res_arr[:, w_index])
         if verbose:
             print_mean_std(res_mean_new, res_std_new)

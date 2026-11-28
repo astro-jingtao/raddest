@@ -348,17 +348,21 @@ def construct_ks_compare(
     y_min: float | None = None,
     y_max: float | None = None,
 ) -> Callable:
-    """Build ``ks_compare(*params) -> (D, p_value)``: generate y from the
-    conditional generator and score it with the 2D two-sample KS test
-    against the observed sample.
+    """Build ``ks_compare(*params, seed=None) -> (D, p_value)``: generate y
+    from the conditional generator and score it with the 2D two-sample KS
+    test against the observed sample.
 
     ``y_min``/``y_max`` are the clip bounds of the generated y and reach
     the generator as keyword arguments; None leaves the generator's own
-    default (the range of ``y_kdt``)."""
+    default (the range of ``y_kdt``). Given ``seed``, the point's scatter and
+    observation noise come from ``numpy.random.default_rng(seed)``; without
+    it they come from numpy's global RNG."""
 
-    def ks_compare(*params: ArrayLike) -> tuple:
-
-        _, _, y_obs_gen = generator_cond(x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max)
+    def ks_compare(*params: ArrayLike, seed: int | None = None) -> tuple:
+        rng = np.random.default_rng(seed) if seed is not None else None
+        _, _, y_obs_gen = generator_cond(
+            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, rng=rng
+        )
 
         return ks2d2s(x_obs_gen, y_obs_gen, x_obs, y_obs)
 

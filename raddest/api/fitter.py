@@ -22,6 +22,7 @@ from raddest.api.utils import (
     to_each_piece_params_studentT as _to_each_piece_params_studentT,
 )
 from raddest.grid_search import (
+    child_seeds,
     gen_new_grid_mean_std,
     gen_new_grid_quantile,
     get_weighted_res,
@@ -1081,9 +1082,11 @@ class RegressorGrid(RegressorBase):
     ``compare_constructor``, which is called as
     ``compare_constructor(generator_cond, x_gen, x_obs_gen, y_kdt, y_err_kdt,
     x_obs=..., y_obs=..., y_min=..., y_max=...)`` and must return
-    ``compare(*params) -> (stat, p_value)``; ``y_min``/``y_max`` are the
-    configured y range, the clip bounds of the synthetic y at every grid
-    point.
+    ``compare(*params, seed=None) -> (stat, p_value)``; ``y_min``/``y_max``
+    are the configured y range, the clip bounds of the synthetic y at every
+    grid point. On the numpy backend a seeded ``fit`` passes each grid point
+    its own ``seed`` (an int) for the point's draws; without one the keyword
+    is not passed.
     The base class binds none; statistic subclasses bind their own (the KS
     layer below, the permutation energy test, ...).
     """
@@ -1216,12 +1219,14 @@ class RegressorGrid(RegressorBase):
         gen_new_grid_refine_kwargs : dict or None, optional
             Keyword arguments passed to ``gen_new_grid`` during the refinement step.
         seed : int or None, optional
-            Seed of the synthetic-side inputs shared by every grid point (the
-            x draw with its observation noise and the y error-matching
-            table); None draws fresh randomness. The per-grid-point noise is
-            not affected: the numpy backend draws it from numpy's global RNG,
-            the jax backend from the seed given at construction. Default is
-            None.
+            Seed of the synthetic side: the inputs shared by every grid point
+            (the x draw with its observation noise and the y error-matching
+            table) and, on the numpy backend, every grid point's own draws
+            (scatter, observation noise, permutations — one child seed per
+            point, so two fits with the same seed are identical to the last
+            bit whatever numpy's global RNG holds). The jax backend draws its
+            per-grid-point noise from the seed given at construction. None
+            draws fresh randomness. Default is None.
 
         Returns
         -------
@@ -1264,6 +1269,8 @@ class RegressorGrid(RegressorBase):
             x_range, x_err_range, y_range, y_err_range, return_numpy=True
         )
 
+        design_seed, grid_seed, refine_seed = child_seeds(seed, 3)
+
         x_gen, _, x_obs_gen, y_kdt, y_err_kdt = gen_xy_obs_prepare(
             self.xflow.flow,
             self.yflow.flow,
@@ -1277,7 +1284,7 @@ class RegressorGrid(RegressorBase):
             y_transfer_params=self.yflow.transfer_params,
             n=N,
             return_numpy=True,
-            seed=seed,
+            seed=design_seed,
         )
 
         # Build the compare closure here, not as a module-level jax-using function:
@@ -1326,6 +1333,7 @@ class RegressorGrid(RegressorBase):
             atol=atol,
             verbose=verbose,
             batch_func=batch_compare,
+            seed=grid_seed,
         )
 
         n_par = len(params_list)
@@ -1340,6 +1348,7 @@ class RegressorGrid(RegressorBase):
                 self.parser,
                 num_process=num_process,
                 batch_func=batch_compare,
+                seed=refine_seed,
             )
 
         params_mean, params_std = get_weighted_res(
@@ -1627,9 +1636,9 @@ class RegressorEnergyPT(RegressorGrid):
     gen_new_grid : str, optional
         Zoom-in grid regeneration scheme. Default is 'mean_std'.
     seed : int, optional
-        Seed of the jax backend's noise draws and permutation masks (the
-        numpy backend draws its per-grid-point noise from numpy's global
-        RNG). Default is 0.
+        Seed of the jax backend's noise draws and permutation masks; the
+        numpy backend's per-grid-point draws are seeded through
+        ``fit(seed=...)`` instead. Default is 0.
     """
 
     def __init__(

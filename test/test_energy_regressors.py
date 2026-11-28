@@ -13,6 +13,7 @@ from raddest.api.fitter import (
 )
 from raddest.api.flowvi import FlowVI
 from raddest.reg import energy
+from raddest.reg.constructor import construct_generator_cond, construct_ks_compare
 from raddest.transfer import NegLogPlus
 
 TRUE_PARAMS = {"k": 2.0, "b": 0.5, "sig": 0.1}
@@ -332,49 +333,96 @@ class TestBackendFitParity:
         assert np.all(np.abs(mean_jax - mean_np) < [0.04, 0.03, 0.01])
         assert np.all(np.abs(std_jax - std_np) < [0.04, 0.03, 0.01])
 
-    def test_fit_seed_fixes_the_shared_synthetic_inputs(self, fitted_regressors):
+    def test_fit_seed_makes_the_numpy_grid_reproducible(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         params_list = [
             np.linspace(1.8, 2.2, 2),
             np.linspace(0.3, 0.7, 2),
             np.linspace(0.05, 0.15, 2),
         ]
-        np.random.seed(3)
-        _, _, res_a = regressor_pt.fit(
-            x_obs,
-            y_obs,
-            params_list=params_list,
-            N=300,
-            num_process=1,
-            max_i=1,
-            refine=False,
-            seed=5,
+
+        def fit(seed, global_seed):
+            np.random.seed(global_seed)
+            return regressor_pt.fit(
+                x_obs,
+                y_obs,
+                params_list=params_list,
+                N=300,
+                num_process=1,
+                max_i=1,
+                refine=False,
+                seed=seed,
+            )[2]
+
+        # every column — parameters, statistics, and permutation p-values —
+        # is identical for the same seed whatever numpy's global RNG holds
+        np.testing.assert_array_equal(fit(5, 3), fit(5, 99))
+        assert not np.allclose(fit(5, 3)[:, 3], fit(6, 3)[:, 3])
+
+    def test_fit_seed_reaches_the_ks_compare(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow)
+        params_list = [
+            np.linspace(1.8, 2.2, 2),
+            np.linspace(0.3, 0.7, 2),
+            np.linspace(0.05, 0.15, 2),
+        ]
+
+        def fit(seed):
+            return regressor_ks.fit(
+                x_obs,
+                y_obs,
+                params_list=params_list,
+                N=300,
+                num_process=1,
+                max_i=0,
+                refine=False,
+                seed=seed,
+            )[2]
+
+        np.testing.assert_array_equal(fit(5), fit(5))
+        assert not np.allclose(fit(5)[:, 3], fit(6)[:, 3])
+
+    def test_compare_closures_draw_from_the_seed(self):
+        # the closures accept a seed keyword and are deterministic under it
+        def scatter(x, params, rng=None):
+            eps = (
+                rng.standard_normal(x.shape) if rng is not None else np.random.normal(size=x.shape)
+            )
+            return params[0] * x + params[1] * eps
+
+        generator_cond = construct_generator_cond(scatter)
+        x_gen = np.linspace(1, 2, 60)
+        x_obs_gen = x_gen
+        y_kdt = np.linspace(0, 5, 200)
+        y_err_kdt = np.full(200, 0.1)
+        x_obs = np.linspace(1, 2, 50)
+        y_obs = np.linspace(1, 3, 50)
+        energy_compare = energy.construct_energy_compare(
+            generator_cond,
+            x_gen,
+            x_obs_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            permutations=50,
         )
-        np.random.seed(3)
-        _, _, res_b = regressor_pt.fit(
-            x_obs,
-            y_obs,
-            params_list=params_list,
-            N=300,
-            num_process=1,
-            max_i=1,
-            refine=False,
-            seed=5,
+        ks_compare = construct_ks_compare(
+            generator_cond,
+            x_gen,
+            x_obs_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
         )
-        _, _, res_c = regressor_pt.fit(
-            x_obs,
-            y_obs,
-            params_list=params_list,
-            N=300,
-            num_process=1,
-            max_i=1,
-            refine=False,
-            seed=6,
-        )
-        # same global RNG seed and same shared inputs: identical statistics
-        # (the permutation draws of the p-values are unseeded on this backend)
-        np.testing.assert_allclose(res_a[:, :4], res_b[:, :4])
-        assert not np.allclose(res_a[:, 3], res_c[:, 3])
+        for compare in (energy_compare, ks_compare):
+            a = compare(1.0, 0.1, seed=3)
+            np.random.seed(123)
+            b = compare(1.0, 0.1, seed=3)
+            assert a == b
+            assert compare(1.0, 0.1) != compare(1.0, 0.1, seed=3)
 
 
 @pytest.mark.slow
