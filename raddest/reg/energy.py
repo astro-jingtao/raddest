@@ -12,7 +12,7 @@ Three flavors are provided for the fitting optimizers:
   statistic and a p-value; used inside grid-search worker processes, where a
   jax import would allocate a GPU context per worker. With
   ``chunk_size``/``chunk_iter`` each distance is estimated on sub-samples
-  (pted's chunked mode).
+  (the chunked arithmetic of pted 1.4.1's ``pted_chunk_numpy``).
 - :func:`energy_distance_jax` — the differentiable jax energy distance used as
   an autodiff loss, plus :func:`construct_energy_loss`, which wires a
   differentiable conditional generator into that loss.
@@ -75,8 +75,8 @@ def energy_distance_jax(x: jax.Array, y: jax.Array) -> jax.Array:
     Notes
     -----
     This is the V-statistic form (within-sample means include the zero
-    self-distances on the diagonal), matching the pted reference statistic
-    exactly. Its gradient with respect to the sample values is NOT finite
+    self-distances on the diagonal), matching the recorded pted 1.4.1
+    reference statistic exactly. Its gradient with respect to the sample values is NOT finite
     (the derivative of ``sqrt`` at the zero diagonal), so for gradient-based
     fitting use the U-statistic loss built by :func:`construct_energy_loss`
     instead of differentiating this function.
@@ -239,9 +239,10 @@ def _energy_test_chunked(
 ) -> tuple[float, int, int]:
     """Chunked permutation loop: every statistic is estimated on sub-samples.
 
-    Follows ``pted.utils.pted_chunk_numpy``: each estimate averages
-    ``chunk_iter`` energy distances of random ``chunk_size`` sub-samples, and
-    each permutation shuffles the pooled sample before re-estimating.
+    The chunked arithmetic of ``pted.utils.pted_chunk_numpy`` (pted 1.4.1):
+    each estimate averages ``chunk_iter`` energy distances of random
+    ``chunk_size`` sub-samples, and each permutation shuffles the pooled
+    sample before re-estimating.
     """
     nx = len(x)
     n_all = z.shape[0]
@@ -274,7 +275,7 @@ def _assemble_pvalue(
     two_tailed: bool,
     alpha: float,
 ) -> tuple[float, float] | tuple[float, float, bool]:
-    """Permutation p-value from the two tail counts (same formulas as ``pted``).
+    """Permutation p-value from the two tail counts (the formulas of ``pted`` 1.4.1).
 
     One-tailed: ``(1 + count_ge) / (1 + permutations)``. Two-tailed:
     ``(1 + min(2 min(count_ge, count_le), permutations)) / (1 + permutations)``,
@@ -321,7 +322,8 @@ def energy_test(
     The pooled distance matrix is computed once; every permutation is a
     membership mask and its statistic is the mask quadratic form
     ``masks @ d``, evaluated a block of permutations per matmul (the same
-    statistic, permutation scheme, and p-value formulas as ``pted.pted``).
+    statistic, permutation scheme, and p-value formulas as ``pted.pted`` in
+    pted 1.4.1).
     One-tailed (default), the p-value is the right-tail fraction
     ``(1 + #{permuted stats >= observed stat}) / (1 + permutations)``: small
     when the samples differ. Two-tailed, the p-value doubles the smaller tail
@@ -333,7 +335,7 @@ def energy_test(
     With ``chunk_size``/``chunk_iter`` given, each energy distance (observed
     and permuted) is instead *estimated* on random sub-samples of
     ``chunk_size`` points per sample, averaged over ``chunk_iter`` draws —
-    the chunked mode of ``pted`` (``pted_chunk_numpy``), useful for large
+    the chunked mode of pted 1.4.1 (``pted_chunk_numpy``), useful for large
     samples: the per-estimate cost drops from O(n^2) to
     O(chunk_size^2 * chunk_iter). The permutation test stays exact; only its
     sensitivity to the difference between the samples decreases.
