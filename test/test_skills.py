@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import raddest
 
@@ -46,7 +47,7 @@ class TestPackagedSkill:
             capture_output=True,
             text=True,
             check=True,
-            cwd="/tmp",
+            cwd=tempfile.gettempdir(),
             env=env,
         )
         lines = res.stdout.strip().splitlines()
