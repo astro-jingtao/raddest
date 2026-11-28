@@ -22,7 +22,9 @@ Three flavors are provided for the fitting optimizers:
   the multiprocess numpy path.
 
 The flavors' statistics are checked against recorded reference values (see
-``test/test_energy.py``).
+``test/test_energy.py``). The jax flavors compute in float32 — in float64
+only when jax's 64-bit mode is on and the inputs are float64 (see
+:func:`_jax_cdist_sq` for the float32 resolution and how to leave it).
 """
 
 from __future__ import annotations
@@ -45,6 +47,29 @@ def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
     Uses the squared-norm identity
     ``||x_i - y_j||^2 = ||x_i||^2 + ||y_j||^2 - 2 x_i . y_j``
     to avoid materializing the ``(nx, ny, d)`` difference tensor.
+
+    Notes
+    -----
+    In float32 the identity cancels for near-coincident points: its absolute
+    error is about ``(||x||^2 + ||y||^2) * 2^-24``, so at coordinate scale
+    30 (error about 1e-4) a pair closer than 3e-3 computes to a squared
+    distance of 0 about two thirds of the time and a pair 1e-2 apart is off
+    by about 20%; the error is relative to the squared distance, so a pair
+    0.1 apart is off by about 1% and the cancellation is invisible at
+    ordinary separations. The functions built on it handle such pairs as
+    follows: the loss (:class:`EnergyLoss`) floors the distance and its
+    gradient gives the pair zero weight, the per-point scores are masked to
+    match, and the statistic carries the floored distance — with the float32
+    rounding of the whole computation, the jax statistic agrees with the
+    float64 numpy one to about 2e-4 relative at ``M = N = 1000``. Computing
+    in float64 needs jax's 64-bit mode, which the library does not switch on
+    for the user: set ``jax.config.update("jax_enable_x64", True)`` before
+    any jax array is created and pass float64 inputs; :func:`energy_distance_jax`,
+    :func:`energy_test_jax`, and :class:`EnergyLoss` then compute in float64
+    (3e-9 relative against the same reference; without the mode jax itself
+    casts every array to float32). The jax grid backend
+    (:func:`construct_energy_compare_jax`) always computes in float32,
+    whatever the mode.
     """
     x_sq = jnp.sum(x**2, axis=-1)
     y_sq = jnp.sum(y**2, axis=-1)
@@ -400,6 +425,14 @@ def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:
     return scale
 
 
+def _as_jax_float(a: ArrayLike) -> jax.Array:
+    """``a`` as a jax array in its own floating dtype: a float input keeps its
+    precision (float64 stays float64 under jax's 64-bit mode), anything else
+    becomes jax's default float."""
+    arr = jnp.asarray(a)
+    return arr if jnp.issubdtype(arr.dtype, jnp.floating) else arr.astype(jnp.array(0.0).dtype)
+
+
 def energy_test(
     x: ArrayLike,
     y: ArrayLike,
@@ -639,20 +672,25 @@ def energy_test_jax(
     overfit : bool
         Only with ``two_tailed``: the statistic lies in the lower tail of the
         permutation null at level ``alpha``.
+
+    Notes
+    -----
+    Computed in float32, or in float64 when jax's 64-bit mode is on and the
+    inputs are float64 (:func:`_jax_cdist_sq`).
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
     if two_tailed:
         _warn_if_flag_cannot_fire(permutations, alpha)
-    x = jnp.asarray(x, dtype=jnp.float32)
-    y = jnp.asarray(y, dtype=jnp.float32)
+    x = _as_jax_float(x)
+    y = _as_jax_float(y)
     if x.ndim < 2 or y.ndim < 2:
         raise ValueError(f"x and y must be at least 2D (N, D), not {x.shape} and {y.shape}")
     if x.shape[1:] != y.shape[1:]:
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
     scale = _check_scale(scale, x.shape[1])
     if scale is not None:
-        scale = jnp.asarray(scale, dtype=jnp.float32)
+        scale = jnp.asarray(scale, dtype=x.dtype)
         x = x * scale
         y = y * scale
 
@@ -943,6 +981,11 @@ class EnergyLoss:
     that take the fixed inputs as arguments, so they compile once per input
     shapes and scatter function, not once per instance or call.
 
+    The inputs are cast to their own floating dtype, so the loss computes in
+    float32 unless jax's 64-bit mode is on and the observed data are float64
+    (:func:`_jax_cdist_sq` describes the float32 resolution and the route to
+    float64).
+
     Parameters
     ----------
     func_x2y_jax : callable
@@ -994,20 +1037,22 @@ class EnergyLoss:
 
         rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
         self.func_x2y_jax = func_x2y_jax
+        obs_2d = _as_jax_float(np.stack([np.asarray(x_obs), np.asarray(y_obs)], axis=1))
+        eps_dtype = obs_2d.dtype
+        # the draws are taken in float64 and cast, so a float32 design is the
+        # same draw whether or not jax's 64-bit mode is on
+        eps = (rng.standard_normal(len(x_gen)).astype(eps_dtype) for _ in range(2))
         self._inputs = (
-            jnp.stack(
-                [jnp.asarray(x_obs, dtype=jnp.float32), jnp.asarray(y_obs, dtype=jnp.float32)],
-                axis=1,
-            ),
-            jnp.asarray(x_gen, dtype=jnp.float32),
-            jnp.asarray(x_obs_gen, dtype=jnp.float32),
-            jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32),
-            jnp.asarray(rng.standard_normal(len(x_gen)), dtype=jnp.float32),
-            jnp.asarray(y_kdt, dtype=jnp.float32),
-            jnp.asarray(y_err_kdt, dtype=jnp.float32),
+            obs_2d,
+            _as_jax_float(x_gen),
+            _as_jax_float(x_obs_gen),
+            _as_jax_float(next(eps)),
+            _as_jax_float(next(eps)),
+            _as_jax_float(y_kdt),
+            _as_jax_float(y_err_kdt),
             y_min,
             y_max,
-            jnp.asarray(np.mean(y_kdt), dtype=jnp.float32),
+            _as_jax_float(np.mean(y_kdt).astype(eps_dtype)),
         )
 
     def __call__(self, params: jax.Array) -> jax.Array:

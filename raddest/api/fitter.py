@@ -103,6 +103,14 @@ class EnergyConfidenceSet(NamedTuple):
     empty: bool
 
 
+def _as_jax_float(a: ArrayLike) -> jax.Array:
+    """``a`` as a jax array in its own floating dtype (float64 inputs stay
+    float64 under jax's 64-bit mode); non-float input becomes jax's default
+    float."""
+    arr = jnp.asarray(a)
+    return arr if jnp.issubdtype(arr.dtype, jnp.floating) else arr.astype(float)
+
+
 class RegressorBase:
     """Common base: holds the two axis flows and the conditional generator."""
 
@@ -1608,7 +1616,7 @@ class RegressorEnergyGrad(RegressorBase):
             values, grads = zip(*(loss.value_and_grad(params) for loss in losses))
             return jnp.mean(jnp.stack(values), axis=0), jnp.mean(jnp.stack(grads), axis=0)
 
-        params = jnp.asarray(params_0, dtype=jnp.float32)
+        params = _as_jax_float(params_0)
         if optimizer is None:
             optimizer = optax.adam(lr)
         opt_state = optimizer.init(params)
@@ -1754,7 +1762,7 @@ class RegressorEnergyGrad(RegressorBase):
             y_range=y_range,
             y_err_range=y_err_range,
         )
-        params = jnp.asarray(params, dtype=jnp.float32)
+        params = _as_jax_float(params)
         scores = [loss.scores(params) for loss in losses]
         return assemble_sandwich(
             [loss.hessian(params) for loss in losses],

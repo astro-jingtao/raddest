@@ -1,6 +1,9 @@
 import itertools
 import json
 import os
+import subprocess
+import sys
+import textwrap
 import warnings
 
 import jax
@@ -392,6 +395,61 @@ class TestPermutationResolution:
                 1 / 20,
                 True,
             )
+
+
+class TestFloat64Route:
+    """The jax energy paths compute in float32 by default and follow the
+    inputs' dtype under jax's 64-bit mode."""
+
+    def test_float32_by_default(self):
+        # the suite runs with jax's 64-bit mode off: float64 input is
+        # computed in float32 and the squared-norm identity cancels for the
+        # near-coincident pair (30, 30) / (30.01, 30.01)
+        assert not jax.config.jax_enable_x64
+        assert energy._as_jax_float(np.zeros(3)).dtype == np.float32
+        assert energy._as_jax_float(np.zeros(3, dtype=np.int64)).dtype == np.float32
+        sq = energy._jax_cdist_sq(jnp.asarray([[30.0, 30.0]]), jnp.asarray([[30.01, 30.01]]))
+        assert sq.dtype == np.float32
+        assert float(sq[0, 0]) != pytest.approx(2e-4, rel=1e-3)
+
+    def test_x64_mode_computes_in_float64(self):
+        # jax's 64-bit mode must be on before jax is imported, so the check
+        # runs in a fresh interpreter (on CPU: this process holds the GPU)
+        script = textwrap.dedent(
+            """
+            import numpy as np
+            from scipy.spatial.distance import cdist
+            from raddest.reg.energy import EnergyLoss, _jax_cdist_sq, energy_test_jax
+            import jax.numpy as jnp
+            sq = _jax_cdist_sq(jnp.asarray([[30.0, 30.0]]), jnp.asarray([[30.01, 30.01]]))
+            assert sq.dtype == np.float64 and abs(float(sq[0, 0]) / 2e-4 - 1) < 1e-9
+            rng = np.random.default_rng(0)
+            x, y = rng.normal(size=(50, 2)), rng.normal(size=(60, 2)) + 0.5
+            stat, p = energy_test_jax(x, y, permutations=50, seed=0)
+            z = np.concatenate([x, y]); d = cdist(z, z); nx = 50
+            ref = 2 * d[:nx, nx:].mean() - d[:nx, :nx].mean() - d[nx:, nx:].mean()
+            assert abs(stat / ref - 1) < 1e-10
+            loss = EnergyLoss(
+                func_x2y_jax=lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                x_obs=x[:, 0], y_obs=x[:, 1], x_gen=y[:, 0], x_obs_gen=y[:, 0],
+                y_kdt=y[:, 1], y_err_kdt=np.full(60, 0.1), seed=0,
+            )
+            value, grad = loss.value_and_grad(jnp.asarray([1.0, 0.5, 0.1]))
+            assert value.dtype == jnp.float64 and np.all(np.isfinite(grad))
+            print("ok")
+            """
+        )
+        env = {**os.environ, "JAX_ENABLE_X64": "1", "JAX_PLATFORMS": "cpu"}
+        run = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        assert run.returncode == 0, run.stderr
+        assert "ok" in run.stdout
 
 
 class TestEnergyTestScale:
