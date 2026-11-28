@@ -356,12 +356,13 @@ def construct_ks_compare(
     the generator as keyword arguments; None leaves the generator's own
     default (the range of ``y_kdt``). Given ``seed``, the point's scatter and
     observation noise come from ``numpy.random.default_rng(seed)``; without
-    it they come from numpy's global RNG."""
+    it they come from numpy's global RNG and the generator is called without
+    an ``rng`` keyword."""
 
     def ks_compare(*params: ArrayLike, seed: int | None = None) -> tuple:
-        rng = np.random.default_rng(seed) if seed is not None else None
+        rng_kwargs = {} if seed is None else {"rng": np.random.default_rng(seed)}
         _, _, y_obs_gen = generator_cond(
-            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, rng=rng
+            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs
         )
 
         return ks2d2s(x_obs_gen, y_obs_gen, x_obs, y_obs)

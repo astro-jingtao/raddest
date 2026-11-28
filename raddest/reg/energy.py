@@ -601,7 +601,8 @@ def construct_energy_compare(
     safe to run inside joblib worker processes (no jax import). It accepts a
     keyword ``seed``: given, the point's scatter, observation noise, and
     permutations all come from ``numpy.random.default_rng(seed)``; without it
-    they come from numpy's global RNG and a fresh generator.
+    they come from numpy's global RNG and a fresh generator, and neither the
+    generator nor the test receives an ``rng`` keyword.
 
     Parameters
     ----------
@@ -646,18 +647,18 @@ def construct_energy_compare(
     x_obs_gen = np.asarray(x_obs_gen, dtype=float)
 
     def energy_compare(*params: float, seed: int | None = None) -> tuple[float, float]:
-        rng = np.random.default_rng(seed) if seed is not None else None
+        rng_kwargs = {} if seed is None else {"rng": np.random.default_rng(seed)}
         _, _, y_obs_gen = generator_cond(
-            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, rng=rng
+            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs
         )
         gen = np.stack([x_obs_gen, np.asarray(y_obs_gen, dtype=float)], axis=1)
         return energy_test(
             gen,
             obs,
             permutations=permutations,
-            rng=rng,
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
+            **rng_kwargs,
         )
 
     return energy_compare
