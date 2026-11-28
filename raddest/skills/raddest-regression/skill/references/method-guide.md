@@ -1,8 +1,6 @@
 # Method Guide — worked recipes per fitting family
 
-Read when writing actual fitting code. Each section is a complete, minimal
-call sequence; the classes come from `raddest.api.fitter` and
-`raddest.api.flowvi`, the transfer from `raddest.transfer`.
+Read when writing actual fitting code. Each section is a complete, minimal call sequence; the classes come from `raddest.api.fitter` and `raddest.api.flowvi`, the transfer from `raddest.transfer`.
 
 ## 1. Flow fitting preamble (every family)
 
@@ -39,10 +37,7 @@ xflow = fit_flow(x_obs, x_err)
 yflow = fit_flow(y_obs, y_err)
 ```
 
-`NegLogPlus` maps a strictly positive variable to an unbounded one; use it
-whenever the quantity is positive (fluxes, masses, radii). Omit `transfer`
-for variables that can be negative. Raise `n_train` until the flow's own
-KS check (`flow.ks_test(v_obs, v_err, 10000)`) no longer rejects.
+`NegLogPlus` maps a strictly positive variable to an unbounded one; use it whenever the quantity is positive (fluxes, masses, radii). Omit `transfer` for variables that can be negative. Raise `n_train` until the flow's own KS check (`flow.ks_test(v_obs, v_err, 10000)`) no longer rejects.
 
 ## 2. ML likelihood family
 
@@ -59,16 +54,9 @@ params_ml, params_std, cov = regressor.fit(
 )
 ```
 
-`fit` runs gradient ascent on the exact likelihood (Gauss-Hermite
-integration over the error convolution) and returns the ML parameters,
-their std from the inverse Hessian, and the covariance. Start `sig` (last
-element) positive; bad starts mostly manifest as slow convergence — check
-`verbose=True` output.
+`fit` runs gradient ascent on the exact likelihood (Gauss-Hermite integration over the error convolution) and returns the ML parameters, their std from the inverse Hessian, and the covariance. Start `sig` (last element) positive; bad starts mostly manifest as slow convergence — check `verbose=True` output.
 
-Piecewise variant: `PiecewiseLogLinearML(xflow, yflow, n_piece)` with
-parameter layout `(b0, x0, k_1..k_n, dx_1..dx_{n-1}, sig)` — intercept and
-first breakpoint, per-piece slopes, breakpoint spacings (positive), and
-scatter.
+Piecewise variant: `PiecewiseLogLinearML(xflow, yflow, n_piece)` with parameter layout `(b0, x0, k_1..k_n, dx_1..dx_{n-1}, sig)` — intercept and first breakpoint, per-piece slopes, breakpoint spacings (positive), and scatter.
 
 ## 3. KS grid family
 
@@ -90,11 +78,7 @@ params_mean, params_std, res_arr = regressor.fit(
 )
 ```
 
-`res_arr` rows are `(k, b, sig, D, p)` — parameter values plus the KS
-statistic and p-value of that grid point. The zoom-in loop re-centers the
-grid on the p-weighted parameter mean; the returned `params_mean` /
-`params_std` summarize the final grid. Set `refine=False` to skip the final
-dense pass.
+`res_arr` rows are `(k, b, sig, D, p)` — parameter values plus the KS statistic and p-value of that grid point. The zoom-in loop re-centers the grid on the p-weighted parameter mean; the returned `params_mean` / `params_std` summarize the final grid. Set `refine=False` to skip the final dense pass.
 
 ## 4. Energy grid family
 
@@ -115,9 +99,7 @@ params_mean, params_std, res_arr = regressor.fit(
 )
 ```
 
-Same grid machinery as the KS family; each grid point's weight is the
-one-tailed permutation p-value of the two-sample energy distance between
-generated and observed 2D points. `res_arr` rows are `(k, b, sig, E, p)`.
+Same grid machinery as the KS family; each grid point's weight is the one-tailed permutation p-value of the two-sample energy distance between generated and observed 2D points. `res_arr` rows are `(k, b, sig, E, p)`.
 
 Read the p-values with their floor in mind: a permutation p-value cannot fall below `1 / (permutations + 1)`, so every grid point far from the optimum shares the same p and carries no information as a weight — the weights discriminate only inside the window around the optimum where p stays above the floor, and `params_std` is a width within that window, not a confidence interval. If the whole grid sits at the floor, widen nothing — the p-weighted mean is then just the grid's center; raise `permutations` or use the gradient fitter (next section), which minimizes the statistic itself and keeps its full discrimination.
 
@@ -139,38 +121,13 @@ params_hat, loss_history = regressor.fit(
 )
 ```
 
-The synthetic sample is generated differentiably from the parameters with a
-fixed sample: `seed=` (default 0) fixes every draw (flow samples, noise), so
-repeated fits are identical and the estimate targets a seed-specific value.
-The estimator's variance has a data part scaling as `1 / M` and a simulation
-part scaling as `1 / (n_seeds * N)`: with few data pass several `n_seeds`
-(independent synthetic samples whose losses are averaged; the cost per step
-grows linearly) or a large `N`. adam minimizes the energy distance to the
-observed sample. `loss_history` holds the averaged loss at every
-`check_per_step` steps — a flat tail means convergence, a constant high
-loss means a bad start or a too-small `N`.
+The synthetic sample is generated differentiably from the parameters with a fixed sample: `seed=` (default 0) fixes every draw (flow samples, noise), so repeated fits are identical and the estimate targets a seed-specific value. The estimator's variance has a data part scaling as `1 / M` and a simulation part scaling as `1 / (n_seeds * N)`: with few data pass several `n_seeds` (independent synthetic samples whose losses are averaged; the cost per step grows linearly) or a large `N`. adam minimizes the energy distance to the observed sample. `loss_history` holds the averaged loss at every `check_per_step` steps — a flat tail means convergence, a constant high loss means a bad start or a too-small `N`.
 
-Uncertainty of a gradient fit, by question. The covariance matrix:
-`regressor.covariance(x_obs, y_obs, params_hat)` — the two-sample sandwich
-covariance (`data` and `simulation` parts returned separately), evaluated
-at the estimate, tens of milliseconds. Marginal intervals by refitting:
-`regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` —
-`B` refits on resampled data with a fresh synthetic side each time
-(`'pairs'`: resample the observed pairs; `'parametric'`: new data from the
-fitted model); use the returned normal interval around the estimate, not a
-percentile interval read off the pairs replicates (they are centred on the
-dataset's pseudo-truth, one simulation standard error from the estimate).
-The joint confidence set with its degeneracies:
-`LogLinearEnergyPT(xflow, yflow).confidence_set(x_obs, y_obs, params_list,
-alpha=0.05)` — the energy permutation test inverted on a grid around the
-estimate; take the axis projections as marginal intervals, widen the grid
-where `censored` is set, and do not read a slice through the estimate as an
-interval.
+Uncertainty of a gradient fit, by question. The covariance matrix: `regressor.covariance(x_obs, y_obs, params_hat)` — the two-sample sandwich covariance (`data` and `simulation` parts returned separately), evaluated at the estimate, tens of milliseconds. Marginal intervals by refitting: `regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` — `B` refits on resampled data with a fresh synthetic side each time (`'pairs'`: resample the observed pairs; `'parametric'`: new data from the fitted model); use the returned normal interval around the estimate, not a percentile interval read off the pairs replicates (they are centred on the dataset's pseudo-truth, one simulation standard error from the estimate). The joint confidence set with its degeneracies: `LogLinearEnergyPT(xflow, yflow).confidence_set(x_obs, y_obs, params_list, alpha=0.05)` — the energy permutation test inverted on a grid around the estimate; take the axis projections as marginal intervals, widen the grid where `censored` is set, and do not read a slice through the estimate as an interval.
 
 ## 6. Evaluation
 
-Both tests compare a fresh synthetic sample generated at given parameters
-against the observed data:
+Both tests compare a fresh synthetic sample generated at given parameters against the observed data:
 
 ```python
 D, p = regressor.ks_test((k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000)
@@ -181,18 +138,8 @@ E, p, overfit = regressor.energy_test(
 
 `energy_test` is two-tailed by default: `p` is small both when the synthetic sample differs from the data and when it is too similar, and `overfit` is True when the statistic lies in the lower tail at level `alpha` (default 0.05) — a flag raised by parameters fitted to this same data with the energy distance, so a goodness-of-fit p-value at such parameters is not a verdict. The flag can only fire when `permutations >= 1 / alpha - 1` (19 at the default alpha); fewer permutations draw a warning, and `permutation_resolution(alpha=alpha)` gives the count for any level. Pass `two_tailed=False` for the one-tailed p-value alone. `energy_test` also accepts `M` (subsample size of the observed data) and `K` (repeat count, returning lists). Prefer comparing p-values between candidate parameter sets over reading one absolute p-value as verdict.
 
-The energy distance weights the features by their spread, so an axis that
-spans a wider range dominates the test — on `FlowVI.energy_test`'s
-`(x_obs, x_err)` plane the raw units test `x_obs` almost alone. `scale` (one
-positive multiplier per feature) rebalances them: `1 / std` of the pooled
-generated-and-observed sample gives every feature unit variance. Take the
-scale from the pooled sample (the test stays exact only then) and expect a
-common factor on all features to change nothing.
+The energy distance weights the features by their spread, so an axis that spans a wider range dominates the test — on `FlowVI.energy_test`'s `(x_obs, x_err)` plane the raw units test `x_obs` almost alone. `scale` (one positive multiplier per feature) rebalances them: `1 / std` of the pooled generated-and-observed sample gives every feature unit variance. Take the scale from the pooled sample (the test stays exact only then) and expect a common factor on all features to change nothing.
 
 ## 7. Ranges
 
-All regressor calls accept `x_range`, `x_err_range`, `y_range`,
-`y_err_range`; when None they default to the flows' fitted ranges. Pass
-explicit ranges when fitting on a subset region (for example excluding
-outliers below a flux cut) — otherwise the generator samples the full
-flow range and the comparison mixes regions.
+All regressor calls accept `x_range`, `x_err_range`, `y_range`, `y_err_range`; when None they default to the flows' fitted ranges. Pass explicit ranges when fitting on a subset region (for example excluding outliers below a flux cut) — otherwise the generator samples the full flow range and the comparison mixes regions.

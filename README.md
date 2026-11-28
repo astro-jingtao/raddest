@@ -4,8 +4,7 @@ The JAX-based Python implementation of the raddest (Regression for Astronomical 
 
 ## Installation
 
-It is recommended to use a Python virtual environment to install and run `raddest`.
-First, create a virtual environment:
+It is recommended to use a Python virtual environment to install and run `raddest`. First, create a virtual environment:
 
 ```bash
 conda create -n raddest python=3.9 matplotlib ipykernel
