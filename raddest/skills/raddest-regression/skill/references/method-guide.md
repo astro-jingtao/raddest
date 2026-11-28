@@ -119,18 +119,9 @@ Same grid machinery as the KS family; each grid point's weight is the
 one-tailed permutation p-value of the two-sample energy distance between
 generated and observed 2D points. `res_arr` rows are `(k, b, sig, E, p)`.
 
-Read the p-values with their floor in mind: a permutation p-value cannot
-fall below `1 / (permutations + 1)`, so every grid point far from the optimum
-shares the same p and carries no information as a weight — the weights
-discriminate only inside the window around the optimum where p stays above
-the floor, and `params_std` is a width within that window, not a confidence
-interval. If the whole grid sits at the floor, widen nothing — the
-p-weighted mean is then just the grid's center; raise `permutations` or use
-the gradient fitter (next section), which minimizes the statistic itself and
-keeps its full discrimination.
-The p-value resolution is `1 / (1 + permutations)`; each point costs
-O((N + M)^2 × permutations), so lower `N` or `permutations` first when the
-grid is large.
+Read the p-values with their floor in mind: a permutation p-value cannot fall below `1 / (permutations + 1)`, so every grid point far from the optimum shares the same p and carries no information as a weight — the weights discriminate only inside the window around the optimum where p stays above the floor, and `params_std` is a width within that window, not a confidence interval. If the whole grid sits at the floor, widen nothing — the p-weighted mean is then just the grid's center; raise `permutations` or use the gradient fitter (next section), which minimizes the statistic itself and keeps its full discrimination.
+
+The p-value resolution is `1 / (1 + permutations)`; each point costs O((N + M)^2 × permutations), so lower `N` or `permutations` first when the grid is large. `raddest.reg.energy.permutation_resolution` gives the floor and the spacing of the attainable p-values of any permutation count (`permutation_resolution(permutations)`), or the smallest count that can reject at a given level (`permutation_resolution(alpha=0.01)`; the same count in the one- and two-tailed modes, because the floor is the same).
 
 ## 5. Energy gradient family
 
@@ -188,16 +179,7 @@ E, p, overfit = regressor.energy_test(
 )
 ```
 
-`energy_test` is two-tailed by default: `p` is small both when the synthetic
-sample differs from the data and when it is too similar, and `overfit` is True
-when the statistic lies in the lower tail at level `alpha` (default 0.05) — a
-flag raised by parameters fitted to this same data with the energy distance,
-so a goodness-of-fit p-value at such parameters is not a verdict. The flag can
-only fire when `permutations >= 1 / alpha - 1` (19 at the default alpha);
-fewer permutations draw a warning. Pass `two_tailed=False` for the one-tailed
-p-value alone. `energy_test` also accepts `M` (subsample size of the observed
-data) and `K` (repeat count, returning lists). Prefer comparing p-values
-between candidate parameter sets over reading one absolute p-value as verdict.
+`energy_test` is two-tailed by default: `p` is small both when the synthetic sample differs from the data and when it is too similar, and `overfit` is True when the statistic lies in the lower tail at level `alpha` (default 0.05) — a flag raised by parameters fitted to this same data with the energy distance, so a goodness-of-fit p-value at such parameters is not a verdict. The flag can only fire when `permutations >= 1 / alpha - 1` (19 at the default alpha); fewer permutations draw a warning, and `permutation_resolution(alpha=alpha)` gives the count for any level. Pass `two_tailed=False` for the one-tailed p-value alone. `energy_test` also accepts `M` (subsample size of the observed data) and `K` (repeat count, returning lists). Prefer comparing p-values between candidate parameter sets over reading one absolute p-value as verdict.
 
 The energy distance weights the features by their spread, so an axis that
 spans a wider range dominates the test — on `FlowVI.energy_test`'s

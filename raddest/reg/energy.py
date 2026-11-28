@@ -266,6 +266,83 @@ def _energy_test_chunked(
     return test_stat, count_ge, count_le
 
 
+class PermutationResolution(NamedTuple):
+    """What a permutation count can decide, from :func:`permutation_resolution`:
+    the count, the smallest p-value it can return (``p_min``, also the
+    smallest level at which the test can reject), and the spacing ``step`` of
+    the attainable p-values near that floor."""
+
+    permutations: int
+    p_min: float
+    step: float
+
+
+def permutation_resolution(
+    permutations: int | None = None,
+    *,
+    alpha: float | None = None,
+    two_tailed: bool = False,
+) -> PermutationResolution:
+    """The p-value floor of the energy permutation test, in both directions.
+
+    Given ``permutations``, the smallest p-value the test can return is
+    ``p_min = 1 / (1 + permutations)`` — the smallest significance level at
+    which it can reject — and the attainable p-values near that floor are
+    spaced by ``step``: ``1 / (1 + permutations)`` one-tailed, where the
+    p-values are ``k / (1 + permutations)`` for ``k = 1 .. permutations + 1``;
+    ``2 / (1 + permutations)`` two-tailed, where the p-value doubles the
+    smaller tail count but not the ``+1``, so it takes only the odd numerators
+    ``1, 3, 5, ..`` (capped at ``1``).
+
+    Given ``alpha``, the smallest ``permutations`` with which the test can
+    reject at level ``alpha``, with the ``p_min`` and ``step`` of that count:
+    ``19`` at ``alpha = 0.05``, ``9`` at ``0.1``. The count is the same in both
+    modes because the floor is; a two-tailed test at that minimal count has
+    only one p-value below ``alpha + step``, so raise the count when the
+    p-values themselves are to be read, not only the reject/keep decision.
+    In two-tailed mode the count is also the one the overfit flag needs: the
+    flag fires on a lower-tail p-value, which has the same floor.
+
+    Parameters
+    ----------
+    permutations : int or None, optional
+        The permutation count to describe. Default is None.
+    alpha : float or None, optional
+        The significance level to reach; strictly between 0 and 1. Default is
+        None.
+    two_tailed : bool, optional
+        Describe the two-tailed p-value instead of the one-tailed one.
+        Default is False.
+
+    Returns
+    -------
+    PermutationResolution
+        ``(permutations, p_min, step)``; ``permutations`` is the given count,
+        or the smallest count reaching ``alpha``.
+
+    Raises
+    ------
+    ValueError
+        If not exactly one of ``permutations`` and ``alpha`` is given,
+        ``permutations`` is negative, or ``alpha`` is not strictly between 0
+        and 1.
+    """
+    if (permutations is None) == (alpha is None):
+        raise ValueError("give exactly one of permutations and alpha")
+    if alpha is not None:
+        if not 0 < alpha < 1:
+            raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+        permutations = max(0, math.ceil(1 / alpha) - 1)
+        while 1 / (1 + permutations) > alpha:
+            permutations += 1
+        while permutations > 0 and 1 / permutations <= alpha:
+            permutations -= 1
+    elif permutations < 0:
+        raise ValueError(f"permutations must be non-negative, not {permutations}")
+    p_min = 1 / (1 + permutations)
+    return PermutationResolution(int(permutations), p_min, (2 if two_tailed else 1) * p_min)
+
+
 def _assemble_pvalue(
     test_stat: float,
     count_ge: int,
@@ -281,29 +358,32 @@ def _assemble_pvalue(
     ``(1 + min(2 min(count_ge, count_le), permutations)) / (1 + permutations)``,
     plus the overfit flag: the observed statistic lies in the lower tail of
     the permutation null at level ``alpha``, i.e. the lower-tail p-value
-    ``(1 + count_le) / (1 + permutations)`` is at most ``alpha``.
-
-    The lower-tail p-value cannot fall below ``1 / (1 + permutations)``, so
-    the flag needs ``permutations >= 1 / alpha - 1`` to be able to fire at
-    all; fewer permutations draw a warning (the flag is then always False).
+    ``(1 + count_le) / (1 + permutations)`` is at most ``alpha``. Below
+    ``permutation_resolution(alpha=alpha).permutations`` the flag is always
+    False; the public tests warn there (:func:`_warn_if_flag_cannot_fire`).
     """
     if not two_tailed:
         return float(test_stat), (1 + count_ge) / (1 + permutations)
-    if 1 / (1 + permutations) > alpha:
-        min_permutations = math.ceil(1 / alpha - 1)
-        if 1 / (1 + min_permutations) > alpha:
-            min_permutations += 1
-        warnings.warn(
-            f"permutations={permutations} cannot raise the overfit flag at "
-            f"alpha={alpha}: the smallest lower-tail p-value is "
-            f"1 / (1 + permutations) = {1 / (1 + permutations):.3g} > alpha. "
-            f"Use permutations >= {min_permutations}.",
-            stacklevel=3,
-        )
     q = min(2 * min(count_ge, count_le), permutations)
     p_value = (1 + q) / (1 + permutations)
     overfit = (1 + count_le) / (1 + permutations) <= alpha
     return float(test_stat), float(p_value), bool(overfit)
+
+
+def _warn_if_flag_cannot_fire(permutations: int, alpha: float) -> None:
+    """UserWarning when the overfit flag cannot fire at ``alpha``: the
+    lower-tail p-value is bounded below by ``1 / (1 + permutations)``, so
+    fewer than ``permutation_resolution(alpha=alpha).permutations``
+    permutations keep the flag False whatever the samples."""
+    needed = permutation_resolution(alpha=alpha).permutations
+    if permutations < needed:
+        warnings.warn(
+            f"permutations={permutations} cannot raise the overfit flag at "
+            f"alpha={alpha}: the smallest lower-tail p-value is "
+            f"1 / (1 + permutations) = {1 / (1 + permutations):.3g} > alpha. "
+            f"Use permutations >= {needed} (permutation_resolution gives the count).",
+            stacklevel=3,
+        )
 
 
 def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:
@@ -367,8 +447,11 @@ def energy_test(
     y : array_like
         Second sample, shape ``(M, D)``; ``D`` must match ``x``.
     permutations : int, optional
-        Number of permutations. The p-value resolution is ``1 / (1 +
-        permutations)``. Default is 200.
+        Number of permutations. The smallest p-value is ``1 / (1 +
+        permutations)`` (0.005 at the default); :func:`permutation_resolution`
+        gives the floor and the spacing of the attainable p-values for any
+        count, and the smallest count reaching a given ``alpha``. Default is
+        200.
     rng : numpy.random.Generator, optional
         Generator used for the permutations. A fresh default generator is used
         when None. Default is None.
@@ -395,7 +478,8 @@ def energy_test(
     alpha : float, optional
         Lower-tail level of the overfit flag (two-tailed mode only). The
         flag needs ``permutations >= 1 / alpha - 1`` (19 at the default
-        alpha); fewer permutations draw a UserWarning and the flag stays
+        alpha; :func:`permutation_resolution` gives the count for any
+        ``alpha``); fewer permutations draw a UserWarning and the flag stays
         False. Default is 0.05.
 
     Returns
@@ -423,6 +507,8 @@ def energy_test(
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+    if two_tailed:
+        _warn_if_flag_cannot_fire(permutations, alpha)
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     if x.ndim < 2 or y.ndim < 2:
@@ -528,7 +614,9 @@ def energy_test_jax(
     y : array_like
         Second sample, shape ``(M, D)``; ``D`` must match ``x``.
     permutations : int, optional
-        Number of permutations. Default is 200.
+        Number of permutations; the p-value floor is ``1 / (1 + permutations)``
+        as in :func:`energy_test` (:func:`permutation_resolution`). Default is
+        200.
     seed : int, optional
         Seed of the permutation draws. Default is 0.
     scale : array_like or None, optional
@@ -554,6 +642,8 @@ def energy_test_jax(
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+    if two_tailed:
+        _warn_if_flag_cannot_fire(permutations, alpha)
     x = jnp.asarray(x, dtype=jnp.float32)
     y = jnp.asarray(y, dtype=jnp.float32)
     if x.ndim < 2 or y.ndim < 2:

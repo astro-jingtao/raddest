@@ -14,6 +14,7 @@ from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond
 from raddest.reg.energy import (
     EnergyLoss,
+    _assemble_pvalue,
     _energy_distance_u_jax,
     _masked_energy_stats_numpy,
     construct_energy_compare,
@@ -24,6 +25,7 @@ from raddest.reg.energy import (
     energy_test,
     energy_test_jax,
     match_y_err_jax,
+    permutation_resolution,
 )
 
 # Tolerances calibrated above the measured float32 noise floor of the
@@ -306,6 +308,90 @@ class TestEnergyTestTwoTailed:
             y = rng.normal(size=(100, 2))
             flagged += energy_test(x, y, permutations=99, rng=rng, two_tailed=True)[2]
         assert 0 <= flagged <= 12
+
+
+class TestPermutationResolution:
+    """``permutation_resolution``: the p-value floor and step of a permutation
+    count, and the smallest count reaching a level, against the test itself."""
+
+    def test_given_permutations(self):
+        one = permutation_resolution(200)
+        assert one.permutations == 200
+        assert one.p_min == pytest.approx(1 / 201)
+        assert one.step == pytest.approx(1 / 201)
+        two = permutation_resolution(200, two_tailed=True)
+        assert two.p_min == pytest.approx(1 / 201)
+        assert two.step == pytest.approx(2 / 201)
+        assert permutation_resolution(0).p_min == 1.0
+
+    @pytest.mark.parametrize(
+        ("alpha", "count"), [(0.05, 19), (0.1, 9), (0.02, 49), (0.5, 1), (0.999, 1), (1e-3, 999)]
+    )
+    def test_given_alpha(self, alpha, count):
+        res = permutation_resolution(alpha=alpha)
+        assert res.permutations == count
+        assert res.p_min <= alpha
+        if count > 0:
+            # one permutation fewer cannot reach alpha
+            assert 1 / count > alpha
+
+    def test_alpha_count_is_the_same_in_both_modes(self):
+        one = permutation_resolution(alpha=0.05)
+        two = permutation_resolution(alpha=0.05, two_tailed=True)
+        assert one.permutations == two.permutations == 19
+        assert two.p_min == pytest.approx(0.05)
+        assert two.step == pytest.approx(0.1)
+
+    def test_matches_the_attainable_p_values(self, monkeypatch):
+        x, y = make_samples(n_x=20, n_y=20)
+        P = 9
+        res_one = permutation_resolution(P)
+        res_two = permutation_resolution(P, two_tailed=True)
+        # observed above every permuted statistic: the smallest p-value
+        monkeypatch.setattr(energy, "_permuted_energy_stats", lambda *args: np.full(P, -1.0))
+        assert energy_test(x, y, permutations=P)[1] == pytest.approx(res_one.p_min)
+        assert energy_test(x, y, permutations=P, two_tailed=True)[1] == pytest.approx(res_two.p_min)
+        # one permuted statistic at or above the observed: one-tailed p moves
+        # by its step, two-tailed by twice the tail count = its step
+        monkeypatch.setattr(energy, "_permuted_energy_stats", lambda *args: np.r_[-1.0, 5.0])
+        assert energy_test(x, y, permutations=2)[1] == pytest.approx(
+            permutation_resolution(2).p_min + permutation_resolution(2).step
+        )
+        assert energy_test(x, y, permutations=2, two_tailed=True)[1] == pytest.approx(
+            permutation_resolution(2, two_tailed=True).p_min
+            + permutation_resolution(2, two_tailed=True).step
+        )
+
+    def test_input_validation(self):
+        with pytest.raises(ValueError, match="exactly one"):
+            permutation_resolution()
+        with pytest.raises(ValueError, match="exactly one"):
+            permutation_resolution(10, alpha=0.05)
+        with pytest.raises(ValueError, match="alpha"):
+            permutation_resolution(alpha=1.0)
+        with pytest.raises(ValueError, match="alpha"):
+            permutation_resolution(alpha=0.0)
+        with pytest.raises(ValueError, match="non-negative"):
+            permutation_resolution(-1)
+
+    def test_pvalue_assembly_does_not_check_the_count(self):
+        # the requirement on permutations is checked by the public tests, not
+        # by the p-value formula: with too few permutations the flag is False
+        # and no warning comes from the assembly itself
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            # every permuted statistic above the observed one (count_ge = P,
+            # count_le = 0): the deepest lower tail the count allows
+            assert _assemble_pvalue(0.0, 18, 0, permutations=18, two_tailed=True, alpha=0.05) == (
+                0.0,
+                1 / 19,
+                False,
+            )
+            assert _assemble_pvalue(0.0, 19, 0, permutations=19, two_tailed=True, alpha=0.05) == (
+                0.0,
+                1 / 20,
+                True,
+            )
 
 
 class TestEnergyTestScale:
