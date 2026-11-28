@@ -397,6 +397,41 @@ class TestPermutationResolution:
             )
 
 
+class TestFreshSeedsByDefault:
+    """``seed=None`` (the default) draws fresh randomness on every use."""
+
+    def test_energy_test_jax_default_seed_is_fresh(self):
+        x, y = make_samples(n_x=60, n_y=60)
+        stat_a, p_a = energy_test_jax(x, y, permutations=50)
+        stat_b, p_b = energy_test_jax(x, y, permutations=50)
+        assert stat_a == stat_b  # the statistic does not depend on the seed
+        assert p_a != p_b or p_a in (1 / 51, 1.0)  # identical only at the ends
+        stat_c, p_c = energy_test_jax(x, y, permutations=50, seed=0)
+        stat_d, p_d = energy_test_jax(x, y, permutations=50, seed=0)
+        assert (stat_c, p_c) == (stat_d, p_d)
+
+    def test_jax_grid_compare_default_seed_is_fresh(self):
+        x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = make_energy_grid_inputs()
+        params = np.array([[3.0, 1.0, 0.6]])
+
+        def make():
+            return construct_energy_compare_jax(
+                lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                permutations=20,
+            )
+
+        assert make()(params)[0, 0] != make()(params)[0, 0]
+        # within one closure the draw is fixed for its lifetime
+        compare = make()
+        np.testing.assert_array_equal(compare(params), compare(params))
+
+
 class TestFloat64Route:
     """The jax energy paths compute in float32 by default and follow the
     inputs' dtype under jax's 64-bit mode."""
@@ -468,7 +503,7 @@ class TestEnergyTestScale:
             with pytest.raises(ValueError, match="scale"):
                 energy_test(x, y, permutations=20, scale=bad)
             with pytest.raises(ValueError, match="scale"):
-                energy_test_jax(x, y, permutations=20, scale=bad)
+                energy_test_jax(x, y, permutations=20, scale=bad, seed=0)
 
     def test_unit_scale_is_identity_and_a_uniform_scale_keeps_the_p_value(self):
         x, y = make_samples(n_x=300, n_y=300, shift=0.3)
@@ -597,18 +632,18 @@ class TestEnergyTestJax:
     def test_statistic_matches_numpy(self):
         x, y = make_samples(shift=0.3)
         stat_np, _ = energy_test(x, y, permutations=5, rng=np.random.default_rng(0))
-        stat_jax, _ = energy_test_jax(x, y, permutations=5)
+        stat_jax, _ = energy_test_jax(x, y, permutations=5, seed=0)
         assert stat_jax == pytest.approx(stat_np, rel=RTOL_JAX, abs=1e-4)
         assert stat_jax == pytest.approx(energy_distance_numpy(x, y), rel=RTOL_JAX, abs=1e-4)
 
     def test_same_distribution_gives_large_p(self):
         x, y = make_samples(n_x=300, n_y=300)
-        _, p = energy_test_jax(x, y, permutations=200)
+        _, p = energy_test_jax(x, y, permutations=200, seed=0)
         assert p > 0.05
 
     def test_shifted_distribution_gives_smallest_p(self):
         x, y = make_samples(n_x=300, n_y=300, shift=1.0)
-        _, p = energy_test_jax(x, y, permutations=200)
+        _, p = energy_test_jax(x, y, permutations=200, seed=0)
         assert p == pytest.approx(1.0 / 201)
 
     def test_seed_reproducible_and_statistic_seed_independent(self):
@@ -621,14 +656,14 @@ class TestEnergyTestJax:
 
     def test_two_tailed_identical_samples_flag_overfit(self):
         x, _ = make_samples(n_x=120, n_y=120)
-        stat, p, overfit = energy_test_jax(x, x, permutations=200, two_tailed=True)
+        stat, p, overfit = energy_test_jax(x, x, permutations=200, two_tailed=True, seed=0)
         assert stat == pytest.approx(0.0, abs=1e-4)
         assert p == pytest.approx(1 / 201)
         assert overfit is True
 
     def test_two_tailed_shifted_and_null(self):
         x, y = make_samples(n_x=300, n_y=300, shift=1.0)
-        _, p, overfit = energy_test_jax(x, y, permutations=200, two_tailed=True)
+        _, p, overfit = energy_test_jax(x, y, permutations=200, two_tailed=True, seed=0)
         assert p == pytest.approx(1 / 201)
         assert overfit is False
         x, y = make_samples(n_x=300, n_y=300)
@@ -642,21 +677,21 @@ class TestEnergyTestJax:
     def test_two_tailed_alpha_validated(self):
         x, y = make_samples(n_x=20, n_y=20)
         with pytest.raises(ValueError, match="alpha"):
-            energy_test_jax(x, y, two_tailed=True, alpha=0.0)
+            energy_test_jax(x, y, two_tailed=True, alpha=0.0, seed=0)
 
     def test_two_tailed_too_few_permutations_warns(self):
         x, y = make_samples(n_x=20, n_y=20)
         with pytest.warns(UserWarning, match="permutations=18"):
-            energy_test_jax(x, y, permutations=18, two_tailed=True)
+            energy_test_jax(x, y, permutations=18, two_tailed=True, seed=0)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            energy_test_jax(x, y, permutations=19, two_tailed=True)
+            energy_test_jax(x, y, permutations=19, two_tailed=True, seed=0)
 
     def test_input_validation(self):
         with pytest.raises(ValueError, match="at least 2D"):
-            energy_test_jax(np.zeros(10), np.zeros((10, 2)))
+            energy_test_jax(np.zeros(10), np.zeros((10, 2)), seed=0)
         with pytest.raises(ValueError, match="feature shape"):
-            energy_test_jax(np.zeros((10, 2)), np.zeros((10, 3)))
+            energy_test_jax(np.zeros((10, 2)), np.zeros((10, 3)), seed=0)
 
 
 class TestJaxNumpyBackendParity:
@@ -671,7 +706,7 @@ class TestJaxNumpyBackendParity:
     def test_identical_samples_zero_statistic_and_unit_p(self):
         x, _ = make_samples(n_x=120, n_y=120)
         stat_np, p_np = energy_test(x, x, permutations=50, rng=np.random.default_rng(0))
-        stat_jax, p_jax = energy_test_jax(x, x, permutations=50)
+        stat_jax, p_jax = energy_test_jax(x, x, permutations=50, seed=0)
         assert stat_np == pytest.approx(0.0, abs=1e-12)
         assert stat_jax == pytest.approx(0.0, abs=1e-4)
         assert p_np == pytest.approx(1.0)
@@ -680,7 +715,7 @@ class TestJaxNumpyBackendParity:
     def test_shifted_samples_minimal_p_on_both(self):
         x, y = make_samples(n_x=300, n_y=300, shift=1.0)
         stat_np, p_np = energy_test(x, y, permutations=200, rng=np.random.default_rng(0))
-        stat_jax, p_jax = energy_test_jax(x, y, permutations=200)
+        stat_jax, p_jax = energy_test_jax(x, y, permutations=200, seed=0)
         assert p_np == pytest.approx(1.0 / 201)
         assert p_jax == pytest.approx(1.0 / 201)
         assert stat_jax == pytest.approx(stat_np, rel=RTOL_JAX, abs=1e-4)
@@ -699,7 +734,7 @@ class TestJaxNumpyBackendParity:
         # asymmetric splits exercise the mask quadratic form at nx != n/2
         x, y = make_samples(n_x=n_x, n_y=n_y, shift=0.3)
         stat_np, _ = energy_test(x, y, permutations=20, rng=np.random.default_rng(0))
-        stat_jax, _ = energy_test_jax(x, y, permutations=20)
+        stat_jax, _ = energy_test_jax(x, y, permutations=20, seed=0)
         assert stat_jax == pytest.approx(stat_np, rel=RTOL_JAX, abs=1e-4)
 
 
@@ -835,6 +870,7 @@ class TestConstructEnergyCompareJax:
             y_kdt=y_kdt,
             y_err_kdt=y_err_kdt,
             permutations=50,
+            seed=0,
         )
         params = np.array([[3.0, 1.0, 0.6], [5.0, 1.0, 0.6]])
         stat_good, p_good = compare(params[[0]])[0]
@@ -853,6 +889,7 @@ class TestConstructEnergyCompareJax:
             y_kdt=y_kdt,
             y_err_kdt=y_err_kdt,
             permutations=20,
+            seed=0,
         )
         grid = np.array(list(itertools.product([2.8, 3.0, 3.2], [0.5, 1.0], [0.3, 0.6])))
         res = compare(grid)
@@ -870,6 +907,7 @@ class TestConstructEnergyCompareJax:
             y_kdt=y_kdt,
             y_err_kdt=y_err_kdt,
             permutations=20,
+            seed=0,
         )
         with pytest.raises(ValueError, match="must be 2D"):
             compare(np.array([3.0, 1.0, 0.6]))

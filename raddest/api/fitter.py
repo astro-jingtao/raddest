@@ -60,6 +60,7 @@ from raddest.reg.func_jax import (
 )
 from raddest.reg.map import get_w_add_lognorm, get_xyw_trans
 from raddest.reg.mock import (
+    fresh_seed,
     gen_xy_obs_prepare,
     linear_scatter,
     loglinear_scatter,
@@ -1526,7 +1527,7 @@ class RegressorEnergyGrad(RegressorBase):
         atol: float = 1e-4,
         rtol: float = 1e-4,
         check_per_step: int = 100,
-        seed: int | np.random.Generator = 0,
+        seed: int | np.random.Generator | None = None,
         n_seeds: int = 1,
         optimizer: optax.GradientTransformation | None = None,
         verbose: bool = False,
@@ -1561,10 +1562,15 @@ class RegressorEnergyGrad(RegressorBase):
             Default is 1e-4.
         check_per_step : int, optional
             The convergence check runs every this many steps. Default is 100.
-        seed : int or numpy.random.Generator, optional
+        seed : int, numpy.random.Generator or None, optional
             Seed of the whole synthetic side of every design: the two flow
             draws with their observation noise, the scatter, and the y
-            observation noise. Default is 0.
+            observation noise. None (default) draws fresh randomness, so two
+            default fits differ; a Generator is consumed for one int seed.
+            The effective seed is stored as ``fit_seed_``: a default fit is
+            not reproducible afterwards unless ``fit_seed_`` is kept, and
+            :meth:`covariance` reuses it so that the sandwich is evaluated on
+            the fitting design.
         n_seeds : int, optional
             Number of independent synthetic designs (each drawn from
             ``seed``) whose energy losses are averaged. The simulation part
@@ -1593,7 +1599,61 @@ class RegressorEnergyGrad(RegressorBase):
             Fitted parameters.
         loss_history : ndarray
             The averaged loss recorded at every convergence check.
+
+        Attributes
+        ----------
+        fit_seed_ : int
+            The effective seed of this fit (a fresh draw when ``seed`` was
+            None), for :meth:`covariance` and for reproducing the fit.
         """
+        if seed is None:
+            seed = fresh_seed()
+        elif isinstance(seed, np.random.Generator):
+            seed = int(seed.integers(0, 2**32))
+        self.fit_seed_ = seed
+        return self._fit(
+            x_obs,
+            y_obs,
+            params_0,
+            N=N,
+            lr=lr,
+            n_step=n_step,
+            atol=atol,
+            rtol=rtol,
+            check_per_step=check_per_step,
+            seed=seed,
+            n_seeds=n_seeds,
+            optimizer=optimizer,
+            verbose=verbose,
+            x_range=x_range,
+            x_err_range=x_err_range,
+            y_range=y_range,
+            y_err_range=y_err_range,
+        )
+
+    def _fit(
+        self,
+        x_obs: ArrayLike,
+        y_obs: ArrayLike,
+        params_0: ArrayLike,
+        *,
+        N: int,
+        lr: float,
+        n_step: int,
+        atol: float,
+        rtol: float,
+        check_per_step: int,
+        seed: int | np.random.Generator,
+        n_seeds: int,
+        optimizer: optax.GradientTransformation | None,
+        verbose: bool,
+        x_range: tuple[float, float] | None,
+        x_err_range: tuple[float, float] | None,
+        y_range: tuple[float, float] | None,
+        y_err_range: tuple[float, float] | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The optimization loop of :meth:`fit` on a resolved ``seed`` (the
+        refits of :meth:`bootstrap` call it directly, with a Generator)."""
         if n_seeds < 1:
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
 
@@ -1701,7 +1761,7 @@ class RegressorEnergyGrad(RegressorBase):
         params: ArrayLike,
         *,
         N: int = 1000,
-        seed: int | np.random.Generator = 0,
+        seed: int | np.random.Generator | None = None,
         n_seeds: int = 1,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
@@ -1731,10 +1791,17 @@ class RegressorEnergyGrad(RegressorBase):
             The fitted parameters.
         N : int, optional
             Number of synthetic points per design. Default is 1000.
-        seed : int or numpy.random.Generator, optional
-            Seed of the synthetic designs; the same ``seed``, ``N``, and
-            ``n_seeds`` as the fit evaluate the sandwich on the fitting
-            design. Default is 0.
+        seed : int, numpy.random.Generator or None, optional
+            Seed of the synthetic designs. None (the default) reuses
+            ``fit_seed_``, the seed of the last :meth:`fit` on this
+            regressor, so that the sandwich is evaluated on the fitting
+            design: the estimate is the realized minimum of that design's
+            loss, and one design-sd away from a design's own minimum its
+            curvature along the flat directions is systematically too small
+            (the sandwich then overestimates the variance by a median factor
+            of about 12 on the example mock). Pass the same ``N``,
+            ``n_seeds``, and ranges as the fit. Without a previous fit, None
+            draws fresh randomness. Default is None.
         n_seeds : int, optional
             Number of synthetic designs averaged, as in :meth:`fit`. Default
             is 1.
@@ -1749,6 +1816,8 @@ class RegressorEnergyGrad(RegressorBase):
         """
         if n_seeds < 1:
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
+        if seed is None:
+            seed = getattr(self, "fit_seed_", None)
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
         losses = self._build_losses(
@@ -1786,7 +1855,7 @@ class RegressorEnergyGrad(RegressorBase):
         rtol: float = 1e-4,
         check_per_step: int = 100,
         alpha: float = 0.05,
-        seed: int | np.random.Generator = 0,
+        seed: int | np.random.Generator | None = None,
         verbose: bool = False,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
@@ -1831,9 +1900,9 @@ class RegressorEnergyGrad(RegressorBase):
             The :meth:`fit` settings of every refit (same defaults).
         alpha : float, optional
             Two-sided level of the interval. Default is 0.05.
-        seed : int or numpy.random.Generator, optional
-            Seed of the replicate draws (data and synthetic sides). Default
-            is 0.
+        seed : int, numpy.random.Generator or None, optional
+            Seed of the replicate draws (data and synthetic sides); None
+            draws fresh randomness. Default is None.
         verbose : bool, optional
             Passed to the refits. Default is False.
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
@@ -1870,7 +1939,7 @@ class RegressorEnergyGrad(RegressorBase):
             else:
                 x_b, y_b, *_ = self.sample(params, m, seed=rng)
                 n_unique[b] = m
-            replicates[b], _ = self.fit(
+            replicates[b], _ = self._fit(
                 x_b,
                 y_b,
                 params,
@@ -1882,6 +1951,7 @@ class RegressorEnergyGrad(RegressorBase):
                 check_per_step=check_per_step,
                 seed=rng,
                 n_seeds=n_seeds,
+                optimizer=None,
                 verbose=verbose,
                 x_range=x_range,
                 x_err_range=x_err_range,
@@ -1937,10 +2007,11 @@ class RegressorEnergyPT(RegressorGrid):
         backend. Default is 'numpy'.
     gen_new_grid : str, optional
         Zoom-in grid regeneration scheme. Default is 'mean_std'.
-    seed : int, optional
-        Seed of the jax backend's noise draws and permutation masks; the
-        numpy backend's per-grid-point draws are seeded through
-        ``fit(seed=...)`` instead. Default is 0.
+    seed : int or None, optional
+        Seed of the jax backend's noise draws and permutation masks, fixed
+        at construction; None draws fresh randomness. The numpy backend's
+        per-grid-point draws are seeded through ``fit(seed=...)`` instead.
+        Default is None.
     """
 
     def __init__(
@@ -1957,7 +2028,7 @@ class RegressorEnergyPT(RegressorGrid):
         chunk_iter: int | None = None,
         backend: str = "numpy",
         gen_new_grid: str | Callable = "mean_std",
-        seed: int = 0,
+        seed: int | None = None,
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -2107,7 +2178,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         chunk_iter: int | None = None,
         backend: str = "numpy",
         gen_new_grid: str | Callable = "mean_std",
-        seed: int = 0,
+        seed: int | None = None,
     ) -> None:
         """Assembles the loglinear scatter pair with the energy strategy."""
 

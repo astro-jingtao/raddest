@@ -40,6 +40,8 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 
+from raddest.reg.mock import fresh_seed
+
 
 def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
     """Pairwise squared Euclidean distances between rows of ``x`` and ``y``.
@@ -626,7 +628,7 @@ def energy_test_jax(
     y: ArrayLike,
     *,
     permutations: int = 200,
-    seed: int = 0,
+    seed: int | None = None,
     scale: ArrayLike | None = None,
     two_tailed: bool = False,
     alpha: float = 0.05,
@@ -650,8 +652,9 @@ def energy_test_jax(
         Number of permutations; the p-value floor is ``1 / (1 + permutations)``
         as in :func:`energy_test` (:func:`permutation_resolution`). Default is
         200.
-    seed : int, optional
-        Seed of the permutation draws. Default is 0.
+    seed : int or None, optional
+        Seed of the permutation draws; None draws fresh randomness. Default
+        is None.
     scale : array_like or None, optional
         Per-feature multipliers applied to both samples before the distances,
         as in :func:`energy_test`. Default is None.
@@ -694,6 +697,8 @@ def energy_test_jax(
         x = x * scale
         y = y * scale
 
+    if seed is None:
+        seed = fresh_seed()
     test_stat, count_ge, count_le = _energy_test_jax_kernel(x, y, permutations, seed)
     return _assemble_pvalue(
         test_stat,
@@ -804,7 +809,7 @@ def construct_energy_compare_jax(
     y_min: float | None = None,
     y_max: float | None = None,
     permutations: int = 200,
-    seed: int = 0,
+    seed: int | None = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare function for grid-search energy fitting.
 
@@ -849,9 +854,10 @@ def construct_energy_compare_jax(
         None. Default is None.
     permutations : int, optional
         Number of permutations per grid point. Default is 200.
-    seed : int, optional
+    seed : int or None, optional
         Seed of the noise draws (a fresh block per grid point and per call)
-        and of the shared permutation masks. Default is 0.
+        and of the shared permutation masks; None draws fresh randomness,
+        fixed for the lifetime of the returned closure. Default is None.
 
     Returns
     -------
@@ -864,6 +870,8 @@ def construct_energy_compare_jax(
     if y_max is None:
         y_max = float(np.max(y_kdt))
 
+    if seed is None:
+        seed = fresh_seed()
     rng = np.random.default_rng(seed)
     n_gen = len(x_gen)
 
@@ -1011,8 +1019,8 @@ class EnergyLoss:
         Clip upper bound for the predicted y; the maximum of ``y_kdt`` when
         None. Default is None.
     seed : int, numpy.random.Generator or None, optional
-        Seed or generator for the two fixed unit-normal draws; 0 when the
-        default. Default is 0.
+        Seed or generator for the two fixed unit-normal draws; None draws
+        fresh randomness. Default is None.
     """
 
     def __init__(
@@ -1027,7 +1035,7 @@ class EnergyLoss:
         y_err_kdt: np.ndarray,
         y_min: float | None = None,
         y_max: float | None = None,
-        seed: int | np.random.Generator | None = 0,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
         """Resolve the clip bounds, draw the fixed noise, store the loss inputs."""
         if y_min is None:
@@ -1228,7 +1236,7 @@ def construct_energy_loss(
     y_err_kdt: np.ndarray,
     y_min: float | None = None,
     y_max: float | None = None,
-    seed: int | np.random.Generator | None = 0,
+    seed: int | np.random.Generator | None = None,
 ) -> EnergyLoss:
     """Build a differentiable energy-distance loss for gradient-based fitting.
 
@@ -1245,7 +1253,8 @@ def construct_energy_loss(
     respect to ``params`` are finite (differentiating the V-statistic
     :func:`energy_distance_jax` hits the zero self-distances on the diagonal
     of the distance matrix and yields NaN gradients). See :class:`EnergyLoss`
-    for the parameters and the ``value_and_grad`` companion.
+    for the parameters and the ``value_and_grad`` companion; ``seed`` draws
+    the two fixed unit-normal draws (None: fresh randomness).
     """
     return EnergyLoss(
         func_x2y_jax=func_x2y_jax,

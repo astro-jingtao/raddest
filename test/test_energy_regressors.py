@@ -70,7 +70,7 @@ def fitted_regressors():
     yflow = fit_tiny_flow(y_obs, y_err)
 
     regressor_pt = LogLinearEnergyPT(xflow, yflow, permutations=50)
-    regressor_pt_jax = LogLinearEnergyPT(xflow, yflow, permutations=50, backend="jax")
+    regressor_pt_jax = LogLinearEnergyPT(xflow, yflow, permutations=50, backend="jax", seed=0)
     regressor_grad = LogLinearEnergyGrad(xflow, yflow)
     return regressor_pt, regressor_pt_jax, regressor_grad, x_obs, x_err, y_obs, y_err
 
@@ -87,7 +87,14 @@ class TestLogLinearEnergyPT:
         ]
 
         params_mean, params_std, res_arr = regressor_pt.fit(
-            x_obs, y_obs, params_list=params_list, N=300, num_process=2, max_i=1, refine=False
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=2,
+            max_i=1,
+            refine=False,
+            seed=0,
         )
 
         assert res_arr.shape[1] == 5
@@ -148,6 +155,35 @@ class TestLogLinearEnergyPT:
         with pytest.raises(ValueError, match="n_seeds"):
             regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, n_seeds=0, **kw)
 
+    def test_default_seed_is_fresh_and_recorded(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"N": 200, "n_step": 300, "check_per_step": 100}
+        # no seed: two fits differ, and each records its effective seed
+        p_a, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        seed_a = regressor_grad.fit_seed_
+        assert isinstance(seed_a, int)
+        p_b, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        assert regressor_grad.fit_seed_ != seed_a
+        assert not np.allclose(p_a, p_b)
+        # the recorded seed reproduces the fit, and covariance reuses it by
+        # default: the default call is the one on the fitting design
+        p_a2, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=seed_a, **kw)
+        np.testing.assert_array_equal(p_a2, p_a)
+        sw_default = regressor_grad.covariance(x_obs, y_obs, p_a2, N=200)
+        sw_design = regressor_grad.covariance(x_obs, y_obs, p_a2, N=200, seed=seed_a)
+        np.testing.assert_array_equal(sw_default.cov, sw_design.cov)
+        sw_other = regressor_grad.covariance(x_obs, y_obs, p_a2, N=200, seed=seed_a + 1)
+        assert not np.allclose(sw_other.cov, sw_design.cov)
+        # a Generator is consumed for one int seed; the recorded seed
+        # reproduces that fit
+        p_g, _ = regressor_grad.fit(
+            x_obs, y_obs, [1.5, 0.0, 0.2], seed=np.random.default_rng(5), **kw
+        )
+        p_g2, _ = regressor_grad.fit(
+            x_obs, y_obs, [1.5, 0.0, 0.2], seed=regressor_grad.fit_seed_, **kw
+        )
+        np.testing.assert_array_equal(p_g2, p_g)
+
     def test_energy_test_weights_stay_one_tailed(self, fitted_regressors, monkeypatch):
         # the grid compare calls energy_test without the two-tailed option
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
@@ -187,7 +223,14 @@ class TestLogLinearEnergyPTJaxBackend:
         ]
 
         params_mean, params_std, res_arr = regressor_pt_jax.fit(
-            x_obs, y_obs, params_list=params_list, N=300, num_process=1, max_i=1, refine=False
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=1,
+            max_i=1,
+            refine=False,
+            seed=0,
         )
 
         assert res_arr.shape[1] == 5

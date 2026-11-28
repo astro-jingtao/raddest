@@ -31,6 +31,13 @@ def spawn_rngs(seed: int | np.random.Generator | None, n: int) -> list[np.random
     return [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(n)]
 
 
+def fresh_seed() -> int:
+    """A fresh int seed, drawn from a private generator so numpy's global RNG
+    is left untouched; the seed an entry point resolves ``seed=None`` to when
+    it must record or reuse it."""
+    return int(np.random.default_rng().integers(2**31 - 1))
+
+
 def gen_xy_obs_prepare(
     flowx: Flow,
     flowy: Flow,
