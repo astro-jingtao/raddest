@@ -427,6 +427,66 @@ def _check_scale(scale: ArrayLike | None, n_features: int) -> np.ndarray | None:
     return scale
 
 
+UNIT_VARIANCE = "unit_variance"
+
+
+def _is_preset(scale: ArrayLike | None) -> bool:
+    """True for the ``"unit_variance"`` preset, False for None or a numeric
+    vector; any other string raises."""
+    if not isinstance(scale, str):
+        return False
+    if scale != UNIT_VARIANCE:
+        raise ValueError(
+            f"scale must be None, a numeric vector, or '{UNIT_VARIANCE}', not {scale!r}"
+        )
+    return True
+
+
+def _resolve_scale(scale: ArrayLike | None, x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
+    """``scale`` of the tests resolved to a numeric vector: the preset
+    ``"unit_variance"`` is ``1 / std`` of every feature of the pooled sample
+    (permutation-invariant, so the test stays exact), None and a numeric
+    vector pass through :func:`_check_scale`."""
+    if _is_preset(scale):
+        pooled_std = np.std(np.concatenate([x, y], axis=0), axis=0)
+        if np.any(pooled_std == 0):
+            raise ValueError(
+                "a feature of the pooled sample has zero variance: "
+                f"'{UNIT_VARIANCE}' is undefined for it"
+            )
+        scale = 1.0 / pooled_std
+    return _check_scale(scale, x.shape[1])
+
+
+def _unit_variance(z: jax.Array) -> jax.Array:
+    """``z`` with every feature divided by its standard deviation."""
+    return z / jnp.std(z, axis=0)
+
+
+def _grid_scale(
+    scale: ArrayLike | None, x_obs: np.ndarray, y_obs: np.ndarray
+) -> Callable[[jax.Array], jax.Array]:
+    """``scale`` of :func:`construct_energy_compare_jax` as a function applied
+    to each grid point's pooled sample on the device: the identity for None,
+    ``_unit_variance`` for the preset (computed per grid point, since the
+    synthetic sample depends on the parameters), a fixed multiplication for a
+    numeric vector. The preset needs a spread in every feature of the
+    observed sample; with one, every grid point's pooled sample (the
+    synthetic sample joined to the observed one) has it too."""
+    if _is_preset(scale):
+        obs = np.stack([np.asarray(x_obs, dtype=float), np.asarray(y_obs, dtype=float)], axis=1)
+        if np.any(np.std(obs, axis=0) == 0):
+            raise ValueError(
+                "a feature of the observed sample has zero variance: the preset is undefined for it"
+            )
+        return _unit_variance
+    scale = _check_scale(scale, 2)
+    if scale is None:
+        return lambda z: z
+    scale_j = jnp.asarray(scale, dtype=jnp.float32)
+    return lambda z: z * scale_j
+
+
 def _as_jax_float(a: ArrayLike) -> jax.Array:
     """``a`` as a jax array in its own floating dtype: a float input keeps its
     precision (float64 stays float64 under jax's 64-bit mode), anything else
@@ -490,16 +550,17 @@ def energy_test(
     rng : numpy.random.Generator, optional
         Generator used for the permutations. A fresh default generator is used
         when None. Default is None.
-    scale : array_like or None, optional
+    scale : array_like, str or None, optional
         One positive multiplier per feature, shape ``(D,)``, applied to both
         samples before the distances; the returned statistic is the energy
-        distance of the rescaled points. A common factor on all features
-        leaves the p-value unchanged (the statistic and every permutation
-        scale together), so only the relative weights matter, and a scale
-        computed from the pooled sample (``1 / pooled.std(axis=0)`` gives
-        every feature unit variance) keeps the test exact because it is
-        itself permutation-invariant. None applies no scaling. Default is
-        None.
+        distance of the rescaled points. The preset ``"unit_variance"`` is
+        ``1 / std`` of every feature of the pooled sample, so each feature
+        enters with unit variance. A common factor on all features leaves the
+        p-value unchanged (the statistic and every permutation scale
+        together), so only the relative weights matter, and a scale computed
+        from the pooled sample (the preset included) keeps the test exact
+        because it is itself permutation-invariant. None applies no scaling.
+        Default is None.
     chunk_size : int or None, optional
         Number of points per sub-sample in chunked estimation; must be given
         together with ``chunk_iter``, and left as None for the full-sample
@@ -552,7 +613,7 @@ def energy_test(
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
     if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
         raise ValueError("Input contains NaN or Inf")
-    scale = _check_scale(scale, x.shape[1])
+    scale = _resolve_scale(scale, x, y)
     if (chunk_size is None) != (chunk_iter is None):
         raise ValueError(
             "chunk_size and chunk_iter must be given together for chunked "
@@ -655,9 +716,11 @@ def energy_test_jax(
     seed : int or None, optional
         Seed of the permutation draws; None draws fresh randomness. Default
         is None.
-    scale : array_like or None, optional
+    scale : array_like, str or None, optional
         Per-feature multipliers applied to both samples before the distances,
-        as in :func:`energy_test`. Default is None.
+        or the ``"unit_variance"`` preset, as in :func:`energy_test` (the
+        preset is computed in float64 before the float32 distances). Default
+        is None.
     two_tailed : bool, optional
         Two-tailed p-value plus the overfit flag, as in :func:`energy_test`.
         Default is False.
@@ -691,7 +754,7 @@ def energy_test_jax(
         raise ValueError(f"x and y must be at least 2D (N, D), not {x.shape} and {y.shape}")
     if x.shape[1:] != y.shape[1:]:
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
-    scale = _check_scale(scale, x.shape[1])
+    scale = _resolve_scale(scale, np.asarray(x), np.asarray(y))
     if scale is not None:
         scale = jnp.asarray(scale, dtype=x.dtype)
         x = x * scale
@@ -722,6 +785,7 @@ def construct_energy_compare(
     permutations: int = 200,
     chunk_size: int | None = None,
     chunk_iter: int | None = None,
+    scale: ArrayLike | None = None,
     y_min: float | None = None,
     y_max: float | None = None,
 ) -> Callable[..., tuple[float, float]]:
@@ -763,6 +827,10 @@ def construct_energy_compare(
     chunk_iter : int or None, optional
         Chunked-estimation iterations per :func:`energy_test`. Default is
         None.
+    scale : array_like, str or None, optional
+        Per-feature multipliers of the test, or the ``"unit_variance"``
+        preset (computed on each grid point's own pooled synthetic-and-
+        observed sample), as in :func:`energy_test`. Default is None.
     y_min : float or None, optional
         Clip lower bound for the predicted y; the minimum of ``y_kdt`` when
         None. Default is None.
@@ -776,6 +844,7 @@ def construct_energy_compare(
         ``energy_compare(*params, seed=None) -> (test_stat, p_value)``.
     """
 
+    _is_preset(scale)
     obs = np.stack([np.asarray(x_obs, dtype=float), np.asarray(y_obs, dtype=float)], axis=1)
     x_obs_gen = np.asarray(x_obs_gen, dtype=float)
 
@@ -791,6 +860,7 @@ def construct_energy_compare(
             permutations=permutations,
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
+            scale=scale,
             **rng_kwargs,
         )
 
@@ -810,6 +880,7 @@ def construct_energy_compare_jax(
     y_max: float | None = None,
     permutations: int = 200,
     seed: int | None = None,
+    scale: ArrayLike | None = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare function for grid-search energy fitting.
 
@@ -858,6 +929,13 @@ def construct_energy_compare_jax(
         Seed of the noise draws (a fresh block per grid point and per call)
         and of the shared permutation masks; None draws fresh randomness,
         fixed for the lifetime of the returned closure. Default is None.
+    scale : array_like, str or None, optional
+        Per-feature multipliers ``(2,)`` of the test, or the
+        ``"unit_variance"`` preset: ``1 / std`` of each grid point's own
+        pooled synthetic-and-observed sample, computed on the device inside
+        the grid evaluation (so the scale follows the synthetic sample, which
+        depends on the parameters), as in :func:`energy_test`. Default is
+        None.
 
     Returns
     -------
@@ -869,6 +947,7 @@ def construct_energy_compare_jax(
         y_min = float(np.min(y_kdt))
     if y_max is None:
         y_max = float(np.max(y_kdt))
+    scale_fn = _grid_scale(scale, x_obs, y_obs)
 
     if seed is None:
         seed = fresh_seed()
@@ -900,7 +979,7 @@ def construct_energy_compare_jax(
         y_err_matched = match_y_err_jax(y_pred, y_kdt_j, y_err_kdt_j)
         y_obs_gen = y_pred + eps_obs * y_err_matched
         gen_2d = jnp.stack([x_obs_gen_j, y_obs_gen], axis=1)
-        z = jnp.concatenate([gen_2d, obs_2d], axis=0)
+        z = scale_fn(jnp.concatenate([gen_2d, obs_2d], axis=0))
         d = _jax_cdist(z, z)
         stats = _masked_energy_stats(d, len(x_gen), masks)
         count = jnp.sum(stats[1:] >= stats[0])
@@ -920,7 +999,8 @@ def construct_energy_compare_jax(
         if params_grid.ndim != 2:
             raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
         eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
-        return np.asarray(run_grid(params_grid, eps))
+        out = np.asarray(run_grid(params_grid, eps))
+        return out
 
     return energy_compare_batch
 

@@ -523,12 +523,13 @@ class FlowVI:
             data it was fitted on too closely. Default is True.
         alpha : float, optional
             Lower-tail level of the overfit flag. Default is 0.05.
-        scale : array_like or None, optional
+        scale : array_like, str or None, optional
             Per-feature multipliers ``(2,)`` of the energy distance on the
-            ``(x_obs, x_err)`` plane (see `raddest.reg.energy.energy_test`);
-            ``1 / std`` of the pooled generated-and-observed sample gives both
-            features unit variance, and only a pooled-sample scale keeps the
-            permutation test exact. Default is None.
+            ``(x_obs, x_err)`` plane, or ``'unit_variance'`` for ``1 / std``
+            of the pooled generated-and-observed sample (both features then
+            enter with unit variance, and the test stays exact because the
+            pooled-sample scale is permutation-invariant; see
+            `raddest.reg.energy.energy_test`). Default is None.
         x_min : float, optional
             Minimum x value for the generated data. Default is None.
         x_max : float, optional

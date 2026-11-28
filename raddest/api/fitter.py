@@ -394,11 +394,13 @@ class RegressorBase:
             Two-tailed p-value plus the overfit flag. Default is True.
         alpha : float, optional
             Lower-tail level of the overfit flag. Default is 0.05.
-        scale : array_like or None, optional
+        scale : array_like, str or None, optional
             Per-feature multipliers ``(2,)`` of the energy distance on the
-            ``(x, y)`` plane (see `raddest.reg.energy.energy_test`): the raw
-            units weight the features by their spread, so an axis spanning a
-            wider range dominates the test. Default is None.
+            ``(x, y)`` plane, or ``'unit_variance'`` (``1 / std`` of every
+            feature of the pooled synthetic-and-observed sample, computed per
+            iteration; see `raddest.reg.energy.energy_test`): the raw units
+            weight the features by their spread, so an axis spanning a wider
+            range dominates the test. Default is None.
         seed : int, numpy.random.Generator or None, optional
             Seeds each iteration's synthetic sample, observed-subset
             selection, and permutation draws; None draws fresh randomness.
@@ -2089,6 +2091,14 @@ class RegressorEnergyPT(RegressorGrid):
         at construction; None draws fresh randomness. The numpy backend's
         per-grid-point draws are seeded through ``fit(seed=...)`` instead.
         Default is None.
+    scale : array_like, str or None, optional
+        Per-feature multipliers ``(2,)`` of the energy distance on the
+        ``(x, y)`` plane, or ``'unit_variance'`` (``1 / std`` of every
+        feature of each grid point's pooled synthetic-and-observed sample),
+        as in `raddest.reg.energy.energy_test`; the raw units weight the
+        features by their spread, so an axis spanning a wider range
+        dominates the test. Fixed at construction, since the grid weights
+        are the p-values of one test. Default is None.
     """
 
     def __init__(
@@ -2106,6 +2116,7 @@ class RegressorEnergyPT(RegressorGrid):
         backend: str = "numpy",
         gen_new_grid: str | Callable = "mean_std",
         seed: int | None = None,
+        scale: ArrayLike | None = None,
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -2125,15 +2136,17 @@ class RegressorEnergyPT(RegressorGrid):
 
         self.func_x2y_jax = func_x2y_jax
         self.backend = backend
+        self.scale = scale
         self.compare_constructor = partial(
             construct_energy_compare,
             permutations=permutations,
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
+            scale=scale,
         )
         if backend == "jax":
             self.compare_batch_constructor = partial(
-                construct_energy_compare_jax, permutations=permutations, seed=seed
+                construct_energy_compare_jax, permutations=permutations, seed=seed, scale=scale
             )
 
     def confidence_set(
@@ -2256,8 +2269,11 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         backend: str = "numpy",
         gen_new_grid: str | Callable = "mean_std",
         seed: int | None = None,
+        scale: ArrayLike | None = None,
     ) -> None:
-        """Assembles the loglinear scatter pair with the energy strategy."""
+        """Assembles the loglinear scatter pair with the energy strategy
+        (``permutations``, ``chunk_size``/``chunk_iter``, ``backend``,
+        ``gen_new_grid``, ``seed``, and ``scale`` as in `RegressorEnergyPT`)."""
 
         super().__init__(
             xflow,
@@ -2272,6 +2288,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
             backend=backend,
             gen_new_grid=gen_new_grid,
             seed=seed,
+            scale=scale,
         )
 
 

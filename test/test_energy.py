@@ -577,6 +577,40 @@ class TestEnergyTestScale:
         assert np.median(p_raw) > 0.05
         assert p_scaled == pytest.approx([1 / 201] * 3)
 
+    def test_unit_variance_preset_is_the_pooled_std(self):
+        # the preset is 1 / std of the pooled sample, computed inside the
+        # test in float64: identical to passing that vector, in both backends
+        x, y = make_samples(n_x=300, n_y=300, shift=0.3)
+        pooled_std = np.std(np.concatenate([x, y], axis=0), axis=0)
+        stat, p = energy_test(
+            x, y, permutations=200, rng=np.random.default_rng(0), scale="unit_variance"
+        )
+        stat_e, p_e = energy_test(
+            x, y, permutations=200, rng=np.random.default_rng(0), scale=1 / pooled_std
+        )
+        assert stat == stat_e
+        assert p == p_e
+        stat_j, p_j = energy_test_jax(x, y, permutations=200, seed=3, scale="unit_variance")
+        stat_je, p_je = energy_test_jax(x, y, permutations=200, seed=3, scale=1 / pooled_std)
+        # the jax path takes the std of the float32 arrays: 1e-5 on the statistic
+        assert stat_j == pytest.approx(stat_je, rel=1e-5)
+        assert p_j == p_je
+        np.testing.assert_allclose((np.concatenate([x, y]) / pooled_std).std(axis=0), 1.0)
+
+    def test_preset_validation(self):
+        x, y = make_samples(n_x=20, n_y=20)
+        for bad in ("standardize", "unit-variance"):
+            with pytest.raises(ValueError, match="unit_variance"):
+                energy_test(x, y, permutations=20, scale=bad)
+            with pytest.raises(ValueError, match="unit_variance"):
+                energy_test_jax(x, y, permutations=20, scale=bad, seed=0)
+        x_c, y_c = x.copy(), y.copy()
+        x_c[:, 0] = y_c[:, 0] = 1.0
+        with pytest.raises(ValueError, match="zero variance"):
+            energy_test(x_c, y_c, permutations=20, scale="unit_variance")
+        with pytest.raises(ValueError, match="zero variance"):
+            energy_test_jax(x_c, y_c, permutations=20, scale="unit_variance", seed=0)
+
 
 class TestEnergyTestChunked:
     """Chunked estimation mode (chunk_size/chunk_iter)."""
@@ -892,6 +926,79 @@ class TestConstructEnergyCompareJax:
             assert res[i, 0] == pytest.approx(stat, rel=RTOL_JAX, abs=1e-4)
             assert res[i, 1] == pytest.approx(pval, rel=1e-6)
 
+    def test_unit_variance_preset_follows_each_grid_point(self):
+        # the preset is computed on each grid point's own pooled sample on the
+        # device; it reproduces the explicit 1 / std of that sample (float32
+        # device std against float64: the statistic to 1e-4)
+        x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs()
+        seed = 0
+        compare = construct_energy_compare_jax(
+            self.linear_jax,
+            x_obs,
+            y_obs,
+            x_gen,
+            x_obs_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=y_err_kdt,
+            permutations=50,
+            seed=seed,
+            scale="unit_variance",
+        )
+        params = np.array([[3.0, 1.0, 0.6], [5.0, 1.0, 0.6]])
+        res = compare(params)
+        eps = np.random.default_rng(seed).standard_normal((2, len(params), len(x_gen)))
+        obs = np.stack([x_obs, y_obs], axis=1)
+        for i, p in enumerate(params):
+            y_pred = np.clip(p[0] * x_gen + p[1] + p[2] * eps[0, i], y_kdt.min(), y_kdt.max())
+            y_err_matched = y_err_kdt[np.argmin(np.abs(y_kdt[:, None] - y_pred[None, :]), axis=0)]
+            gen = np.stack([x_obs_gen, y_pred + eps[1, i] * y_err_matched], axis=1)
+            scale = 1 / np.std(np.concatenate([gen, obs], axis=0), axis=0)
+            stat, pval = energy_test_jax(gen, obs, permutations=50, seed=seed, scale=scale)
+            assert res[i, 0] == pytest.approx(stat, rel=RTOL_JAX, abs=1e-4)
+            assert res[i, 1] == pytest.approx(pval, rel=1e-6)
+        # the two grid points are scaled by different vectors, so their
+        # statistics are not the raw-unit ones
+        raw = construct_energy_compare_jax(
+            self.linear_jax,
+            x_obs,
+            y_obs,
+            x_gen,
+            x_obs_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=y_err_kdt,
+            permutations=50,
+            seed=seed,
+        )(params)
+        assert not np.allclose(res[:, 0], raw[:, 0], rtol=1e-3)
+        with pytest.raises(ValueError, match="unit_variance"):
+            construct_energy_compare_jax(
+                self.linear_jax,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                permutations=5,
+                seed=0,
+                scale="standardize",
+            )
+        x_c, y_c = x_obs.copy(), y_obs.copy()
+        x_c[:] = 1.0
+        with pytest.raises(ValueError, match="zero variance"):
+            construct_energy_compare_jax(
+                self.linear_jax,
+                x_c,
+                y_c,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                permutations=5,
+                seed=0,
+                scale="unit_variance",
+            )
+
     def test_good_params_smaller_statistic_and_larger_p(self):
         x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs()
         compare = construct_energy_compare_jax(
@@ -988,6 +1095,24 @@ class TestConstructEnergyCompare:
         assert stat_good < stat_bad
         assert p_good > p_bad
 
+    def test_scale_preset_reaches_the_test(self):
+        x_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._setup()
+        gen_cond = construct_generator_cond(lambda x, params: params[0] * x + params[1])
+        common = {"x_obs": x_obs, "y_obs": y_obs, "permutations": 50}
+        compare_raw = construct_energy_compare(gen_cond, x_gen, x_gen, y_kdt, y_err_kdt, **common)
+        compare_uv = construct_energy_compare(
+            gen_cond, x_gen, x_gen, y_kdt, y_err_kdt, scale="unit_variance", **common
+        )
+        np.random.seed(0)
+        stat_raw, _ = compare_raw(3.0, 1.0)
+        np.random.seed(0)
+        stat_uv, _ = compare_uv(3.0, 1.0)
+        assert stat_uv != pytest.approx(stat_raw, rel=1e-6)
+        with pytest.raises(ValueError, match="unit_variance"):
+            construct_energy_compare(
+                gen_cond, x_gen, x_gen, y_kdt, y_err_kdt, scale="standardize", **common
+            )
+
     def test_return_types(self):
         x_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._setup()
         gen_cond = construct_generator_cond(lambda x, params: params[0] * x + params[1])
@@ -1029,7 +1154,7 @@ class TestConstructEnergyCompare:
 
         monkeypatch.setattr(energy, "energy_test", spy)
         compare_chunk(3.0, 1.0)
-        assert calls == {"permutations": 20, "chunk_size": 100, "chunk_iter": 10}
+        assert calls == {"permutations": 20, "chunk_size": 100, "chunk_iter": 10, "scale": None}
 
 
 class TestConstructEnergyLoss:
