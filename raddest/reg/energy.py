@@ -311,14 +311,15 @@ class PermutationResolution(NamedTuple):
 
 
 def permutation_resolution(
-    permutations: int | None = None,
     *,
+    permutations: int | None = None,
     alpha: float | None = None,
     two_tailed: bool = False,
 ) -> PermutationResolution:
     """The p-value floor of the energy permutation test, in both directions.
 
-    Given ``permutations``, the smallest p-value the test can return is
+    All arguments are keyword-only; exactly one of ``permutations`` and
+    ``alpha`` is given. Given ``permutations``, the smallest p-value the test can return is
     ``p_min = 1 / (1 + permutations)`` — the smallest significance level at
     which it can reject — and the attainable p-values near that floor are
     spaced by ``step``: ``1 / (1 + permutations)`` one-tailed, where the
