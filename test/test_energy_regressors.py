@@ -1,3 +1,5 @@
+import os
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -250,6 +252,27 @@ class TestLogLinearEnergyPTJaxBackend:
             LogLinearEnergyPT(xflow, yflow, backend="gpu")
         with pytest.raises(ValueError, match="numpy backend"):
             LogLinearEnergyPT(xflow, yflow, chunk_size=50, chunk_iter=5, backend="jax")
+
+    def test_fit_starts_no_worker_process(self, fitted_regressors, monkeypatch):
+        # the whole grid runs in this process: nothing may fork
+        _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+
+        def no_fork():
+            raise AssertionError("the jax grid backend forked a worker process")
+
+        monkeypatch.setattr(os, "fork", no_fork)
+        params_mean, _, res_arr = regressor_pt_jax.fit(
+            x_obs,
+            y_obs,
+            params_list=[[1.5, 2.5], [0.0, 1.0], [0.05, 0.2]],
+            N=200,
+            max_i=1,
+            refine=False,
+            seed=0,
+        )
+        assert res_arr.shape[1] == 5
+        assert res_arr.shape[0] > 0
+        assert np.all(np.isfinite(params_mean))
 
 
 class TestEnergyPTHierarchy:

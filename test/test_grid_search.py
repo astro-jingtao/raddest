@@ -1,6 +1,9 @@
+import warnings
+
 import numpy as np
 import pytest
 
+import raddest.grid_search as grid_search_module
 from raddest.grid_search import (
     flag_bad,
     gen_grid,
@@ -35,6 +38,29 @@ class TestGridSearch:
         best = res_arr[np.argmax(res_arr[:, 4])]
         assert best[0] == pytest.approx(2.0)
         assert best[1] == pytest.approx(1.0)
+
+    def test_worker_start_warning_is_filtered(self, monkeypatch):
+        # the numpy backend starts its workers with fork and exec; the warning
+        # jax registers before every fork does not reach the caller
+        fork_message = (
+            "os.fork() was called. os.fork() is incompatible with multithreaded "
+            "code, and JAX is multithreaded, so this will likely lead to a deadlock."
+        )
+
+        def fake_parallel(**kwargs):
+            def run(jobs):
+                warnings.warn(fork_message, RuntimeWarning, stacklevel=2)
+                return [f(*a, **kw) for f, a, kw in jobs]
+
+            return run
+
+        monkeypatch.setattr(grid_search_module, "Parallel", fake_parallel)
+        params = [np.linspace(1, 3, 3), np.linspace(0, 2, 3), np.linspace(0, 1, 2)]
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            res_arr = grid_search(quad_compare, params, parser, num_process=2)
+        assert res_arr.shape == (18, 5)
+        assert not [w for w in seen if str(w.message) == fork_message]
 
     def test_zoom_in_grid_verbose_and_converge(self, capsys):
         params = [np.linspace(1, 3, 3), np.linspace(0, 2, 3), np.linspace(0, 1, 2)]

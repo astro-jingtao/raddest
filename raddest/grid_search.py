@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 from typing import Callable
+import warnings
 
 from joblib import Parallel, delayed
 import numpy as np
@@ -85,10 +86,17 @@ def grid_search(
     iargs = list(itertools.product(*parmas))
     if batch_func is None:
         point_seeds = child_seeds(seed, len(iargs))
-        res = Parallel(n_jobs=num_process)(
-            delayed(func)(*args, **({} if s is None else {"seed": s}))
-            for args, s in zip(iargs, point_seeds)
-        )
+        with warnings.catch_warnings():
+            # loky starts a worker with fork and exec: the child runs a fresh
+            # interpreter, so the warning jax raises from os.fork (a forked
+            # process cannot carry jax's threads) does not describe these workers.
+            warnings.filterwarnings(
+                "ignore", message="os.fork.* was called", category=RuntimeWarning
+            )
+            res = Parallel(n_jobs=num_process)(
+                delayed(func)(*args, **({} if s is None else {"seed": s}))
+                for args, s in zip(iargs, point_seeds)
+            )
     else:
         params_grid = np.asarray(iargs, dtype=float)
         res = list(map(tuple, batch_func(params_grid)))
