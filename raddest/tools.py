@@ -1,10 +1,11 @@
 """Integration-grid and weight helpers shared by the regressors: 1D and 2D
-node/weight generators (Gauss-Hermite, QMC, grids), batching utilities, and
-transform-aware data plumbing."""
+node/weight generators (Gauss-Hermite, QMC, grids), batching utilities, the
+seed and data-digest helpers, and transform-aware data plumbing."""
 
 from __future__ import annotations
 
 from functools import wraps
+import hashlib
 from typing import TYPE_CHECKING, Callable
 
 import jax
@@ -45,6 +46,19 @@ def int_seeds(seed: int | np.random.Generator | None, n: int) -> list[int]:
     for the libraries that take an int (pzflow's ``seed``, scipy's QMC)."""
     rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
     return [int(s) for s in rng.integers(1, 2**31 - 1, size=n)]
+
+
+def data_hash(*arrays: ArrayLike) -> str:
+    """A digest of the arrays' shapes and float64 contents, so a fit can
+    remember its data without holding a copy: two calls agree exactly when
+    the arrays hold the same numbers (the same numbers as another dtype or
+    layout agree too)."""
+    h = hashlib.blake2b(digest_size=16)
+    for array in arrays:
+        flat = np.ascontiguousarray(array, dtype=np.float64)
+        h.update(str(flat.shape).encode())
+        h.update(flat.tobytes())
+    return h.hexdigest()
 
 
 def get_wy_1d(n: int) -> tuple[jax.Array, jax.Array]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from functools import partial
 from typing import TYPE_CHECKING, Callable, NamedTuple
+import warnings
 
 import emcee
 import jax
@@ -66,7 +67,7 @@ from raddest.reg.mock import (
     loglinear_scatter,
     loglinear_scatter_student_t,
 )
-from raddest.tools import fresh_seed, int_seeds, spawn_rngs
+from raddest.tools import data_hash, fresh_seed, int_seeds, spawn_rngs
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
@@ -117,6 +118,112 @@ def _int_seed(seed: int | np.random.Generator) -> int:
     if isinstance(seed, np.random.Generator):
         return int(seed.integers(0, 2**32))
     return int(seed)
+
+
+class EnergyFitRecord(NamedTuple):
+    """What :meth:`RegressorEnergyGrad.fit` did, for :meth:`covariance` and
+    :meth:`bootstrap` to check against (``check``) or reuse
+    (``last_fit=True``): a digest of the fitted data (:func:`data_hash`), the
+    fitted ``params``, the ``design`` (``N``, ``n_seeds``, ``scale``, and the
+    four resolved ranges), and the ``optimizer`` with its
+    ``optimizer_kwargs``; together they are the estimator the fit produced."""
+
+    data_hash: str
+    params: np.ndarray
+    design: dict
+    optimizer: object | None
+    optimizer_kwargs: dict
+
+
+class MLFitRecord(NamedTuple):
+    """What :meth:`RegressorML.fit` did, for :meth:`RegressorML.get_cov` to
+    check against or reuse: a digest of the fitted data, the fitted
+    ``params``, and the integration ``design`` (the keyword arguments of
+    ``get_ext_data`` with the seed resolved)."""
+
+    data_hash: str
+    params: np.ndarray
+    design: dict
+
+
+CHECK_MODES = ("skip", "warn", "raise")
+
+
+def _check_mode(check: str) -> None:
+    if check not in CHECK_MODES:
+        raise ValueError(f"check must be one of {CHECK_MODES}, not {check!r}")
+
+
+def _same(a: object, b: object) -> bool:
+    """Whether two design values agree: None matches None, arrays by value,
+    dicts entry by entry, anything else by identity or equality."""
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, (np.ndarray, list, tuple)) or isinstance(b, (np.ndarray, list, tuple)):
+        return np.array_equal(np.asarray(a), np.asarray(b))
+    return a is b or a == b
+
+
+def _design_check(
+    method: str,
+    record: EnergyFitRecord | MLFitRecord | None,
+    *,
+    fit_design: dict,
+    given_design: dict,
+    given_params: np.ndarray | None,
+    data_hash_: str,
+    check: str,
+) -> None:
+    """Warn or raise (per ``check``) when what a method was called with — the
+    design, the parameters, the data digest — is not what the last ``fit``
+    used. ``fit_design`` is the record's design (plus whatever else the
+    method must reproduce, e.g. the optimizer settings for a bootstrap) and
+    ``given_design`` the caller's; every entry of ``fit_design`` is compared."""
+    if check == "skip" or record is None:
+        return
+    found = [
+        f"{name}={given_design[name]!r} (fit: {fit_design[name]!r})"
+        for name in fit_design
+        if not _same(fit_design[name], given_design[name])
+    ]
+    if given_params is not None and not np.allclose(
+        given_params, record.params, rtol=1e-6, atol=1e-8
+    ):
+        found.append(f"params={np.asarray(given_params).tolist()} (fit: {record.params.tolist()})")
+    if record.data_hash != data_hash_:
+        found.append("the data differ from the fitted sample")
+    if found:
+        text = (
+            f"{method} does not use the last fit's design: "
+            + "; ".join(found)
+            + ". Its result describes another design or estimator than the fit's. Pass "
+            "last_fit=True to reuse the fit's, or check='skip' to silence this."
+        )
+        if check == "raise":
+            raise ValueError(text)
+        warnings.warn(text, UserWarning, stacklevel=4)
+
+
+def _last_record(regressor: RegressorBase, method: str) -> EnergyFitRecord | MLFitRecord:
+    """The fit record of the last ``fit`` on ``regressor``; an error naming
+    ``method`` when there was none."""
+    if not hasattr(regressor, "fit_record_"):
+        raise ValueError(f"{method}(last_fit=True) needs a previous fit on this regressor")
+    return regressor.fit_record_
+
+
+def _refuse_explicit(method: str, given: dict[str, tuple[object, object]]) -> None:
+    """``last_fit=True`` takes the whole design of the last fit: a design
+    argument given alongside it is an error (it would be silently ignored).
+    ``given`` maps each argument name to its value and its default."""
+    explicit = [name for name, (value, default) in given.items() if not _same(value, default)]
+    if explicit:
+        raise ValueError(
+            f"{method}(last_fit=True) takes the design of the last fit; leave "
+            f"these arguments at their defaults: {', '.join(explicit)}"
+        )
 
 
 class RegressorBase:
@@ -634,22 +741,90 @@ class RegressorML(RegressorBase):
         # here we divide the number of samples to get the true covariance
         return -jnp.linalg.inv(hessian[0][0]) / n_sample
 
+    def _ext_design(self, **kwargs: ArrayLike) -> dict:
+        """The integration design as a dictionary: ``get_ext_data``'s keyword
+        arguments with their defaults filled in, the ranges resolved to the
+        flows' when omitted, and the seed resolved (the regressor's unless
+        given) — what :meth:`fit` records and :meth:`get_cov` compares."""
+        design = {
+            "n": 21,
+            "flow_batch_size": None,
+            "kde_batch_size": 10000,
+            "ignore_y_err_c_y": False,
+            "int_method": "ghq",
+            "seed": self.seed,
+            **kwargs,
+        }
+        if design["seed"] is None:
+            design["seed"] = self.seed
+        names = ("x_range", "x_err_range", "y_range", "y_err_range")
+        resolved = self._set_range(*(kwargs.get(name) for name in names))
+        for name, r in zip(names, resolved):
+            design[name] = tuple(float(v) for v in r)
+        return design
+
     def get_cov(
         self,
         x_obs: ArrayLike,
         x_err: ArrayLike,
         y_obs: ArrayLike,
         y_err: ArrayLike,
-        params: ArrayLike,
+        params: ArrayLike | None = None,
+        *,
+        last_fit: bool = False,
+        check: str = "warn",
         **kwargs: ArrayLike,
     ) -> jax.Array:
         """Covariance from the negative inverse Hessian of the log-likelihood,
-        scaled per sample. ``seed`` (keyword) fixes the integration design;
-        by default it is the regressor's seed, the one ``fit`` built its
-        design from, so the covariance of a fit is evaluated on that fit's
-        design (pass ``seed`` only to evaluate on another)."""
+        scaled per sample, on an integration design.
 
-        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, **kwargs)
+        The design is the regressor's seed (the one ``fit`` built its design
+        from) and the keyword arguments of ``get_ext_data`` (``n``, the
+        ranges, ``int_method``, the batch sizes), so by default the covariance
+        of a fit is evaluated on that fit's design. ``last_fit=True`` takes
+        ``params`` and the whole design from the last :meth:`fit`
+        (``fit_record_``); otherwise ``check`` compares what was given with
+        the fit's — ``'warn'`` (default) lists every difference in a
+        UserWarning, ``'raise'`` raises, ``'skip'`` compares nothing.
+
+        Raises
+        ------
+        ValueError
+            ``params`` missing without ``last_fit=True``; ``last_fit=True``
+            before any fit or with ``params`` or a design keyword given; an
+            unknown ``check``; a mismatch under ``check='raise'``.
+
+        Warns
+        -----
+        UserWarning
+            Under ``check='warn'``, when the data, ``params``, or a design
+            keyword differ from the last fit's.
+        """
+        _check_mode(check)
+        if last_fit:
+            explicit = ["params"] if params is not None else []
+            if explicit or kwargs:
+                raise ValueError(
+                    "get_cov(last_fit=True) takes the design of the last fit; leave "
+                    f"these arguments at their defaults: {', '.join(explicit + list(kwargs))}"
+                )
+            record = _last_record(self, "get_cov")
+            params, design = record.params, dict(record.design)
+        else:
+            if params is None:
+                raise ValueError("get_cov needs params, or last_fit=True")
+            design = self._ext_design(**kwargs)
+            record = getattr(self, "fit_record_", None)
+            _design_check(
+                "get_cov",
+                record,
+                fit_design={} if record is None else record.design,
+                given_design=design,
+                given_params=np.asarray(params, dtype=float),
+                data_hash_=data_hash(x_obs, x_err, y_obs, y_err),
+                check=check,
+            )
+        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, **design)
 
         return self._cov_from_design(x_obs, params, x_ext, y_ext, w)
 
@@ -705,13 +880,15 @@ class RegressorML(RegressorBase):
         """Gradient fit via the compiled trainer; returns (params_ml,
         params_std, cov). The covariance is evaluated on the integration
         design the trainer optimized on (one ``get_ext_data`` call, whatever
-        ``seed`` says)."""
+        ``seed`` says). The fit records its data digest, estimate, and
+        design as ``fit_record_`` (:class:`MLFitRecord`) for :meth:`get_cov`."""
 
         params_ml: jnp.ndarray
         params_std: jnp.ndarray
         cov: jnp.ndarray
 
-        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, **kwargs)
+        design = self._ext_design(**kwargs)
+        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, **design)
 
         params_ml = jnp.asarray(
             self.trainer(
@@ -730,6 +907,10 @@ class RegressorML(RegressorBase):
         cov = self._cov_from_design(x_obs, params_ml, x_ext, y_ext, w)
 
         params_std = jnp.sqrt(jnp.diag(cov))
+
+        self.fit_record_ = MLFitRecord(
+            data_hash(x_obs, x_err, y_obs, y_err), np.asarray(params_ml, dtype=float), design
+        )
 
         return params_ml, params_std, cov
 
@@ -1725,12 +1906,11 @@ class RegressorEnergyGrad(RegressorBase):
             scales the loss and its gradient alike and leaves the estimate
             and the covariance unchanged; different multipliers change which
             feature's misfit the loss weights, so they define a different
-            estimator: pass the same ``scale`` to :meth:`covariance` and
-            :meth:`bootstrap` yourself, they do not reuse it (the fit's
-            scale is recorded as ``fit_scale_`` for that). A numeric vector
-            only: the ``"unit_variance"`` preset of the tests is refused here
-            (the synthetic sample moves with the parameters, so a
-            pooled-sample scale would make the metric depend on them).
+            estimator: :meth:`covariance` and :meth:`bootstrap` do not reuse
+            the fit's scale unless asked to (``last_fit=True``). A numeric
+            vector only: the ``"unit_variance"`` preset of the tests is
+            refused here (the synthetic sample moves with the parameters, so
+            a pooled-sample scale would make the metric depend on them).
         x_range : array_like or None, optional
             Range of error-free x values to consider. If None, an internal default is used.
         x_err_range : array_like or None, optional
@@ -1750,10 +1930,14 @@ class RegressorEnergyGrad(RegressorBase):
 
         Attributes
         ----------
-        fit_scale_ : ndarray or None
-            The ``scale`` of this fit, recorded for :meth:`covariance` and
-            :meth:`bootstrap`, which take ``scale`` explicitly.
+        fit_record_ : EnergyFitRecord
+            What this fit did — a digest of the data, the estimate, the
+            design (``N``, ``n_seeds``, ``scale``, the resolved ranges), the
+            optimizer and its settings — which :meth:`covariance` and
+            :meth:`bootstrap` check their arguments against (``check``) or
+            reuse (``last_fit=True``).
         """
+        ranges = self._resolved_ranges(x_range, x_err_range, y_range, y_err_range)
         params, loss_history = self._fit(
             x_obs,
             y_obs,
@@ -1769,13 +1953,57 @@ class RegressorEnergyGrad(RegressorBase):
             optimizer=optimizer,
             verbose=verbose,
             scale=scale,
-            x_range=x_range,
-            x_err_range=x_err_range,
-            y_range=y_range,
-            y_err_range=y_err_range,
+            x_range=ranges[0],
+            x_err_range=ranges[1],
+            y_range=ranges[2],
+            y_err_range=ranges[3],
         )
-        self.fit_scale_ = None if scale is None else np.asarray(scale, dtype=float)
+        self.fit_record_ = EnergyFitRecord(
+            data_hash(x_obs, y_obs),
+            np.asarray(params, dtype=float),
+            self._design(N, n_seeds, scale, ranges),
+            optimizer,
+            {
+                "lr": lr,
+                "n_step": n_step,
+                "atol": atol,
+                "rtol": rtol,
+                "check_per_step": check_per_step,
+            },
+        )
         return params, loss_history
+
+    def _resolved_ranges(
+        self,
+        x_range: tuple[float, float] | None,
+        x_err_range: tuple[float, float] | None,
+        y_range: tuple[float, float] | None,
+        y_err_range: tuple[float, float] | None,
+    ) -> tuple[tuple[float, float], ...]:
+        """The four ranges with None replaced by the flows' defaults, as
+        float tuples (what :meth:`fit` records and :meth:`covariance` and
+        :meth:`bootstrap` compare)."""
+        resolved = self._set_range(x_range, x_err_range, y_range, y_err_range)
+        return tuple(tuple(float(v) for v in r) for r in resolved)
+
+    @staticmethod
+    def _design(
+        N: int,
+        n_seeds: int,
+        scale: ArrayLike | None,
+        ranges: tuple[tuple[float, float], ...],
+    ) -> dict:
+        """The design dictionary of a fit, a covariance evaluation, or a
+        bootstrap: everything that decides which estimator is at stake."""
+        return {
+            "N": N,
+            "n_seeds": n_seeds,
+            "scale": None if scale is None else np.asarray(scale, dtype=float),
+            "x_range": ranges[0],
+            "x_err_range": ranges[1],
+            "y_range": ranges[2],
+            "y_err_range": ranges[3],
+        }
 
     def _fit(
         self,
@@ -1908,7 +2136,7 @@ class RegressorEnergyGrad(RegressorBase):
         self,
         x_obs: ArrayLike,
         y_obs: ArrayLike,
-        params: ArrayLike,
+        params: ArrayLike | None = None,
         *,
         N: int = 1000,
         n_seeds: int = 1,
@@ -1917,6 +2145,8 @@ class RegressorEnergyGrad(RegressorBase):
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
+        last_fit: bool = False,
+        check: str = "warn",
     ) -> SandwichCovariance:
         """Two-sample sandwich covariance of the fitted parameters.
 
@@ -1933,25 +2163,44 @@ class RegressorEnergyGrad(RegressorBase):
         the curvature away from the realized minimum is systematically smaller
         and the estimate blows up.
 
+        The sandwich is the covariance of the estimator the last ``fit``
+        defined only when it is evaluated on that fit's data, at its
+        estimate, and on its design (``N``, ``n_seeds``, ``scale``, the
+        ranges). ``last_fit=True`` takes all of that from the fit
+        (``fit_record_``) and needs nothing but the data to compare against;
+        otherwise the arguments are the caller's and ``check`` compares them
+        with the fit's: ``'warn'`` (default) lists every difference in a
+        UserWarning, ``'raise'`` raises, ``'skip'`` compares nothing (for a
+        deliberate evaluation elsewhere, e.g. at the truth).
+
         Parameters
         ----------
         x_obs, y_obs : array_like
-            The observed data the estimate was fitted to.
-        params : array_like
-            The fitted parameters.
+            The observed data; with ``last_fit=True`` they must be the fitted
+            sample (compared by digest), since the sandwich is that sample's.
+        params : array_like or None
+            The fitted parameters; None (the default) with ``last_fit=True``
+            is the fit's estimate, and is an error otherwise.
         N : int, optional
             Number of synthetic points per design. Default is 1000.
         n_seeds : int, optional
             Number of synthetic designs averaged, as in :meth:`fit`. Default
             is 1.
         scale : array_like or None, optional
-            The per-feature multiplier of the loss, as in :meth:`fit`;
-            None (the default) is no scaling. It is not reused from the fit:
-            the sandwich is the covariance of the estimator that the fit
-            defined, and a different scale defines a different estimator, so
-            pass the fit's scale here (``fit_scale_`` holds it).
+            The per-feature multiplier of the loss, as in :meth:`fit``;
+            None (the default) is no scaling. Not reused from the fit: the
+            sandwich is the covariance of the estimator the fit defined, and a
+            different scale defines a different estimator.
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
+        last_fit : bool, optional
+            Take ``params``, ``N``, ``n_seeds``, ``scale``, and the ranges
+            from the last :meth:`fit` on this regressor; the design arguments
+            must then be left at their defaults. Default is False.
+        check : {'warn', 'raise', 'skip'}, optional
+            What to do when the data digest or the design arguments differ
+            from the last fit's (nothing to compare before any fit). Default
+            is 'warn'.
 
         Returns
         -------
@@ -1959,19 +2208,64 @@ class RegressorEnergyGrad(RegressorBase):
             ``cov`` (the covariance matrix), ``data`` and ``simulation`` (its
             two parts), and ``std`` (the standard errors).
 
+        Raises
+        ------
+        ValueError
+            ``n_seeds < 1``; ``params`` missing without ``last_fit=True``;
+            ``last_fit=True`` before any fit or with a design argument given;
+            an unknown ``check``; a mismatch under ``check='raise'``.
+
+        Warns
+        -----
+        UserWarning
+            Under ``check='warn'``, when the data or a design argument differ
+            from the last fit's.
+
         Notes
         -----
-        The sandwich is evaluated on the fitting design: the synthetic design
-        comes from the regressor's ``seed``, which :meth:`fit` drew from too
-        (the estimate is the realized minimum of that design's loss, and one
-        design-sd away from a design's own minimum its curvature along the
-        flat directions is systematically too small — the sandwich then
-        overestimates the variance by a median factor of about 12 on the
-        example mock). Pass the same ``N``, ``n_seeds``, and ranges as the
-        fit: they define the design.
+        The synthetic design comes from the regressor's ``seed``, which
+        :meth:`fit` drew from too (the estimate is the realized minimum of
+        that design's loss, and one design-sd away from a design's own minimum
+        its curvature along the flat directions is systematically too small —
+        the sandwich then overestimates the variance by a median factor of
+        about 12 on the example mock).
         """
         if n_seeds < 1:
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
+        _check_mode(check)
+        if last_fit:
+            _refuse_explicit(
+                "covariance",
+                {
+                    "params": (params, None),
+                    "N": (N, 1000),
+                    "n_seeds": (n_seeds, 1),
+                    "scale": (scale, None),
+                    "x_range": (x_range, None),
+                    "x_err_range": (x_err_range, None),
+                    "y_range": (y_range, None),
+                    "y_err_range": (y_err_range, None),
+                },
+            )
+            record = _last_record(self, "covariance")
+            d = record.design
+            params, N, n_seeds, scale = record.params, d["N"], d["n_seeds"], d["scale"]
+            ranges = (d["x_range"], d["x_err_range"], d["y_range"], d["y_err_range"])
+        else:
+            if params is None:
+                raise ValueError("covariance needs params, or last_fit=True")
+            ranges = self._resolved_ranges(x_range, x_err_range, y_range, y_err_range)
+            record = getattr(self, "fit_record_", None)
+            design = self._design(N, n_seeds, scale, ranges)
+            _design_check(
+                "covariance",
+                record,
+                fit_design={} if record is None else record.design,
+                given_design=design,
+                given_params=np.asarray(params, dtype=float),
+                data_hash_=data_hash(x_obs, y_obs),
+                check=check,
+            )
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
         losses = self._build_losses(
@@ -1981,10 +2275,10 @@ class RegressorEnergyGrad(RegressorBase):
             seed=self.seed,
             n_seeds=n_seeds,
             scale=scale,
-            x_range=x_range,
-            x_err_range=x_err_range,
-            y_range=y_range,
-            y_err_range=y_err_range,
+            x_range=ranges[0],
+            x_err_range=ranges[1],
+            y_range=ranges[2],
+            y_err_range=ranges[3],
         )
         params = _as_jax_float(params)
         scores = [loss.scores(params) for loss in losses]
@@ -1998,7 +2292,7 @@ class RegressorEnergyGrad(RegressorBase):
         self,
         x_obs: ArrayLike,
         y_obs: ArrayLike,
-        params: ArrayLike,
+        params: ArrayLike | None = None,
         *,
         B: int = 100,
         method: str = "pairs",
@@ -2009,6 +2303,7 @@ class RegressorEnergyGrad(RegressorBase):
         atol: float = 1e-4,
         rtol: float = 1e-4,
         check_per_step: int = 100,
+        optimizer: optax.GradientTransformation | None = None,
         alpha: float = 0.05,
         verbose: bool = False,
         scale: ArrayLike | None = None,
@@ -2016,6 +2311,8 @@ class RegressorEnergyGrad(RegressorBase):
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
+        last_fit: bool = False,
+        check: str = "warn",
     ) -> BootstrapResult:
         """Bootstrap the fitted parameters, refitting ``B`` times.
 
@@ -2040,17 +2337,28 @@ class RegressorEnergyGrad(RegressorBase):
         recentre them first (add ``params - replicates.mean(axis=0)``).
         ``'parametric'`` replicates are centred on ``params`` by construction.
 
+        The interval is one for the estimator the last ``fit`` defined only
+        when every refit is that estimator: the same data, the same ``params``
+        to start from, the same design (``N``, ``n_seeds``, ``scale``, the
+        ranges) and the same optimizer with its settings. ``last_fit=True``
+        takes all of that from the fit (``fit_record_``); otherwise the
+        arguments are the caller's and ``check`` compares them with the fit's
+        (``'warn'``, ``'raise'``, or ``'skip'``, as in :meth:`covariance`).
+
         Parameters
         ----------
         x_obs, y_obs : array_like
-            The observed data the estimate was fitted to.
-        params : array_like
-            The fitted parameters; every refit starts here.
+            The observed data; with ``last_fit=True`` they must be the fitted
+            sample (compared by digest).
+        params : array_like or None
+            The fitted parameters; every refit starts here. None (the
+            default) with ``last_fit=True`` is the fit's estimate, and is an
+            error otherwise.
         B : int, optional
             Number of bootstrap replicates. Default is 100.
         method : {'pairs', 'parametric'}, optional
             How the replicate datasets are drawn. Default is 'pairs'.
-        N, n_seeds, lr, n_step, atol, rtol, check_per_step : optional
+        N, n_seeds, lr, n_step, atol, rtol, check_per_step, optimizer : optional
             The :meth:`fit` settings of every refit (same defaults).
         alpha : float, optional
             Two-sided level of the interval. Default is 0.05.
@@ -2058,12 +2366,18 @@ class RegressorEnergyGrad(RegressorBase):
             Passed to the refits. Default is False.
         scale : array_like or None, optional
             The per-feature multiplier of every refit's loss, as in
-            :meth:`fit`; None (the default) is no scaling. It is not reused
-            from the fit: the replicates refit the estimator their scale
-            defines, so pass the fit's scale here to refit the fitted
-            estimator (``fit_scale_`` holds it).
+            :meth:`fit`; None (the default) is no scaling. Not reused from
+            the fit: the replicates refit the estimator their scale defines.
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
+        last_fit : bool, optional
+            Take ``params``, the design, and the optimizer settings from the
+            last :meth:`fit` on this regressor; these arguments must then be
+            left at their defaults. Default is False.
+        check : {'warn', 'raise', 'skip'}, optional
+            What to do when the data digest or one of these settings differs
+            from the last fit's (nothing to compare before any fit). Default
+            is 'warn'.
 
         Returns
         -------
@@ -2074,6 +2388,20 @@ class RegressorEnergyGrad(RegressorBase):
             number of distinct data points of each replicate. The replicates
             derive from a child of the regressor's ``seed``, so the same
             regressor repeats them.
+
+        Raises
+        ------
+        ValueError
+            Unknown ``method``, ``B < 2``, ``alpha`` out of (0, 1), ``params``
+            missing without ``last_fit=True``, ``last_fit=True`` before any
+            fit or with a design argument given, an unknown ``check``, a
+            mismatch under ``check='raise'``.
+
+        Warns
+        -----
+        UserWarning
+            Under ``check='warn'``, when the data or a fit setting differs
+            from the last fit's.
         """
         if method not in ("pairs", "parametric"):
             raise ValueError(f"method must be 'pairs' or 'parametric', not {method!r}")
@@ -2081,6 +2409,63 @@ class RegressorEnergyGrad(RegressorBase):
             raise ValueError(f"B must be at least 2, not {B}")
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+        _check_mode(check)
+        optimizer_kwargs = {
+            "lr": lr,
+            "n_step": n_step,
+            "atol": atol,
+            "rtol": rtol,
+            "check_per_step": check_per_step,
+        }
+        if last_fit:
+            _refuse_explicit(
+                "bootstrap",
+                {
+                    "params": (params, None),
+                    "N": (N, 1000),
+                    "n_seeds": (n_seeds, 1),
+                    "lr": (lr, 1e-2),
+                    "n_step": (n_step, 10000),
+                    "atol": (atol, 1e-4),
+                    "rtol": (rtol, 1e-4),
+                    "check_per_step": (check_per_step, 100),
+                    "optimizer": (optimizer, None),
+                    "scale": (scale, None),
+                    "x_range": (x_range, None),
+                    "x_err_range": (x_err_range, None),
+                    "y_range": (y_range, None),
+                    "y_err_range": (y_err_range, None),
+                },
+            )
+            record = _last_record(self, "bootstrap")
+            d = record.design
+            params, N, n_seeds, scale = record.params, d["N"], d["n_seeds"], d["scale"]
+            ranges = (d["x_range"], d["x_err_range"], d["y_range"], d["y_err_range"])
+            optimizer, optimizer_kwargs = record.optimizer, dict(record.optimizer_kwargs)
+        else:
+            if params is None:
+                raise ValueError("bootstrap needs params, or last_fit=True")
+            ranges = self._resolved_ranges(x_range, x_err_range, y_range, y_err_range)
+            record = getattr(self, "fit_record_", None)
+            _design_check(
+                "bootstrap",
+                record,
+                fit_design={}
+                if record is None
+                else {
+                    **record.design,
+                    "optimizer": record.optimizer,
+                    **record.optimizer_kwargs,
+                },
+                given_design={
+                    **self._design(N, n_seeds, scale, ranges),
+                    "optimizer": optimizer,
+                    **optimizer_kwargs,
+                },
+                given_params=np.asarray(params, dtype=float),
+                data_hash_=data_hash(x_obs, y_obs),
+                check=check,
+            )
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
         m = x_obs.size
@@ -2106,20 +2491,20 @@ class RegressorEnergyGrad(RegressorBase):
                 y_b,
                 params,
                 N=N,
-                lr=lr,
-                n_step=n_step,
-                atol=atol,
-                rtol=rtol,
-                check_per_step=check_per_step,
+                lr=optimizer_kwargs["lr"],
+                n_step=optimizer_kwargs["n_step"],
+                atol=optimizer_kwargs["atol"],
+                rtol=optimizer_kwargs["rtol"],
+                check_per_step=optimizer_kwargs["check_per_step"],
                 seed=rng,
                 n_seeds=n_seeds,
-                optimizer=None,
+                optimizer=optimizer,
                 verbose=verbose,
                 scale=scale,
-                x_range=x_range,
-                x_err_range=x_err_range,
-                y_range=y_range,
-                y_err_range=y_err_range,
+                x_range=ranges[0],
+                x_err_range=ranges[1],
+                y_range=ranges[2],
+                y_err_range=ranges[3],
             )
             if verbose:
                 print(f"bootstrap {b + 1}/{B}: {replicates[b]}")

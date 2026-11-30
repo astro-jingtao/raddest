@@ -1,7 +1,9 @@
 import os
+import warnings
 
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
 
 from raddest.api.fitter import (
@@ -16,6 +18,7 @@ from raddest.api.fitter import (
 from raddest.api.flowvi import FlowVI
 from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond, construct_ks_compare
+from raddest.tools import data_hash
 from raddest.transfer import NegLogPlus
 
 TRUE_PARAMS = {"k": 2.0, "b": 0.5, "sig": 0.1}
@@ -715,11 +718,11 @@ class TestEnergyGradScale:
     ):
         _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
         theta, history = reg.fit(x_obs, y_obs, self.P0, **self.KW)
-        assert reg.fit_scale_ is None
+        assert reg.fit_record_.design["scale"] is None
         theta_ones, history_ones = reg.fit(x_obs, y_obs, self.P0, scale=[1, 1], **self.KW)
         np.testing.assert_array_equal(theta_ones, theta)
         np.testing.assert_array_equal(history_ones, history)
-        np.testing.assert_array_equal(reg.fit_scale_, [1.0, 1.0])
+        np.testing.assert_array_equal(reg.fit_record_.design["scale"], [1.0, 1.0])
 
         theta_c, history_c = reg.fit(x_obs, y_obs, self.P0, scale=[2.5, 2.5], **self.KW)
         np.testing.assert_allclose(theta_c, theta, rtol=1e-3, atol=1e-4)
@@ -736,18 +739,27 @@ class TestEnergyGradScale:
         # scaling, so the estimator's own sandwich asks for its scale
         _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
         theta, _ = reg.fit(x_obs, y_obs, self.P0, scale=[1, 3], **self.KW)
-        np.testing.assert_array_equal(reg.fit_scale_, [1.0, 3.0])
+        np.testing.assert_array_equal(reg.fit_record_.design["scale"], [1.0, 3.0])
         cov_default = reg.covariance(x_obs, y_obs, theta, N=150)
         cov_unscaled = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1])
         cov_scaled = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 3])
         np.testing.assert_allclose(cov_default.cov, cov_unscaled.cov, rtol=1e-5)
         assert not np.allclose(cov_scaled.cov, cov_default.cov, rtol=1e-3)
-        # passing the recorded scale back gives the fitted estimator's sandwich
+        # passing the recorded scale back, or asking for the fit's whole
+        # design, gives the fitted estimator's sandwich
         np.testing.assert_array_equal(
-            reg.covariance(x_obs, y_obs, theta, N=150, scale=reg.fit_scale_).cov, cov_scaled.cov
+            reg.covariance(x_obs, y_obs, theta, N=150, scale=reg.fit_record_.design["scale"]).cov,
+            cov_scaled.cov,
         )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            np.testing.assert_array_equal(
+                reg.covariance(x_obs, y_obs, last_fit=True).cov, cov_scaled.cov
+            )
 
-        boot_kw = {"B": 2, "N": 100, "n_step": 100, "check_per_step": 100}
+        # the refits here use other settings than the fit on purpose, so the
+        # design check is skipped
+        boot_kw = {"B": 2, "N": 100, "n_step": 100, "check_per_step": 100, "check": "skip"}
         boot_default = reg.bootstrap(x_obs, y_obs, theta, **boot_kw)
         boot_unscaled = reg.bootstrap(x_obs, y_obs, theta, scale=[1, 1], **boot_kw)
         boot_scaled = reg.bootstrap(x_obs, y_obs, theta, scale=[1, 3], **boot_kw)
@@ -760,11 +772,120 @@ class TestEnergyGradScale:
             reg.fit(x_obs, y_obs, self.P0, scale="unit_variance", N=100, n_step=100)
 
 
+class TestEnergyGradFitRecord:
+    """``fit`` records what it did; ``covariance`` and ``bootstrap`` check
+    their arguments against it, or take it wholesale with ``last_fit=True``."""
+
+    KW = {"N": 150, "n_step": 200, "check_per_step": 100, "scale": [1, 3]}
+
+    def test_fit_records_data_params_and_design(self, fitted_regressors):
+        _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
+        theta, _ = reg.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **self.KW)
+        rec = reg.fit_record_
+        np.testing.assert_array_equal(rec.params, theta)
+        assert rec.data_hash == data_hash(x_obs, y_obs)
+        assert rec.data_hash != data_hash(x_obs, y_obs + 1e-9)
+        assert rec.design["N"] == 150
+        assert rec.design["n_seeds"] == 1
+        np.testing.assert_array_equal(rec.design["scale"], [1.0, 3.0])
+        assert rec.design["x_range"] == (reg.xflow.x_min, reg.xflow.x_max)
+        assert rec.optimizer is None
+        assert rec.optimizer_kwargs["n_step"] == 200
+
+    def test_last_fit_takes_the_whole_design(self, fitted_regressors):
+        _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
+        theta, _ = reg.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **self.KW)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            explicit = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 3])
+            whole = reg.covariance(x_obs, y_obs, last_fit=True)
+            again = reg.covariance(x_obs, y_obs, last_fit=True)
+        np.testing.assert_array_equal(whole.cov, explicit.cov)
+        np.testing.assert_array_equal(again.cov, explicit.cov)
+        with pytest.raises(ValueError, match="leave these arguments"):
+            reg.covariance(x_obs, y_obs, last_fit=True, N=150)
+        with pytest.raises(ValueError, match="leave these arguments"):
+            reg.covariance(x_obs, y_obs, theta, last_fit=True)
+        fresh = LogLinearEnergyGrad(reg.xflow, reg.yflow)
+        with pytest.raises(ValueError, match="previous fit"):
+            fresh.covariance(x_obs, y_obs, last_fit=True)
+        # the bootstrap refits with the fit's design, scale and optimizer settings
+        boot_kw = {"B": 2}
+        whole_boot = reg.bootstrap(x_obs, y_obs, last_fit=True, **boot_kw)
+        explicit_boot = reg.bootstrap(
+            x_obs, y_obs, theta, N=150, n_step=200, scale=[1, 3], **boot_kw
+        )
+        np.testing.assert_array_equal(whole_boot.params, explicit_boot.params)
+        with pytest.raises(ValueError, match="leave these arguments"):
+            reg.bootstrap(x_obs, y_obs, last_fit=True, lr=1e-3, **boot_kw)
+
+    def test_mismatches_are_reported(self, fitted_regressors):
+        _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
+        theta, _ = reg.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **self.KW)
+        # the fit's design at the estimate: no warning (params to rounding)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 3])
+            reg.covariance(x_obs, y_obs, theta + 1e-9, N=150, scale=[1, 3])
+        with pytest.warns(UserWarning, match=r"N=1000 \(fit: 150\)"):
+            reg.covariance(x_obs, y_obs, theta, scale=[1, 3])
+        with pytest.warns(UserWarning, match="scale=None \\(fit: "):
+            reg.covariance(x_obs, y_obs, theta, N=150)
+        with pytest.warns(UserWarning, match="params="):
+            reg.covariance(x_obs, y_obs, [2.5, 0.0, 0.2], N=150, scale=[1, 3])
+        with pytest.warns(UserWarning, match="the data differ"):
+            reg.covariance(x_obs, y_obs + 1e-6, theta, N=150, scale=[1, 3])
+        with pytest.warns(UserWarning, match="x_range="):
+            reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 3], x_range=(1.0, 2.0))
+        # several differences are listed in one warning
+        with pytest.warns(UserWarning, match="last fit's design") as record:
+            reg.covariance(x_obs, y_obs, theta)
+        assert len(record) == 1
+        assert "N=1000" in str(record[0].message)
+        assert "scale=None" in str(record[0].message)
+        with pytest.raises(ValueError, match="last fit's design"):
+            reg.covariance(x_obs, y_obs, theta, check="raise")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            reg.covariance(x_obs, y_obs, theta, check="skip")
+        with pytest.raises(ValueError, match="check must be"):
+            reg.covariance(x_obs, y_obs, theta, check="ignore")
+        with pytest.raises(ValueError, match="needs params"):
+            reg.covariance(x_obs, y_obs)
+        # before any fit there is nothing to compare against
+        fresh = LogLinearEnergyGrad(reg.xflow, reg.yflow)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            fresh.covariance(x_obs, y_obs, theta, N=50)
+
+    def test_bootstrap_checks_the_optimizer_settings(self, fitted_regressors):
+        _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
+        theta, _ = reg.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **self.KW)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            reg.bootstrap(x_obs, y_obs, theta, B=2, N=150, n_step=200, scale=[1, 3])
+        with pytest.warns(UserWarning, match=r"n_step=10000 \(fit: 200\)"):
+            reg.bootstrap(x_obs, y_obs, theta, B=2, N=150, scale=[1, 3])
+        with pytest.warns(UserWarning, match="optimizer="):
+            reg.bootstrap(
+                x_obs,
+                y_obs,
+                theta,
+                B=2,
+                N=150,
+                n_step=200,
+                scale=[1, 3],
+                optimizer=optax.adam(1e-2),
+            )
+        with pytest.raises(ValueError, match="last fit's design"):
+            reg.bootstrap(x_obs, y_obs, theta, B=2, N=150, scale=[1, 3], check="raise")
+
+
 class TestEnergyGradBootstrap:
     def test_pairs_and_parametric(self, fitted_regressors):
         _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
         theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], N=100, n_step=300)
-        kw = {"B": 3, "N": 100, "n_step": 500}
+        kw = {"B": 3, "N": 100, "n_step": 500, "check": "skip"}
         res = regressor_grad.bootstrap(x_obs, y_obs, theta, **kw)
         assert res.params.shape == (3, 3)
         assert res.std.shape == (3,)

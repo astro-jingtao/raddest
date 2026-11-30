@@ -11,6 +11,7 @@ from pzflow import Flow
 
 from raddest.tools import (
     concat,
+    data_hash,
     fresh_seed,
     get_ext_w,
     get_ext_w_2d,
@@ -185,6 +186,13 @@ class TestSmallHelpers:
     def test_fresh_seed_draws_a_new_value_every_call(self):
         # 16 draws from 2**31 - 1 values collide with probability 6e-8
         assert len({fresh_seed() for _ in range(16)}) == 16
+
+    def test_data_hash_follows_the_numbers_not_the_layout(self):
+        x = np.array([1.0, 2.0, 3.0])
+        assert data_hash(x, x) == data_hash(x.astype(np.float32), [1, 2, 3])
+        assert data_hash(x) != data_hash(x[::-1])
+        assert data_hash(x) != data_hash(x, x)
+        assert data_hash(x) != data_hash(x.reshape(3, 1))
 
 
 class TestQmcSeeds:

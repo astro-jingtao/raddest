@@ -2,6 +2,10 @@
 
 ## 2026-11-30
 
+### Added
+
+- Method guide: `fit` records what it did as `fit_record_`; `covariance(x_obs, y_obs, last_fit=True)` and `bootstrap(x_obs, y_obs, last_fit=True)` take the fitted estimator's design from it, and with explicit arguments both check them against the record (`check='warn'` / `'raise'` / `'skip'`); `get_cov` on the ML regressors does the same for its integration design.
+
 ### Changed
 
 - Hard Rule 5 and the method guide: every regressor takes its `seed` at construction (`RegressorBase`), not only the gradient fitter — it is the default of `fit`, `covariance`, `bootstrap`, `confidence_set`, the ML integration design, and of `sample`/`ks_test`/`energy_test`; a regressor built without one draws a seed at construction and records it as `seed`; `fit` and `confidence_set` of the grid regressors take no seed; `fit_seed_`/`bootstrap_seed_` are gone. The ML recipe constructs with `seed=0` and no longer passes seeds per call.

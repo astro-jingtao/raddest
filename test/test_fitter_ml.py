@@ -1,3 +1,5 @@
+import warnings
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -18,6 +20,7 @@ from raddest.api.fitter import (
     SaturatedLogLinearML,
 )
 from raddest.reg.constructor import construct_ks_compare
+from raddest.tools import data_hash
 
 TRUE_PARAMS = {"k": 2.0, "b": 0.5, "sig": 0.1}
 
@@ -545,6 +548,45 @@ class TestMLSeeds:
         # the covariance comes from the design the trainer ran on
         cov_design = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], n=21, seed=1)
         np.testing.assert_allclose(np.asarray(fit_a[2]), np.asarray(cov_design), rtol=1e-6)
+
+    def test_fit_record_and_get_cov_check(self, ml_regressor, obs_data):
+        x_obs, x_err, y_obs, y_err = obs_data
+        params = jnp.asarray([2.0, 0.5, 0.1])
+        fit_a = ml_regressor.fit(
+            x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, n=15, seed=1
+        )
+        rec = ml_regressor.fit_record_
+        np.testing.assert_allclose(rec.params, np.asarray(fit_a[0]))
+        assert rec.design["n"] == 15
+        assert rec.design["seed"] == 1
+        assert rec.data_hash == data_hash(x_obs, x_err, y_obs, y_err)
+        # the fit's design at the estimate: no warning; last_fit reproduces it
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cov_design = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], n=15, seed=1)
+            cov_whole = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, last_fit=True)
+        np.testing.assert_allclose(np.asarray(fit_a[2]), np.asarray(cov_design), rtol=1e-6)
+        np.testing.assert_array_equal(np.asarray(cov_whole), np.asarray(cov_design))
+        with pytest.raises(ValueError, match="leave these arguments"):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], last_fit=True)
+        with pytest.raises(ValueError, match="leave these arguments"):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, last_fit=True, n=15)
+        # another n, another point, other data, another seed: each is reported
+        with pytest.warns(UserWarning, match=r"n=21 \(fit: 15\)"):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], seed=1)
+        with pytest.warns(UserWarning, match="params="):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, n=15, seed=1)
+        with pytest.warns(UserWarning, match="the data differ"):
+            ml_regressor.get_cov(x_obs, x_err, y_obs + 1e-6, y_err, fit_a[0], n=15, seed=1)
+        with pytest.warns(UserWarning, match="seed="):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], n=15, seed=2)
+        with pytest.raises(ValueError, match="last fit's design"):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], seed=1, check="raise")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, check="skip")
+        with pytest.raises(ValueError, match="check must be"):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, check="ignore")
 
     def test_posterior_tools_reproducible_under_seed(self, ml_regressor, obs_data):
         x_obs, x_err, y_obs, y_err = obs_data
