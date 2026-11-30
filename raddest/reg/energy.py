@@ -996,24 +996,116 @@ def _permutation_masks(n: int, nx: int, permutations: int, seed: int) -> jax.Arr
     return (perms < nx).astype(jnp.float32)
 
 
+def _split_masks(nx: int, n: int, dtype: jax.dtypes.DTypeLike) -> jax.Array:
+    """The membership mask of the observed split: 1 for the first ``nx`` of
+    the ``n`` pooled points, 0 for the rest."""
+    return jnp.concatenate([jnp.ones(nx, dtype=dtype), jnp.zeros(n - nx, dtype=dtype)])
+
+
+def _energy_stats_from_left(
+    left: jax.Array, eye_masks: jax.Array, total: jax.Array, nx: int
+) -> jax.Array:
+    """Energy distances of the splits in ``eye_masks`` from their masked
+    quadratic forms ``left = eye_masks @ d`` with the pooled distance matrix
+    ``d`` and its total ``sum d``: ``S_ab = sum_ij a_i d_ij b_j`` gives the
+    within and between sums of every split at once, never by re-indexing
+    the matrix."""
+    n = eye_masks.shape[1]
+    ny = n - nx
+    s_xx = jnp.sum(left * eye_masks, axis=1)
+    s_xy = jnp.sum(left * (1.0 - eye_masks), axis=1)
+    s_yy = total - s_xx - 2 * s_xy
+    return 2 * s_xy / (nx * ny) - s_xx / nx**2 - s_yy / ny**2
+
+
 def _masked_energy_stats(d: jax.Array, nx: int, masks: jax.Array) -> jax.Array:
     """Energy distance of the observed split plus every permuted split.
 
     Each statistic is computed from the pooled distance matrix ``d`` via the
-    mask quadratic form ``S_ab = sum_ij a_i d_ij b_j`` (one matmul for all
-    permutations at once), never by re-indexing the matrix.
+    mask quadratic form (one matmul for all permutations at once).
     """
-    n = d.shape[0]
-    ny = n - nx
-    m0 = jnp.concatenate([jnp.ones(nx, dtype=d.dtype), jnp.zeros(ny, dtype=d.dtype)])
-    eye_masks = jnp.concatenate([m0[None], masks], axis=0)
-
+    eye_masks = jnp.concatenate([_split_masks(nx, d.shape[0], d.dtype)[None], masks], axis=0)
     left = eye_masks @ d  # (1 + P, n)
-    s_xx = jnp.sum(left * eye_masks, axis=1)
-    s_xy = jnp.sum(left * (1.0 - eye_masks), axis=1)
-    s_yy = jnp.sum(d) - s_xx - 2 * s_xy
-    stats = 2 * s_xy / (nx * ny) - s_xx / nx**2 - s_yy / ny**2
-    return stats  # row 0: observed split; rows 1..: permuted splits
+    return _energy_stats_from_left(left, eye_masks, jnp.sum(d), nx)  # row 0: observed
+
+
+def check_batch_size(batch_size: int | None) -> int | None:
+    """``batch_size`` as a positive python int, or None for the whole-matrix
+    path."""
+    if batch_size is None:
+        return None
+    if not isinstance(batch_size, (int, np.integer)) or batch_size < 1:
+        raise ValueError(f"batch_size must be a positive int or None, not {batch_size!r}")
+    return int(batch_size)
+
+
+def _pad_rows(z: jax.Array, batch_size: int) -> tuple[jax.Array, jax.Array, int, int]:
+    """``z`` extended to a whole number of blocks of rows — of
+    ``batch_size`` each, or of all the rows when ``batch_size`` is larger —
+    by repeating its first row; with the validity mask of the padded rows (1
+    for a real point, 0 for padding), the block size and the block count.
+    Every slab touching a padded point is zeroed, so the padding changes no
+    sum."""
+    n = z.shape[0]
+    b = min(batch_size, n)
+    n_blocks = -(-n // b)
+    pad = n_blocks * b - n
+    z_padded = jnp.concatenate([z, jnp.repeat(z[:1], pad, axis=0)], axis=0) if pad else z
+    return z_padded, (jnp.arange(n_blocks * b) < n).astype(z.dtype), b, n_blocks
+
+
+def _pad_cols(masks: jax.Array, n_padded: int) -> jax.Array:
+    """``masks`` ``(P, n)`` extended with zero columns to the padded pooled
+    size, so the block products line up with the padded slabs."""
+    pad = n_padded - masks.shape[1]
+    return jnp.pad(masks, ((0, 0), (0, pad))) if pad else masks
+
+
+def _blocked_slab(
+    i: jax.Array, z_padded: jax.Array, valid: jax.Array, b: int
+) -> tuple[jax.Array, jax.Array]:
+    """Row block ``i`` of the pooled distance matrix as a ``(b, n_padded)``
+    slab, zeroed where either point is padding, and the validity mask of
+    its rows."""
+    z_i = jax.lax.dynamic_slice(z_padded, (i * b, 0), (b, z_padded.shape[1]))
+    valid_i = jax.lax.dynamic_slice(valid, (i * b,), (b,))
+    return _jax_cdist(z_i, z_padded) * valid[None, :] * valid_i[:, None], valid_i
+
+
+def _masked_energy_stats_blocked(
+    z: jax.Array, eye_masks: jax.Array, batch_size: int
+) -> tuple[jax.Array, jax.Array]:
+    """:func:`_masked_energy_stats` without the whole distance matrix: the
+    form ``eye_masks @ d`` is accumulated over row blocks of ``batch_size``
+    pooled points (one ``(1 + P, b) @ (b, n)`` product per block, the same
+    ``n^2 (1 + P)`` work as whole), holding one slab at a time. Returns the
+    accumulated ``left`` ``(1 + P, n)`` and the total ``sum d``."""
+    z_padded, valid, b, n_blocks = _pad_rows(z, batch_size)
+    eye_padded = _pad_cols(eye_masks, z_padded.shape[0])
+
+    def block(left: jax.Array, i: jax.Array) -> tuple[jax.Array, jax.Array]:
+        d_ij, _ = _blocked_slab(i, z_padded, valid, b)
+        eye_i = jax.lax.dynamic_slice(eye_padded, (0, i * b), (eye_padded.shape[0], b))
+        return left + eye_i @ d_ij, jnp.sum(d_ij)
+
+    left, totals = jax.lax.scan(block, jnp.zeros_like(eye_padded), jnp.arange(n_blocks))
+    return left[:, : eye_masks.shape[1]], jnp.sum(totals)
+
+
+def _null_moments_from_sums_jax(
+    trace: jax.Array, sq_sum: jax.Array, diag_sq: jax.Array, nx: int, n: int
+) -> tuple[jax.Array, jax.Array]:
+    """The jax form of :func:`_null_moments_from_sums` (``nx`` and ``n`` are
+    static, so the subset-size ratios are python floats)."""
+    e = _subset_size_ratios(nx, n)
+    rho = nx / n
+    quad = trace**2 + 2 * sq_sum - 7 * diag_sq
+    cubic = 12 * diag_sq - 2 * trace**2 - 4 * sq_sum
+    mean_t = (e[1] - e[2]) * trace
+    second_t = (e[3] - e[4]) * cubic + (e[2] - e[4]) * quad + (e[1] - e[4]) * diag_sq
+    var_t = jnp.maximum(second_t - mean_t**2, 0.0)
+    denom = rho**2 * (1 - rho) ** 2 * n**2
+    return mean_t / denom, jnp.sqrt(var_t) / denom
 
 
 def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
@@ -1030,15 +1122,87 @@ def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array, jax.
     trace = jnp.trace(centered)
     sq_sum = jnp.sum(centered**2)
     diag_sq = jnp.sum(jnp.diag(centered) ** 2)
-    e = _subset_size_ratios(nx, n)
-    rho = nx / n
-    quad = trace**2 + 2 * sq_sum - 7 * diag_sq
-    cubic = 12 * diag_sq - 2 * trace**2 - 4 * sq_sum
-    mean_t = (e[1] - e[2]) * trace
-    second_t = (e[3] - e[4]) * cubic + (e[2] - e[4]) * quad + (e[1] - e[4]) * diag_sq
-    var_t = jnp.maximum(second_t - mean_t**2, 0.0)
-    denom = rho**2 * (1 - rho) ** 2 * n**2
-    return mean_t / denom, jnp.sqrt(var_t) / denom, centered, sq_sum
+    mean, sd = _null_moments_from_sums_jax(trace, sq_sum, diag_sq, nx, n)
+    return mean, sd, centered, sq_sum
+
+
+def _pooled_stats_blocked(
+    z: jax.Array, nx: int, masks: jax.Array | None, batch_size: int, weight: str
+) -> jax.Array:
+    """:func:`_grid_point_output`'s statistic and closed-form moments of one
+    pooled sample without holding the distance matrix whole: the row means
+    and the total of ``d`` first, then the negated double-centred matrix
+    ``A`` rebuilt slab by slab (``A_ij = -(d_ij - row_i - row_j + g)``) for
+    the form ``eye_masks @ d`` and the sums the laws need — ``tr A``,
+    ``sum A_ii^2``, ``S2 = sum A^2``, and ``S3 = tr A^3 = sum_ij (A^2)_ij
+    A_ij`` with every row block of ``A^2`` built from the slabs of ``A``
+    (``(A^2)_I = sum_J A_IJ A_J``, the ``n^3`` work of the whole product
+    spread over ``(batch_size, n)`` slabs, each slab of ``A`` rebuilt where
+    it is used). Nothing larger than a few ``(batch_size, n)`` slabs and the
+    ``(1 + P, n)`` accumulation is held. Returns what
+    :func:`_grid_point_output` returns under ``weight`` ('permutation',
+    'rank_one' or 'three_moment')."""
+    n = z.shape[0]
+    m0 = _split_masks(nx, n, z.dtype)
+    eye_masks = jnp.concatenate([m0[None], masks], axis=0) if weight == "permutation" else m0[None]
+    if weight == "permutation":
+        left, total = _masked_energy_stats_blocked(z, eye_masks, batch_size)
+        return _energy_stats_from_left(left, eye_masks, total, nx)
+
+    z_padded, valid, b, n_blocks = _pad_rows(z, batch_size)
+    eye_padded = _pad_cols(eye_masks, z_padded.shape[0])
+    zero = jnp.zeros((), dtype=z.dtype)
+
+    def row_sums(i: jax.Array) -> tuple[jax.Array, jax.Array]:
+        d_ij, _ = _blocked_slab(i, z_padded, valid, b)
+        return jnp.sum(d_ij, axis=1), jnp.sum(d_ij)
+
+    rows, totals = jax.lax.map(row_sums, jnp.arange(n_blocks))
+    total = jnp.sum(totals)
+    g = total / n**2
+    row_mean = jnp.concatenate(
+        [rows.reshape(-1)[:n] / n, jnp.zeros(n_blocks * b - n, dtype=z.dtype)]
+    )
+    want_cube = weight == "three_moment"
+
+    def centered_slab(i: jax.Array, d_ij: jax.Array, valid_i: jax.Array) -> jax.Array:
+        row_i = jax.lax.dynamic_slice(row_mean, (i * b,), (b,))
+        return -(d_ij - row_i[:, None] - row_mean[None, :] + g) * valid[None, :] * valid_i[:, None]
+
+    def slab(i: jax.Array) -> jax.Array:
+        d_ij, valid_i = _blocked_slab(i, z_padded, valid, b)
+        return centered_slab(i, d_ij, valid_i)
+
+    def cube_of_slab(i: jax.Array, a_i: jax.Array) -> jax.Array:
+        def over_j(acc: jax.Array, j: jax.Array) -> tuple[jax.Array, None]:
+            a_ij = jax.lax.dynamic_slice(a_i, (0, j * b), (b, b))
+            return acc + a_ij @ slab(j), None
+
+        a2_i, _ = jax.lax.scan(over_j, jnp.zeros_like(a_i), jnp.arange(n_blocks))
+        return jnp.sum(a2_i * a_i)
+
+    def block(carry: tuple[jax.Array, ...], i: jax.Array) -> tuple[tuple[jax.Array, ...], None]:
+        left, trace, diag_sq, sq_sum, cube = carry
+        d_ij, valid_i = _blocked_slab(i, z_padded, valid, b)
+        eye_i = jax.lax.dynamic_slice(eye_padded, (0, i * b), (eye_padded.shape[0], b))
+        left = left + eye_i @ d_ij
+        a_ij = centered_slab(i, d_ij, valid_i)
+        diag = jnp.diagonal(jax.lax.dynamic_slice(a_ij, (0, i * b), (b, b)))
+        trace = trace + jnp.sum(diag)
+        diag_sq = diag_sq + jnp.sum(diag**2)
+        sq_sum = sq_sum + jnp.sum(a_ij**2)
+        if want_cube:
+            cube = cube + cube_of_slab(i, a_ij)
+        return (left, trace, diag_sq, sq_sum, cube), None
+
+    (left, trace, diag_sq, sq_sum, cube), _ = jax.lax.scan(
+        block, (jnp.zeros_like(eye_padded), zero, zero, zero, zero), jnp.arange(n_blocks)
+    )
+    stat = _energy_stats_from_left(left[:, :n], eye_masks, total, nx)[0]
+    mean, sd = _null_moments_from_sums_jax(trace, sq_sum, diag_sq, nx, n)
+    if weight == "rank_one":
+        return jnp.stack([stat, mean, sd])
+    return jnp.stack([stat, mean, sd, sq_sum, cube])
 
 
 def _grid_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> jax.Array | None:
@@ -1068,6 +1232,7 @@ def _grid_point_output(
     weight: str,
     masks: jax.Array | None,
     permutations: int,
+    batch_size: int | None = None,
 ) -> jax.Array:
     """One grid point of :func:`construct_energy_compare_jax`: the synthetic
     sample at ``params`` (the recipe of :class:`EnergyLoss`) and its scaled
@@ -1079,7 +1244,8 @@ def _grid_point_output(
     ``'three_moment'``, plus ``S2`` and the spectrum of ``A`` for
     ``'quadratic'`` — the device's float32 eigendecomposition, whose
     eigenvalues reproduce the float64 quantiles of the quadratic form to 5
-    digits at n = 400 and 2400."""
+    digits at n = 400 and 2400. With ``batch_size`` the matrix is never held
+    whole (:func:`_pooled_stats_blocked`; not for ``'quadratic'``)."""
     params, eps_scatter, eps_obs = inputs
     y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
     y_pred = jnp.clip(y_pred, y_min, y_max)
@@ -1087,8 +1253,14 @@ def _grid_point_output(
     y_err_matched = match_y_err_jax(y_pred, y_kdt_j, y_err_kdt_j)
     gen_2d = jnp.stack([x_obs_gen_j, y_pred + eps_obs * y_err_matched], axis=1)
     z = scale_fn(jnp.concatenate([gen_2d, obs_2d], axis=0))
-    d = _jax_cdist(z, z)
     nx = x_gen_j.shape[0]
+    if batch_size is not None:
+        out = _pooled_stats_blocked(z, nx, masks, batch_size, weight)
+        if weight != "permutation":
+            return out
+        count = jnp.sum(out[1:] >= out[0])
+        return jnp.stack([out[0], (1 + count) / (1 + permutations)])
+    d = _jax_cdist(z, z)
     if weight == "permutation":
         stats = _masked_energy_stats(d, nx, masks)
         count = jnp.sum(stats[1:] >= stats[0])
@@ -1131,14 +1303,24 @@ def _grid_law_p_values(weight: str, out: np.ndarray) -> np.ndarray:
     return np.column_stack([stat, np.clip(p, 0.0, 1.0)])
 
 
-@partial(jax.jit, static_argnames=("permutations",))
-def _energy_test_jax_kernel(x: jax.Array, y: jax.Array, permutations: int, seed: int) -> jax.Array:
+@partial(jax.jit, static_argnames=("permutations", "batch_size"))
+def _energy_test_jax_kernel(
+    x: jax.Array, y: jax.Array, permutations: int, seed: int, batch_size: int | None
+) -> jax.Array:
     """Observed statistic and the two tail counts of :func:`energy_test_jax` in
-    one jitted call: compiled once per sample shapes and permutation count."""
+    one jitted call: compiled once per sample shapes, permutation count and
+    ``batch_size``."""
     z = jnp.concatenate([x, y], axis=0)
-    d = _jax_cdist(z, z)
     masks = _permutation_masks(z.shape[0], x.shape[0], permutations, seed)
-    stats = _masked_energy_stats(d, x.shape[0], masks)
+    eye_masks = jnp.concatenate(
+        [_split_masks(x.shape[0], z.shape[0], z.dtype)[None], masks], axis=0
+    )
+    if batch_size is None:
+        d = _jax_cdist(z, z)
+        left, total = eye_masks @ d, jnp.sum(d)
+    else:
+        left, total = _masked_energy_stats_blocked(z, eye_masks, batch_size)
+    stats = _energy_stats_from_left(left, eye_masks, total, x.shape[0])
     count_ge = jnp.sum(stats[1:] >= stats[0])
     count_le = jnp.sum(stats[1:] <= stats[0])
     return jnp.stack([stats[0], count_ge, count_le])
@@ -1153,6 +1335,7 @@ def energy_test_jax(
     scale: ArrayLike | None = None,
     two_tailed: bool = False,
     alpha: float = 0.05,
+    batch_size: int | None = None,
 ) -> tuple[float, float] | tuple[float, float, bool]:
     """Vectorized two-sample permutation test on the energy distance (jax).
 
@@ -1188,6 +1371,13 @@ def energy_test_jax(
         Lower-tail level of the overfit flag (two-tailed mode only); the
         ``permutations >= 1 / alpha - 1`` requirement and its warning are as
         in :func:`energy_test`. Default is 0.05.
+    batch_size : int or None, optional
+        Row block of the pooled distance matrix. None (the default) holds
+        the whole ``(n, n)`` matrix on the device at once (``4 n^2`` bytes
+        in float32: 0.4 GB at n = 10400, 3.6 GB at n = 30000); given, the
+        mask forms are accumulated over ``(batch_size, n)`` slabs and
+        nothing larger than a slab is held, with the same statistic and
+        p-value to float32 roundoff. Default is None.
 
     Returns
     -------
@@ -1222,7 +1412,8 @@ def energy_test_jax(
 
     if seed is None:
         seed = fresh_seed()
-    test_stat, count_ge, count_le = _energy_test_jax_kernel(x, y, permutations, seed)
+    batch_size = check_batch_size(batch_size)
+    test_stat, count_ge, count_le = _energy_test_jax_kernel(x, y, permutations, seed, batch_size)
     return _assemble_pvalue(
         test_stat,
         int(count_ge),
@@ -1357,6 +1548,7 @@ def construct_energy_compare_jax(
     seed: int | None = None,
     scale: ArrayLike | None = None,
     weight: str = "permutation",
+    batch_size: int | None = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare function for grid-search energy fitting.
 
@@ -1378,7 +1570,10 @@ def construct_energy_compare_jax(
     eigendecomposition and, on the host, the Imhof inversion per point.
     Running in a single process is what avoids the per-worker GPU-context
     OOM of the multiprocess numpy backend; the parallelism comes from the
-    batched ``(P, n) @ (n, n)`` statistic matmuls on the device.
+    batched ``(P, n) @ (n, n)`` statistic matmuls on the device. By default
+    each grid point holds its whole pooled distance matrix and its
+    double-centred copy on the device; ``batch_size`` walks them in row
+    slabs instead, for devices whose memory the whole matrices would exceed.
 
     Parameters
     ----------
@@ -1423,6 +1618,17 @@ def construct_energy_compare_jax(
         (:func:`energy_null` describes the three), with ``permutations``
         unused and no masks built — the energy grid regressors default to
         ``'three_moment'``. Default is 'permutation'.
+    batch_size : int or None, optional
+        Row block of the pooled distance matrix of each grid point. None
+        (the default) holds the whole ``(n, n)`` matrix and its
+        double-centred copy on the device (two ``4 n^2``-byte float32
+        arrays plus the statistic matmul's workspace: 0.9 GB at
+        n = 10400, 7 GB at n = 30000); given, nothing larger than a few
+        ``(batch_size, n)`` slabs is held and the p-values are the same to
+        float32 roundoff (the ``n^3`` product of ``'three_moment'`` is
+        spread over slabs: the same work, a fraction of the memory). Not
+        available with ``weight='quadratic'``: the eigendecomposition needs
+        the whole matrix whatever this is. Default is None.
 
     Returns
     -------
@@ -1430,8 +1636,21 @@ def construct_energy_compare_jax(
         ``energy_compare_batch(params_grid) -> (G, 2)`` array of
         ``(test_stat, p_value)`` rows, one per grid point — the permutation
         p-value, or the law's under a closed-form ``weight``.
+
+    Raises
+    ------
+    ValueError
+        If ``batch_size`` is given with ``weight='quadratic'``, or is not a
+        positive int.
     """
     check_weight(weight)
+    batch_size = check_batch_size(batch_size)
+    if batch_size is not None and weight == "quadratic":
+        raise ValueError(
+            "batch_size is not available for weight='quadratic': the exact quadratic "
+            "form needs the whole spectrum, so the eigendecomposition holds the whole "
+            "matrix whatever the block size"
+        )
     if y_min is None:
         y_min = float(np.min(y_kdt))
     if y_max is None:
@@ -1474,11 +1693,13 @@ def construct_energy_compare_jax(
         weight=weight,
         masks=masks,
         permutations=permutations,
+        batch_size=batch_size,
     )
 
     # one jitted call evaluates the whole grid: lax.map walks the grid points
     # sequentially on the device, so peak memory stays at one point's
-    # distance matrix and permutation intermediates.
+    # distance matrix and permutation intermediates (or one row slab of
+    # them with batch_size).
     def run_grid(params_grid: jax.Array, eps: jax.Array) -> jax.Array:
         return jax.lax.map(point, (params_grid, eps[0], eps[1]))
 

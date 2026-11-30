@@ -49,6 +49,7 @@ from raddest.reg.energy import (
     EnergyLoss,
     SandwichCovariance,
     assemble_sandwich,
+    check_batch_size,
     check_weight,
     construct_energy_compare,
     construct_energy_compare_jax,
@@ -2586,10 +2587,21 @@ class RegressorEnergyPT(RegressorGrid):
         sample (the regression plane) and conservative by factors of 1.3-100
         otherwise; ``'quadratic'`` is calibrated within 5% down to 1e-3 and
         15% down to 1e-4 at the price of an eigendecomposition per grid
-        point (see the table in `docs/theory.md`). ``'permutation'`` is the exact permutation
-        p-value, floored at ``1 / (permutations + 1)``. The laws guide a
-        grid; they are not a test — :meth:`confidence_set` refuses them.
-        Default is 'three_moment'.
+        point (see the table in `docs/theory.md`). ``'permutation'`` is the
+        exact permutation p-value, floored at ``1 / (permutations + 1)``.
+        The laws guide a grid; they are not a test — :meth:`confidence_set`
+        refuses them. Default is 'three_moment'.
+    batch_size : int or None, optional
+        jax backend only (ignored by the numpy backend, whose workers hold
+        the matrix in host memory — see ``chunk_size``/``chunk_iter`` for
+        sub-sampling instead): the row block of each grid point's pooled
+        distance matrix. None (the default) holds the whole ``(n, n)``
+        matrix and its double-centred copy on the device at once (two
+        ``4 n^2``-byte float32 arrays: 0.9 GB at n = 10400, 7 GB at
+        n = 30000); given, nothing larger than a ``(batch_size, n)`` slab is
+        held, with the same p-values to float32 roundoff (the ``n^3``
+        product of ``'three_moment'`` keeps its work and loses the memory).
+        Not available with ``weight='quadratic'``. Default is None.
     """
 
     def __init__(
@@ -2609,6 +2621,7 @@ class RegressorEnergyPT(RegressorGrid):
         seed: int | None = None,
         scale: ArrayLike | None = None,
         weight: str = DEFAULT_WEIGHT,
+        batch_size: int | None = None,
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -2617,6 +2630,12 @@ class RegressorEnergyPT(RegressorGrid):
         if backend == "jax" and chunk_size is not None:
             raise ValueError("chunked estimation is only available with the numpy backend")
         check_weight(weight)
+        batch_size = check_batch_size(batch_size)
+        if backend == "jax" and batch_size is not None and weight == "quadratic":
+            raise ValueError(
+                "batch_size is not available with weight='quadratic': the exact quadratic "
+                "form needs the whole spectrum"
+            )
         is_unit_variance(scale)
 
         super().__init__(
@@ -2633,6 +2652,7 @@ class RegressorEnergyPT(RegressorGrid):
         self.backend = backend
         self.scale = scale
         self.weight = weight
+        self.batch_size = batch_size
         self.compare_constructor = partial(
             construct_energy_compare,
             permutations=permutations,
@@ -2648,6 +2668,7 @@ class RegressorEnergyPT(RegressorGrid):
                 seed=self.seed,
                 scale=scale,
                 weight=weight,
+                batch_size=batch_size,
             )
 
     def confidence_set(
@@ -2772,11 +2793,12 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         seed: int | None = None,
         scale: ArrayLike | None = None,
         weight: str = DEFAULT_WEIGHT,
+        batch_size: int | None = None,
     ) -> None:
         """Assembles the loglinear scatter pair with the energy strategy
         (``permutations``, ``chunk_size``/``chunk_iter``, ``backend``,
-        ``gen_new_grid``, ``seed``, ``scale``, and ``weight`` as in
-        `RegressorEnergyPT`)."""
+        ``gen_new_grid``, ``seed``, ``scale``, ``weight`` and ``batch_size``
+        as in `RegressorEnergyPT`)."""
 
         super().__init__(
             xflow,
@@ -2793,6 +2815,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
             seed=seed,
             scale=scale,
             weight=weight,
+            batch_size=batch_size,
         )
 
 

@@ -934,6 +934,13 @@ class TestEnergyTestJax:
         assert res_0 == res_0_again
         assert res_0[0] == pytest.approx(res_1[0], rel=RTOL_JAX, abs=1e-4)
 
+    def test_batch_size_leaves_the_result_unchanged(self):
+        x, y = make_samples(n_x=300, n_y=700, shift=0.2)
+        whole = energy_test_jax(x, y, permutations=100, seed=0)
+        blocked = energy_test_jax(x, y, permutations=100, seed=0, batch_size=300)
+        assert blocked[0] == pytest.approx(whole[0], rel=1e-4)
+        assert blocked[1] == whole[1]
+
     def test_two_tailed_identical_samples_flag_overfit(self):
         x, _ = make_samples(n_x=120, n_y=120)
         stat, p, overfit = energy_test_jax(x, x, permutations=200, two_tailed=True, seed=0)
@@ -1251,6 +1258,56 @@ class TestConstructEnergyCompareJax:
                 self.linear_jax, x_obs, y_obs, x_gen, x_obs_gen, weight="z", **common
             )
 
+    @pytest.mark.parametrize("weight", ["permutation", "rank_one", "three_moment"])
+    @pytest.mark.parametrize("batch_size", [250, 600, 2000])
+    def test_batch_size_matches_the_whole_matrix_path(self, weight, batch_size):
+        # the row-block path returns the whole-matrix path's numbers to
+        # float32 roundoff whatever the block: a non-multiple of the pooled
+        # size pads the last block, a block of that size or more is one block
+        x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs(n=300)
+        common = {
+            "y_kdt": y_kdt,
+            "y_err_kdt": y_err_kdt,
+            "permutations": 50,
+            "seed": 0,
+            "weight": weight,
+        }
+        whole = construct_energy_compare_jax(
+            self.linear_jax, x_obs, y_obs, x_gen, x_obs_gen, **common
+        )
+        blocked = construct_energy_compare_jax(
+            self.linear_jax, x_obs, y_obs, x_gen, x_obs_gen, batch_size=batch_size, **common
+        )
+        params = np.array([[3.0, 1.0, 0.6], [5.0, 1.0, 0.6], [3.0, 2.0, 0.6]])
+        np.testing.assert_allclose(blocked(params), whole(params), rtol=1e-4, atol=1e-6)
+
+    def test_batch_size_is_refused_with_the_quadratic_law_and_unless_positive(self):
+        x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs()
+        with pytest.raises(ValueError, match=r"batch_size.*quadratic"):
+            construct_energy_compare_jax(
+                self.linear_jax,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                weight="quadratic",
+                batch_size=250,
+            )
+        for bad in (0, -5, 2.5, "500"):
+            with pytest.raises(ValueError, match="batch_size"):
+                construct_energy_compare_jax(
+                    self.linear_jax,
+                    x_obs,
+                    y_obs,
+                    x_gen,
+                    x_obs_gen,
+                    y_kdt=y_kdt,
+                    y_err_kdt=y_err_kdt,
+                    batch_size=bad,
+                )
+
     def test_good_params_smaller_statistic_and_larger_p(self):
         x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs()
         compare = construct_energy_compare_jax(
@@ -1303,6 +1360,29 @@ class TestConstructEnergyCompareJax:
         )
         with pytest.raises(ValueError, match="must be 2D"):
             compare(np.array([3.0, 1.0, 0.6]))
+
+
+class TestPooledStatsBlocked:
+    """The row-block accumulation behind ``batch_size`` against the
+    whole-matrix formulas."""
+
+    @pytest.mark.parametrize("batch_size", [250, 600, 2000])
+    def test_statistics_and_moments_match_the_whole_matrix(self, batch_size):
+        rng = np.random.default_rng(0)
+        n, nx = 600, 200
+        z = jnp.asarray(rng.normal(size=(n, 2)), dtype=jnp.float32)
+        d = energy._jax_cdist(z, z)
+        masks = energy._permutation_masks(n, nx, 30, 0)
+        stats = energy._masked_energy_stats(d, nx, masks)
+        mean, sd, centered, sq_sum = energy._null_moments_jax(d, nx)
+        cube = jnp.sum((centered @ centered) * centered)
+        out = energy._pooled_stats_blocked(z, nx, masks, batch_size, "permutation")
+        np.testing.assert_allclose(out, stats, rtol=1e-4, atol=1e-6)
+        out = energy._pooled_stats_blocked(z, nx, None, batch_size, "rank_one")
+        np.testing.assert_allclose(out, jnp.stack([stats[0], mean, sd]), rtol=1e-4, atol=1e-6)
+        out = energy._pooled_stats_blocked(z, nx, None, batch_size, "three_moment")
+        whole = jnp.stack([stats[0], mean, sd, sq_sum, cube])
+        np.testing.assert_allclose(out, whole, rtol=1e-4, atol=1e-5)
 
 
 class TestMatchYErrJax:

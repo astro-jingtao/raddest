@@ -5,6 +5,14 @@
 ### Added
 
 - Method guide: the energy grid regressors weight the grid by the three-moment law of the closed-form null by default (`weight='three_moment'`; `'quadratic'` is the exact law, `'rank_one'` the cheapest, `'permutation'` the floored permutation p-value) — the floor paragraph of the energy-grid section is rewritten around it; `energy_null(law=...)` replaces `spectrum=True`.
+- Method guide: `batch_size` on the jax energy grid backend for devices too small for the whole pooled distance matrix (same p-values, about 1.5x the time); not with `weight='quadratic'`.
+# Changelog
+
+## 2026-11-30
+
+### Added
+
+- Method guide: the energy grid regressors weight the grid by the three-moment law of the closed-form null by default (`weight='three_moment'`; `'quadratic'` is the exact law, `'rank_one'` the cheapest, `'permutation'` the floored permutation p-value) — the floor paragraph of the energy-grid section is rewritten around it; `energy_null(law=...)` replaces `spectrum=True`.
 - Method guide: `fit` records what it did as `fit_record_`; `covariance(x_obs, y_obs, last_fit=True)` and `bootstrap(x_obs, y_obs, last_fit=True)` take the fitted estimator's design from it, and with explicit arguments both check them against the record (`check='warn'` / `'raise'` / `'skip'`); `get_cov` on the ML regressors does the same for its integration design.
 
 ### Changed

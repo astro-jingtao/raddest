@@ -467,6 +467,35 @@ class TestBackendFitParity:
         assert np.all(np.abs(mean_jax - mean_np) < [0.04, 0.03, 0.01])
         assert np.all(np.abs(std_jax - std_np) < [0.04, 0.03, 0.01])
 
+    @pytest.mark.parametrize("weight", ["permutation", "three_moment"])
+    def test_batch_size_reaches_the_jax_compare(self, fitted_regressors, weight):
+        regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"permutations": 30, "backend": "jax", "seed": 0, "weight": weight}
+        whole = type(regressor_pt_jax)(regressor_pt_jax.xflow, regressor_pt_jax.yflow, **kw)
+        blocked = type(regressor_pt_jax)(
+            regressor_pt_jax.xflow, regressor_pt_jax.yflow, batch_size=200, **kw
+        )
+        ranges = {"x_range": None, "x_err_range": None, "y_range": None, "y_err_range": None}
+        batch_whole = whole._prepare_grid_compare(x_obs, y_obs, N=300, **ranges)[1]
+        batch_blocked = blocked._prepare_grid_compare(x_obs, y_obs, N=300, **ranges)[1]
+        params = np.array([[1.8, 0.3, 0.1], [2.0, 0.5, 0.1], [2.2, 0.7, 0.05]])
+        np.testing.assert_allclose(batch_blocked(params), batch_whole(params), rtol=1e-4, atol=1e-6)
+        assert blocked.batch_size == 200
+        # the exact quadratic form needs the whole matrix: refused at construction
+        with pytest.raises(ValueError, match="batch_size"):
+            type(regressor_pt_jax)(
+                regressor_pt_jax.xflow,
+                regressor_pt_jax.yflow,
+                weight="quadratic",
+                batch_size=200,
+                backend="jax",
+            )
+        # the numpy backend holds the matrix in host memory and just carries it
+        reg_np = type(regressor_pt)(
+            regressor_pt.xflow, regressor_pt.yflow, weight="permutation", batch_size=200
+        )
+        assert reg_np.batch_size == 200
+
     def test_the_constructor_seed_makes_the_numpy_grid_reproducible(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         params_list = [
