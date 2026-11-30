@@ -2580,12 +2580,13 @@ class RegressorEnergyPT(RegressorGrid):
         beyond the permutation floor, where every permutation p-value is the
         same ``1 / (permutations + 1)`` and the weights carry no information,
         the law keeps ranking the grid. ``'three_moment'`` is calibrated
-        within 15% down to p = 1e-3 on every sample family measured, ridges
-        and isotropic alike; ``'rank_one'`` is exact for a ridge-like pooled
-        sample (the regression plane) and conservative by factors of 1.3-30
-        otherwise; ``'quadratic'`` is calibrated within 10% down to 1e-4 at
-        the price of an eigendecomposition per grid point (see the table in
-        `docs/theory.md`). ``'permutation'`` is the exact permutation
+        within 5% down to p = 1e-2 and 18% down to 1e-3 on every sample
+        family measured, ridges and isotropic alike (anti-conservative by up
+        to 42% at 1e-4); ``'rank_one'`` is exact for a ridge-like pooled
+        sample (the regression plane) and conservative by factors of 1.3-100
+        otherwise; ``'quadratic'`` is calibrated within 5% down to 1e-3 and
+        15% down to 1e-4 at the price of an eigendecomposition per grid
+        point (see the table in `docs/theory.md`). ``'permutation'`` is the exact permutation
         p-value, floored at ``1 / (permutations + 1)``. The laws guide a
         grid; they are not a test — :meth:`confidence_set` refuses them.
         Default is 'three_moment'.
