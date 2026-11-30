@@ -1279,7 +1279,10 @@ class TestConstructEnergyCompareJax:
             self.linear_jax, x_obs, y_obs, x_gen, x_obs_gen, batch_size=batch_size, **common
         )
         params = np.array([[3.0, 1.0, 0.6], [5.0, 1.0, 0.6], [3.0, 2.0, 0.6]])
-        np.testing.assert_allclose(blocked(params), whole(params), rtol=1e-4, atol=1e-6)
+        # the statistic is a small difference of order-one sums, so float32
+        # roundoff of the summation order shows at 2e-4 (CPU XLA); the laws'
+        # p-values inherit it
+        np.testing.assert_allclose(blocked(params), whole(params), rtol=1e-3, atol=1e-6)
 
     def test_batch_size_is_refused_with_the_quadratic_law_and_unless_positive(self):
         x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._make_inputs()
