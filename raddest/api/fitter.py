@@ -120,12 +120,35 @@ def _int_seed(seed: int | np.random.Generator) -> int:
 
 
 class RegressorBase:
-    """Common base: holds the two axis flows and the conditional generator."""
+    """Common base: holds the two axis flows, the conditional generator, and
+    the regressor's seed.
 
-    def __init__(self, xflow: FlowVI, yflow: FlowVI, func_x2y: Callable | None = None) -> None:
-        """Store the flows and build the conditional generator from func_x2y."""
+    ``seed`` is the one authority over the regressor's randomness (the
+    estimator convention: a seed is a constructor argument). It is resolved
+    once, at construction, to the int attribute ``seed`` — the value given, or
+    a fresh draw when none was — and every random draw of the object's
+    methods defaults to it: ``sample``, ``ks_test``, ``energy_test`` on this
+    class, and on the subclasses ``fit``, ``covariance``, ``bootstrap``,
+    ``confidence_set``, and the ML integration design. Two calls on one
+    regressor therefore repeat each other; a regressor built without a seed
+    draws one at construction, so two such regressors differ, and
+    ``type(reg)(..., seed=reg.seed)`` repeats a regressor's randomness. The
+    stateless tools keep a per-call ``seed`` as an explicit override.
+    """
+
+    def __init__(
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        func_x2y: Callable | None = None,
+        *,
+        seed: int | np.random.Generator | None = None,
+    ) -> None:
+        """Store the flows, resolve ``seed`` (None draws fresh), and build the
+        conditional generator from func_x2y."""
         self.xflow = xflow
         self.yflow = yflow
+        self.seed = fresh_seed() if seed is None else _int_seed(seed)
 
         self.set_generator_cond(func_x2y)
 
@@ -203,7 +226,9 @@ class RegressorBase:
         seed : int, numpy.random.Generator or None, optional
             Seeds every random draw of the synthetic sample (both flow draws,
             their observation noise, the scatter, and the y observation
-            noise); None draws fresh randomness. Default is None.
+            noise); None (the default) uses the regressor's seed, so the same
+            call on the same regressor returns the same sample — pass another
+            seed for another draw. Default is None.
 
         Returns
         --------
@@ -227,7 +252,7 @@ class RegressorBase:
             x_range, x_err_range, y_range, y_err_range
         )
 
-        rng_design, rng_scatter = spawn_rngs(seed, 2) if seed is not None else (None, None)
+        rng_design, rng_scatter = spawn_rngs(self.seed if seed is None else seed, 2)
         x_gen, x_err_gen, x_obs_gen, y_gen_kdt, y_err_gen_kdt = gen_xy_obs_prepare(
             self.xflow.flow,
             self.yflow.flow,
@@ -298,7 +323,9 @@ class RegressorBase:
             Range (min, max) for generating y errors. Default is None.
         seed : int, numpy.random.Generator or None, optional
             Seeds each iteration's synthetic sample and observed-subset
-            selection; None draws fresh randomness. Default is None.
+            selection; None (the default) uses the regressor's seed, so the
+            same call on the same regressor repeats its result. Default is
+            None.
 
         Returns
         --------
@@ -327,7 +354,7 @@ class RegressorBase:
         # TODO: parallelize this loop
 
         D_lst, p_lst = [], []
-        rngs = spawn_rngs(seed, K) if seed is not None else [None] * K
+        rngs = spawn_rngs(self.seed if seed is None else seed, K)
 
         for rng in rngs:
             x_obs_gen, y_obs_gen, _, _, _, _ = self.sample(
@@ -340,11 +367,7 @@ class RegressorBase:
                 seed=rng,
             )
 
-            selected = (
-                rng.choice(N_data, M, replace=False)
-                if rng is not None
-                else np.random.choice(N_data, M, replace=False)
-            )
+            selected = rng.choice(N_data, M, replace=False)
             D, p = ks2d2s(x_obs[selected], y_obs[selected], x_obs_gen, y_obs_gen)
 
             D_lst.append(D)
@@ -411,8 +434,9 @@ class RegressorBase:
             range dominates the test. Default is None.
         seed : int, numpy.random.Generator or None, optional
             Seeds each iteration's synthetic sample, observed-subset
-            selection, and permutation draws; None draws fresh randomness.
-            Default is None.
+            selection, and permutation draws; None (the default) uses the
+            regressor's seed, so the same call on the same regressor repeats
+            its result. Default is None.
         x_range : tuple of (float, float), optional
             Range (min, max) for generating x values. Default is None.
             If None, the range is set from the flows (see `sample`).
@@ -455,7 +479,7 @@ class RegressorBase:
         obs = np.stack([x_obs, y_obs], axis=1)
 
         E_lst, p_lst, overfit_lst = [], [], []
-        rngs = spawn_rngs(seed, K) if seed is not None else [None] * K
+        rngs = spawn_rngs(self.seed if seed is None else seed, K)
 
         for rng in rngs:
             x_obs_gen, y_obs_gen, _, _, _, _ = self.sample(
@@ -468,11 +492,7 @@ class RegressorBase:
                 seed=rng,
             )
 
-            selected = (
-                rng.choice(N_data, M, replace=False)
-                if rng is not None
-                else np.random.choice(N_data, M, replace=False)
-            )
+            selected = rng.choice(N_data, M, replace=False)
             gen = np.stack([x_obs_gen, y_obs_gen], axis=1)
             result = energy_test(
                 gen,
@@ -509,12 +529,15 @@ class RegressorML(RegressorBase):
         get_w_add: Callable | None = None,
         func_x2y: Callable | None = None,
         log_prior: Callable | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
         """
         log_prior: callable, log_prior(params) -> log(P(params))
+        seed: the regressor's seed (see RegressorBase) — the default of every
+            integration design the methods build
         """
 
-        super().__init__(xflow, yflow, func_x2y=func_x2y)
+        super().__init__(xflow, yflow, func_x2y=func_x2y, seed=seed)
 
         self._likelihood_ext = construct_likelihood(p_cond)
         self._log_likelihood_ext, self._d_log_likelihood_ext, self._dd_log_likelihood_ext = (
@@ -561,8 +584,9 @@ class RegressorML(RegressorBase):
         """Integration points and weights via get_xyw_trans (ranges default
         from the flows). ``seed`` fixes the integration design's random
         draws (the 20000-point KDE sample of p(y), the Sobol scramble for
-        ``int_method='qmc'``); None draws fresh, so two calls differ by the
-        KDE's Monte Carlo noise."""
+        ``int_method='qmc'``); None (the default) uses the regressor's seed,
+        so every call on one regressor builds the same design — ``fit`` and
+        ``get_cov`` share it by default."""
 
         x_range, x_err_range, y_range, y_err_range = self._set_range(
             x_range, x_err_range, y_range, y_err_range
@@ -589,7 +613,7 @@ class RegressorML(RegressorBase):
             y_transfer=self.yflow.transfer,
             y_transfer_params=self.yflow.transfer_params,
             n=n,
-            seed=seed,
+            seed=self.seed if seed is None else seed,
         )
 
         return x_ext, y_ext, w
@@ -621,8 +645,9 @@ class RegressorML(RegressorBase):
     ) -> jax.Array:
         """Covariance from the negative inverse Hessian of the log-likelihood,
         scaled per sample. ``seed`` (keyword) fixes the integration design;
-        pass the seed of the ``fit`` that produced ``params`` to evaluate on
-        its design (``fit`` itself does so)."""
+        by default it is the regressor's seed, the one ``fit`` built its
+        design from, so the covariance of a fit is evaluated on that fit's
+        design (pass ``seed`` only to evaluate on another)."""
 
         x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, **kwargs)
 
@@ -724,19 +749,22 @@ class RegressorML(RegressorBase):
         """Sobol-QMC posterior grid over [l_bounds, u_bounds] with importance
         weights exp(log_posterior - max). ``seed`` fixes the Sobol scramble
         and, through a child, the integration design of the posterior
-        evaluation; None draws fresh."""
+        evaluation; None (the default) uses the regressor's seed."""
 
         if len(l_bounds) != len(u_bounds):
             raise ValueError("l_bounds and u_bounds should have the same length.")
 
-        sobol_rng, design_rng = spawn_rngs(seed, 2)
+        # the integration design comes from the seed itself (the design of a
+        # fit on this regressor), the scramble from a child of it
+        seed = self.seed if seed is None else seed
+        sobol_rng = spawn_rngs(seed, 1)[0]
         d = len(l_bounds)
         sampler = qmc.Sobol(d=d, scramble=True, seed=sobol_rng)
 
         params_grid = qmc.scale(sampler.random_base2(m=m), l_bounds, u_bounds)
 
         log_posterior = self.log_posterior(
-            x_obs, x_err, y_obs, y_err, params_grid, seed=design_rng, **kwargs
+            x_obs, x_err, y_obs, y_err, params_grid, seed=seed, **kwargs
         )
 
         weight = jnp.exp(log_posterior - jnp.nanmax(log_posterior))
@@ -760,8 +788,9 @@ class RegressorML(RegressorBase):
         **kwargs: ArrayLike,
     ) -> emcee.EnsembleSampler:
         """Run emcee on the log posterior over the pre-computed grid.
-        ``seed`` fixes the chain's random moves and, through a child, the
-        integration design; None draws fresh. A sampler passed in keeps its
+        ``seed`` fixes the chain's random moves and the integration design;
+        None (the default) uses the regressor's seed, so the design is the
+        one a ``fit`` on this regressor built. A sampler passed in keeps its
         own random state (set its ``random_state`` instead)."""
 
         if sampler_kwargs is None:
@@ -770,8 +799,11 @@ class RegressorML(RegressorBase):
         if run_mcmc_kwargs is None:
             run_mcmc_kwargs = {}
 
-        design_rng, chain_rng = spawn_rngs(seed, 2)
-        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, seed=design_rng, **kwargs)
+        # the integration design comes from the seed itself, the chain from a
+        # child of it
+        seed = self.seed if seed is None else seed
+        chain_rng = spawn_rngs(seed, 1)[0]
+        x_ext, y_ext, w = self.get_ext_data(x_obs, x_err, y_obs, y_err, seed=seed, **kwargs)
 
         def log_prob_target(params: jax.Array) -> jax.Array:
             n_sample = x_obs.size
@@ -806,8 +838,16 @@ class RegressorML(RegressorBase):
 class LogLinearML(RegressorML):
     """Log-linear ML regressor: y = 10^(k log10 x + b + sig * eps)."""
 
-    def __init__(self, xflow: FlowVI, yflow: FlowVI, log_prior: Callable | None = None) -> None:
-        """p_cond: lognormal of log10 y around the log-linear prediction."""
+    def __init__(
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        log_prior: Callable | None = None,
+        *,
+        seed: int | np.random.Generator | None = None,
+    ) -> None:
+        """p_cond: lognormal of log10 y around the log-linear prediction;
+        ``seed``: the regressor's seed."""
 
         @jit
         def loglinear_jax(x: jax.Array, params: jax.Array) -> jax.Array:
@@ -847,6 +887,7 @@ class LogLinearML(RegressorML):
             get_w_add=get_w_add_lognorm,
             func_x2y=loglinear_scatter,
             log_prior=log_prior,
+            seed=seed,
         )
 
 
@@ -855,9 +896,16 @@ class SaturatedLogLinearML(RegressorML):
     linear core in log10 space)."""
 
     def __init__(
-        self, xflow: FlowVI, yflow: FlowVI, width: float = 0.1, log_prior: Callable | None = None
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        width: float = 0.1,
+        log_prior: Callable | None = None,
+        *,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
-        """width: sigmoid transition width of saturated_linear_smooth."""
+        """width: sigmoid transition width of saturated_linear_smooth;
+        ``seed``: the regressor's seed."""
 
         def saturated_loglinear_scatter(x: ArrayLike, params: ArrayLike) -> np.ndarray:
             params_loglinear = params[:-1]
@@ -906,6 +954,7 @@ class SaturatedLogLinearML(RegressorML):
             get_w_add=get_w_add_lognorm,
             func_x2y=saturated_loglinear_scatter,
             log_prior=log_prior,
+            seed=seed,
         )
 
 
@@ -923,9 +972,10 @@ class PiecewiseLogLinearML(RegressorML):
         A_eq: ArrayLike | None = None,
         b_eq: ArrayLike | None = None,
         log_prior: Callable | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
         """A_eq/b_eq optionally constrain updates to the hyperplane
-        A_eq @ params + b_eq = 0."""
+        A_eq @ params + b_eq = 0; ``seed``: the regressor's seed."""
 
         self.n_piece = n_piece
         piecewise_linear = generate_piecewise_linear(n_piece)
@@ -980,6 +1030,7 @@ class PiecewiseLogLinearML(RegressorML):
             get_w_add=get_w_add_lognorm,
             func_x2y=piecewise_loglinear_scatter,
             log_prior=log_prior,
+            seed=seed,
         )
 
     def parse_piecewise_params(self, params: ArrayLike) -> tuple:
@@ -1006,8 +1057,10 @@ class PiecewiseLogLinearStudentTML(RegressorML):
         A_eq: ArrayLike | None = None,
         b_eq: ArrayLike | None = None,
         log_prior: Callable | None = None,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
-        """Same layout as PiecewiseLogLinearML with a student-t scatter."""
+        """Same layout as PiecewiseLogLinearML with a student-t scatter;
+        ``seed``: the regressor's seed."""
 
         self.n_piece = n_piece
         piecewise_linear = generate_piecewise_linear(n_piece)
@@ -1067,6 +1120,7 @@ class PiecewiseLogLinearStudentTML(RegressorML):
             get_w_add=get_w_add_lognorm,
             func_x2y=piecewise_loglinear_scatter,
             log_prior=log_prior,
+            seed=seed,
         )
 
     def parse_piecewise_params(self, params: ArrayLike) -> tuple:
@@ -1081,8 +1135,16 @@ class PiecewiseLogLinearStudentTML(RegressorML):
 class LogLinearStudentTML(RegressorML):
     """Log-linear student-t ML regressor (see arXiv:2411.02380)."""
 
-    def __init__(self, xflow: FlowVI, yflow: FlowVI, log_prior: Callable | None = None) -> None:
-        """p_cond: student-t of log10 y around the log-linear prediction."""
+    def __init__(
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        log_prior: Callable | None = None,
+        *,
+        seed: int | np.random.Generator | None = None,
+    ) -> None:
+        """p_cond: student-t of log10 y around the log-linear prediction;
+        ``seed``: the regressor's seed."""
 
         @jit
         def loglinear_jax(x: jax.Array, params: jax.Array) -> jax.Array:
@@ -1125,14 +1187,18 @@ class LogLinearStudentTML(RegressorML):
             get_w_add=get_w_add_lognorm,  # same as lognorm
             func_x2y=loglinear_scatter_student_t,
             log_prior=log_prior,
+            seed=seed,
         )
 
 
 class LinearML(RegressorML):
     """Linear ML regressor: y = k x + b + sig * eps."""
 
-    def __init__(self, xflow: FlowVI, yflow: FlowVI) -> None:
-        """p_cond: gaussian of y around the linear prediction."""
+    def __init__(
+        self, xflow: FlowVI, yflow: FlowVI, *, seed: int | np.random.Generator | None = None
+    ) -> None:
+        """p_cond: gaussian of y around the linear prediction; ``seed``: the
+        regressor's seed."""
 
         @jit
         def linear_jax(x: jax.Array, params: jax.Array) -> jax.Array:
@@ -1158,6 +1224,7 @@ class LinearML(RegressorML):
             step_constructor=construct_linear_step,
             get_w_add=None,
             func_x2y=linear_scatter,
+            seed=seed,
         )
 
 
@@ -1170,11 +1237,13 @@ class RegressorGrid(RegressorBase):
     x_obs=..., y_obs=..., y_min=..., y_max=...)`` and must return
     ``compare(*params, seed=None) -> (stat, p_value)``; ``y_min``/``y_max``
     are the configured y range, the clip bounds of the synthetic y at every
-    grid point. On the numpy backend a seeded ``fit`` passes each grid point
-    its own ``seed`` (an int) for the point's draws; without one the keyword
-    is not passed.
+    grid point. On the numpy backend ``fit`` passes each grid point its own
+    ``seed`` (an int, a child of the regressor's) for the point's draws.
     The base class binds none; statistic subclasses bind their own (the KS
-    layer below, the permutation energy test, ...).
+    layer below, the permutation energy test, ...). The regressor's ``seed``
+    (see :class:`RegressorBase`) fixes the synthetic side of ``fit`` and
+    ``confidence_set``: the inputs shared by every grid point and every
+    grid point's own draws, on both backends.
     """
 
     compare_constructor: Callable | None = None
@@ -1195,13 +1264,15 @@ class RegressorGrid(RegressorBase):
         parser: Callable,
         print_mean_std: Callable,
         gen_new_grid: str | Callable = "mean_std",
+        seed: int | np.random.Generator | None = None,
     ) -> None:
-        """gen_new_grid: 'mean_std', 'quantile', or a custom callable."""
+        """gen_new_grid: 'mean_std', 'quantile', or a custom callable;
+        ``seed``: the regressor's seed."""
 
         if func_x2y is None:
             raise ValueError("No function to convert x to y is provided.")
 
-        super().__init__(xflow, yflow, func_x2y=func_x2y)
+        super().__init__(xflow, yflow, func_x2y=func_x2y, seed=seed)
 
         self.parser = parser
         self.print_mean_std = print_mean_std
@@ -1238,16 +1309,15 @@ class RegressorGrid(RegressorBase):
         y_obs: ArrayLike,
         *,
         N: int,
-        seed: int | None,
         x_range: tuple[float, float] | None,
         x_err_range: tuple[float, float] | None,
         y_range: tuple[float, float] | None,
         y_err_range: tuple[float, float] | None,
-    ) -> tuple[Callable, Callable | None, int | None, int | None]:
+    ) -> tuple[Callable, Callable | None, int, int]:
         """The setup shared by :meth:`fit` and :meth:`confidence_set`: the
         synthetic-side inputs shared by every grid point, the backend's
-        compare callables, and the child seeds of the zoom-in and refinement
-        grid evaluations."""
+        compare callables, and the child seeds (of the regressor's ``seed``)
+        of the zoom-in and refinement grid evaluations."""
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
 
@@ -1255,7 +1325,7 @@ class RegressorGrid(RegressorBase):
             x_range, x_err_range, y_range, y_err_range, return_numpy=True
         )
 
-        design_seed, grid_seed, refine_seed = child_seeds(seed, 3)
+        design_seed, grid_seed, refine_seed = child_seeds(self.seed, 3)
 
         x_gen, _, x_obs_gen, y_kdt, y_err_kdt = gen_xy_obs_prepare(
             self.xflow.flow,
@@ -1322,7 +1392,6 @@ class RegressorGrid(RegressorBase):
         refine: bool = True,
         gen_new_grid_kwargs: dict | None = None,
         gen_new_grid_refine_kwargs: dict | None = None,
-        seed: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Fit model parameters to observed data using grid-based search and refinement.
@@ -1333,6 +1402,14 @@ class RegressorGrid(RegressorBase):
         distributions via the bound two-sample compare statistic, and iteratively zooms into regions of
         low distribution difference. An optional refinement step performs a final dense
         grid search around the best-fit region obtained from the zoom-in procedure.
+
+        The fit's randomness all derives from the regressor's ``seed``
+        (:class:`RegressorBase`): the inputs shared by every grid point (the
+        x draw with its observation noise and the y error-matching table),
+        every grid point's own draws (scatter, observation noise,
+        permutations — one child seed per point, on the numpy backend), and
+        the jax backend's noise and masks, so two fits on one regressor are
+        identical whatever numpy's global RNG holds.
 
         Parameters
         ----------
@@ -1375,15 +1452,6 @@ class RegressorGrid(RegressorBase):
             grid generation.
         gen_new_grid_refine_kwargs : dict or None, optional
             Keyword arguments passed to ``gen_new_grid`` during the refinement step.
-        seed : int or None, optional
-            Seed of the synthetic side: the inputs shared by every grid point
-            (the x draw with its observation noise and the y error-matching
-            table) and, on the numpy backend, every grid point's own draws
-            (scatter, observation noise, permutations — one child seed per
-            point, so two fits with the same seed are identical to the last
-            bit whatever numpy's global RNG holds). The jax backend draws its
-            per-grid-point noise from the seed given at construction. None
-            draws fresh randomness. Default is None.
 
         Returns
         -------
@@ -1423,7 +1491,6 @@ class RegressorGrid(RegressorBase):
             x_obs,
             y_obs,
             N=N,
-            seed=seed,
             x_range=x_range,
             x_err_range=x_err_range,
             y_range=y_range,
@@ -1505,9 +1572,15 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
     """Log-linear regressor fitted by KS grid search."""
 
     def __init__(
-        self, xflow: FlowVI, yflow: FlowVI, gen_new_grid: str | Callable = "mean_std"
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        gen_new_grid: str | Callable = "mean_std",
+        *,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
-        """KS grid search on the (k, b, sig) log-linear family."""
+        """KS grid search on the (k, b, sig) log-linear family; ``seed``: the
+        regressor's seed."""
 
         super().__init__(
             xflow,
@@ -1516,6 +1589,7 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
             parser=parser_anylinear,
             print_mean_std=print_mean_std_loglinear,
             gen_new_grid=gen_new_grid,
+            seed=seed,
         )
 
 
@@ -1523,9 +1597,15 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
     """Linear regressor fitted by KS grid search."""
 
     def __init__(
-        self, xflow: FlowVI, yflow: FlowVI, gen_new_grid: str | Callable = "mean_std"
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        gen_new_grid: str | Callable = "mean_std",
+        *,
+        seed: int | np.random.Generator | None = None,
     ) -> None:
-        """KS grid search on the (k, b, sig) linear family."""
+        """KS grid search on the (k, b, sig) linear family; ``seed``: the
+        regressor's seed."""
 
         super().__init__(
             xflow,
@@ -1534,6 +1614,7 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
             parser=parser_anylinear,
             print_mean_std=print_mean_std_loglinear,
             gen_new_grid=gen_new_grid,
+            seed=seed,
         )
 
 
@@ -1550,12 +1631,15 @@ class RegressorEnergyGrad(RegressorBase):
     gives the sandwich covariance of the estimate and :meth:`bootstrap` refits
     it on resampled data with a fresh synthetic side.
 
-    The constructor's ``seed`` is the one authority over the regressor's
-    randomness: :meth:`fit` draws its synthetic design from it,
+    The regressor's ``seed`` (:class:`RegressorBase`) is the one authority over
+    its randomness: :meth:`fit` draws its synthetic design from it,
     :meth:`covariance` evaluates the sandwich on that same design, and
-    :meth:`bootstrap` derives every replicate's draws from it. The ``scale``
-    is a property of the data, not of the regressor: :meth:`covariance` and
-    :meth:`bootstrap` take it explicitly and do not reuse the fit's.
+    :meth:`bootstrap` derives every replicate's draws from a child of it — so
+    a fit and its sandwich cannot be given different seeds by mistake, and
+    the whole object is repeated by ``type(self)(..., seed=self.seed)``. The
+    ``scale`` is a property of the data, not of the regressor:
+    :meth:`covariance` and :meth:`bootstrap` take it explicitly and do not
+    reuse the fit's unless asked to (``last_fit=True``).
     """
 
     def __init__(
@@ -1568,12 +1652,12 @@ class RegressorEnergyGrad(RegressorBase):
         seed: int | np.random.Generator | None = None,
     ) -> None:
         """Store the numpy and jax scatter functions and the regressor's
-        ``seed`` (a Generator is consumed for one int seed)."""
+        ``seed`` (resolved to an int: a Generator is consumed for one draw,
+        None draws fresh)."""
 
-        super().__init__(xflow, yflow, func_x2y=func_x2y)
+        super().__init__(xflow, yflow, func_x2y=func_x2y, seed=seed)
 
         self.func_x2y_jax = func_x2y_jax
-        self.seed = None if seed is None else _int_seed(seed)
 
     def fit(
         self,
@@ -1666,17 +1750,10 @@ class RegressorEnergyGrad(RegressorBase):
 
         Attributes
         ----------
-        fit_seed_ : int
-            The effective seed of this fit: the constructor's ``seed``, or a
-            fresh draw when the regressor has none. :meth:`covariance`
-            evaluates on this design when the regressor is unseeded; a fit
-            made with it on a seeded regressor
-            (``type(self)(..., seed=fit_seed_)``) repeats this one.
         fit_scale_ : ndarray or None
             The ``scale`` of this fit, recorded for :meth:`covariance` and
             :meth:`bootstrap`, which take ``scale`` explicitly.
         """
-        seed = self.seed if self.seed is not None else fresh_seed()
         params, loss_history = self._fit(
             x_obs,
             y_obs,
@@ -1687,7 +1764,7 @@ class RegressorEnergyGrad(RegressorBase):
             atol=atol,
             rtol=rtol,
             check_per_step=check_per_step,
-            seed=seed,
+            seed=self.seed,
             n_seeds=n_seeds,
             optimizer=optimizer,
             verbose=verbose,
@@ -1697,7 +1774,6 @@ class RegressorEnergyGrad(RegressorBase):
             y_range=y_range,
             y_err_range=y_err_range,
         )
-        self.fit_seed_ = seed
         self.fit_scale_ = None if scale is None else np.asarray(scale, dtype=float)
         return params, loss_history
 
@@ -1886,25 +1962,23 @@ class RegressorEnergyGrad(RegressorBase):
         Notes
         -----
         The sandwich is evaluated on the fitting design: the synthetic design
-        comes from the regressor's ``seed``, which :meth:`fit` drew from too;
-        on an unseeded regressor it is the ``fit_seed_`` of the last fit (the
-        estimate is the realized minimum of that design's loss, and one
+        comes from the regressor's ``seed``, which :meth:`fit` drew from too
+        (the estimate is the realized minimum of that design's loss, and one
         design-sd away from a design's own minimum its curvature along the
         flat directions is systematically too small — the sandwich then
         overestimates the variance by a median factor of about 12 on the
-        example mock), and without a previous fit it is fresh. Pass the same
-        ``N``, ``n_seeds``, and ranges as the fit: they define the design.
+        example mock). Pass the same ``N``, ``n_seeds``, and ranges as the
+        fit: they define the design.
         """
         if n_seeds < 1:
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
-        seed = self.seed if self.seed is not None else getattr(self, "fit_seed_", None)
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
         losses = self._build_losses(
             x_obs,
             y_obs,
             N=N,
-            seed=seed,
+            seed=self.seed,
             n_seeds=n_seeds,
             scale=scale,
             x_range=x_range,
@@ -1997,14 +2071,9 @@ class RegressorEnergyGrad(RegressorBase):
             ``params`` ``(B, p)``: the refitted parameters; ``std`` ``(p,)``:
             their standard deviation; ``ci_lower``/``ci_upper`` ``(p,)``: the
             normal interval around ``params``; ``n_unique`` ``(B,)``: the
-            number of distinct data points of each replicate.
-
-        Attributes
-        ----------
-        bootstrap_seed_ : int
-            The seed the replicate draws derive from: a child of the
-            regressor's ``seed``, or a fresh draw on every call when the
-            regressor is unseeded.
+            number of distinct data points of each replicate. The replicates
+            derive from a child of the regressor's ``seed``, so the same
+            regressor repeats them.
         """
         if method not in ("pairs", "parametric"):
             raise ValueError(f"method must be 'pairs' or 'parametric', not {method!r}")
@@ -2021,9 +2090,7 @@ class RegressorEnergyGrad(RegressorBase):
         # the replicates' seed is a child of the regressor's, not the
         # regressor's itself: the draws of the replicates stay off the
         # fitting design's stream
-        seed = int_seeds(self.seed, 1)[0] if self.seed is not None else fresh_seed()
-        self.bootstrap_seed_ = seed
-        rngs = spawn_rngs(seed, B)
+        rngs = spawn_rngs(int_seeds(self.seed, 1)[0], B)
         replicates = np.empty((B, params.size))
         n_unique = np.empty(B, dtype=int)
         for b, rng in enumerate(rngs):
@@ -2104,10 +2171,11 @@ class RegressorEnergyPT(RegressorGrid):
     gen_new_grid : str, optional
         Zoom-in grid regeneration scheme. Default is 'mean_std'.
     seed : int or None, optional
-        Seed of the jax backend's noise draws and permutation masks, fixed
-        at construction; None draws fresh randomness. The numpy backend's
-        per-grid-point draws are seeded through ``fit(seed=...)`` instead.
-        Default is None.
+        The regressor's seed (`RegressorBase`): the jax backend's noise draws
+        and permutation masks, and on the numpy backend every grid point's
+        own draws and the shared synthetic inputs, all derive from it, so
+        two fits on one regressor are identical; None draws a fresh seed at
+        construction. Default is None.
     scale : array_like, str or None, optional
         Per-feature multipliers ``(2,)`` of the energy distance on the
         ``(x, y)`` plane, or ``'unit_variance'`` (``1 / std`` of every
@@ -2164,6 +2232,7 @@ class RegressorEnergyPT(RegressorGrid):
             parser=parser,
             print_mean_std=print_mean_std,
             gen_new_grid=gen_new_grid,
+            seed=seed,
         )
 
         self.func_x2y_jax = func_x2y_jax
@@ -2182,7 +2251,7 @@ class RegressorEnergyPT(RegressorGrid):
             self.compare_batch_constructor = partial(
                 construct_energy_compare_jax,
                 permutations=permutations,
-                seed=seed,
+                seed=self.seed,
                 scale=scale,
                 weight=weight,
             )
@@ -2196,7 +2265,6 @@ class RegressorEnergyPT(RegressorGrid):
         alpha: float = 0.05,
         N: int = 1000,
         num_process: int = 10,
-        seed: int | None = None,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
@@ -2237,10 +2305,6 @@ class RegressorEnergyPT(RegressorGrid):
         num_process : int, optional
             Worker processes of the numpy backend; ignored by the jax
             backend. Default is 10.
-        seed : int or None, optional
-            Seed of the synthetic side (the shared inputs and, on the numpy
-            backend, every grid point's draws); None draws fresh randomness.
-            Default is None.
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
 
@@ -2263,7 +2327,6 @@ class RegressorEnergyPT(RegressorGrid):
             x_obs,
             y_obs,
             N=N,
-            seed=seed,
             x_range=x_range,
             x_err_range=x_err_range,
             y_range=y_range,

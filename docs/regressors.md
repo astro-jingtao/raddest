@@ -6,6 +6,7 @@
 classDiagram
     class RegressorBase {
         holds xflow / yflow
+        seed: int, drawn at construction
         +sample(params, N, ...)
         +ks_test(params, x_obs, y_obs, ...)
         +energy_test(params, x_obs, y_obs, ...)
@@ -57,6 +58,8 @@ classDiagram
     _PositiveSigmaGridMixin <|-- LinearKS
     _PositiveSigmaGridMixin <|-- LogLinearEnergyPT
 ```
+
+Every regressor carries one `seed`, a constructor argument of `RegressorBase` that is drawn fresh when omitted and recorded as `seed`. It is the default of every random draw the object makes — the fit's synthetic side, the sandwich, the bootstrap, the confidence set, the ML integration design, and the `sample`/`ks_test`/`energy_test` tools — so a regressor repeats itself, `fit` and `confidence_set` take no seed, and `type(reg)(..., seed=reg.seed)` rebuilds a regressor's randomness.
 
 ## The strategy axis
 

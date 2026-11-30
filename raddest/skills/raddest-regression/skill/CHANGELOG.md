@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-30
+
+### Changed
+
+- Hard Rule 5 and the method guide: every regressor takes its `seed` at construction (`RegressorBase`), not only the gradient fitter — it is the default of `fit`, `covariance`, `bootstrap`, `confidence_set`, the ML integration design, and of `sample`/`ks_test`/`energy_test`; a regressor built without one draws a seed at construction and records it as `seed`; `fit` and `confidence_set` of the grid regressors take no seed; `fit_seed_`/`bootstrap_seed_` are gone. The ML recipe constructs with `seed=0` and no longer passes seeds per call.
+
 ## 2026-11-29
 
 ### Changed

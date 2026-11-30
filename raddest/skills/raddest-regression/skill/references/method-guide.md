@@ -45,7 +45,7 @@ yflow = fit_flow(y_obs, y_err)
 ```python
 from raddest.api.fitter import LogLinearML
 
-regressor = LogLinearML(xflow, yflow)
+regressor = LogLinearML(xflow, yflow, seed=0)
 params_ml, params_std, cov = regressor.fit(
     x_obs,
     x_err,
@@ -55,7 +55,7 @@ params_ml, params_std, cov = regressor.fit(
 )
 ```
 
-`fit` runs gradient ascent on the exact likelihood (Gauss-Hermite integration over the error convolution) and returns the ML parameters, their std from the inverse Hessian, and the covariance (evaluated on the integration design the optimizer ran on). Start `sig` (last element) positive; bad starts mostly manifest as slow convergence — check `verbose=True` output. The integration weights rest on a 20000-point KDE sample of p(y) drawn fresh on every call: `seed=` (any fixed seed) on `fit`, `log_likelihood`, `log_posterior`, `get_cov`, `get_posterior_qmc`, and `get_posterior_mcmc` fixes that design and the posterior tools' own draws, so pass the same seed to calls whose numbers must be comparable.
+`fit` runs gradient ascent on the exact likelihood (Gauss-Hermite integration over the error convolution) and returns the ML parameters, their std from the inverse Hessian, and the covariance (evaluated on the integration design the optimizer ran on). Start `sig` (last element) positive; bad starts mostly manifest as slow convergence — check `verbose=True` output. The integration weights rest on a 20000-point KDE sample of p(y); the regressor's `seed` (constructor, as above) fixes that design, and every method of the regressor — `fit`, `log_likelihood`, `log_posterior`, `get_cov`, `get_posterior_qmc`, `get_posterior_mcmc` — builds the same design from it by default, so numbers computed on one regressor are comparable without passing seeds around (`get_cov` after `fit` lands on the fit's design). A per-call `seed=` on any of them overrides the design for that call.
 
 Piecewise variant: `PiecewiseLogLinearML(xflow, yflow, n_piece)` with parameter layout `(b0, x0, k_1..k_n, dx_1..dx_{n-1}, sig)` — intercept and first breakpoint, per-piece slopes, breakpoint spacings (positive), and scatter.
 
@@ -65,7 +65,7 @@ Piecewise variant: `PiecewiseLogLinearML(xflow, yflow, n_piece)` with parameter 
 import numpy as np
 from raddest.api.fitter import LogLinearKS
 
-regressor = LogLinearKS(xflow, yflow)
+regressor = LogLinearKS(xflow, yflow, seed=0)
 params_mean, params_std, res_arr = regressor.fit(
     x_obs,
     y_obs,
@@ -86,7 +86,7 @@ params_mean, params_std, res_arr = regressor.fit(
 ```python
 from raddest.api.fitter import LogLinearEnergyPT
 
-regressor = LogLinearEnergyPT(xflow, yflow, permutations=200)
+regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, seed=0)
 params_mean, params_std, res_arr = regressor.fit(
     x_obs,
     y_obs,
@@ -124,9 +124,9 @@ params_hat, loss_history = regressor.fit(
 )
 ```
 
-The synthetic sample is generated differentiably from the parameters. The regressor's `seed` is given at construction and is the one authority over its randomness: `fit` draws every draw (flow samples, noise) from it, `covariance` evaluates on that design, and `bootstrap` derives its replicates from it — so construct the regressor with a `seed` whenever the result must be reproducible; without one every call is fresh, and a fit records its effective seed as `regressor.fit_seed_` (repeat it on `LogLinearEnergyGrad(xflow, yflow, seed=fit_seed_)`). The estimator's variance has a data part scaling as `1 / M` and a simulation part scaling as `1 / (n_seeds * N)`: with few data pass several `n_seeds` (independent synthetic samples whose losses are averaged; the cost per step grows linearly) or a large `N`. adam minimizes the energy distance to the observed sample. `scale=` (a numeric vector, one positive multiplier per feature `(x, y)`) weights the features of that distance — weight `y` up to make the fit look harder at `y`; a common factor changes nothing; the scale is data, not a property of the regressor, so `covariance` and `bootstrap` take it explicitly (default: no scaling) — pass the fit's scale (`regressor.fit_scale_`) for the fitted estimator's sandwich or refits. `loss_history` holds the averaged loss at every `check_per_step` steps — a flat tail means convergence, a constant high loss means a bad start or a too-small `N`.
+The synthetic sample is generated differentiably from the parameters. The regressor's `seed` is given at construction and is the one authority over its randomness: `fit` draws every draw (flow samples, noise) from it, `covariance` evaluates on that design, and `bootstrap` derives its replicates from a child of it — so construct the regressor with a `seed` whenever the result must be reproducible; without one the regressor draws a seed at construction and records it as `regressor.seed` (repeat the regressor with `LogLinearEnergyGrad(xflow, yflow, seed=regressor.seed)`), and `fit` takes no seed. The estimator's variance has a data part scaling as `1 / M` and a simulation part scaling as `1 / (n_seeds * N)`: with few data pass several `n_seeds` (independent synthetic samples whose losses are averaged; the cost per step grows linearly) or a large `N`. adam minimizes the energy distance to the observed sample. `scale=` (a numeric vector, one positive multiplier per feature `(x, y)`) weights the features of that distance — weight `y` up to make the fit look harder at `y`; a common factor changes nothing; the scale is data, not a property of the regressor, so `covariance` and `bootstrap` take it explicitly (default: no scaling) — pass the fit's scale (`regressor.fit_scale_`) for the fitted estimator's sandwich or refits. `loss_history` holds the averaged loss at every `check_per_step` steps — a flat tail means convergence, a constant high loss means a bad start or a too-small `N`.
 
-Uncertainty of a gradient fit, by question. The covariance matrix: `regressor.covariance(x_obs, y_obs, params_hat)` — the two-sample sandwich covariance (`data` and `simulation` parts returned separately), evaluated at the estimate on the fitting design (the regressor's `seed`, or the last fit's `fit_seed_` on an unseeded regressor; pass the same `N` and `n_seeds` as the fit), tens of milliseconds. Marginal intervals by refitting: `regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` — `B` refits on resampled data with a fresh synthetic side each time (`'pairs'`: resample the observed pairs; `'parametric'`: new data from the fitted model); use the returned normal interval around the estimate, not a percentile interval read off the pairs replicates (they are centred on the dataset's pseudo-truth, one simulation standard error from the estimate). The joint confidence set with its degeneracies: `LogLinearEnergyPT(xflow, yflow).confidence_set(x_obs, y_obs, params_list, alpha=0.05)` — the energy permutation test inverted on a grid around the estimate; take the axis projections as marginal intervals, widen the grid where `censored` is set, and do not read a slice through the estimate as an interval.
+Uncertainty of a gradient fit, by question. The covariance matrix: `regressor.covariance(x_obs, y_obs, params_hat)` — the two-sample sandwich covariance (`data` and `simulation` parts returned separately), evaluated at the estimate on the fitting design (the regressor's `seed`; pass the same `N` and `n_seeds` as the fit), tens of milliseconds. Marginal intervals by refitting: `regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` — `B` refits on resampled data with a fresh synthetic side each time (`'pairs'`: resample the observed pairs; `'parametric'`: new data from the fitted model); use the returned normal interval around the estimate, not a percentile interval read off the pairs replicates (they are centred on the dataset's pseudo-truth, one simulation standard error from the estimate). The joint confidence set with its degeneracies: `LogLinearEnergyPT(xflow, yflow).confidence_set(x_obs, y_obs, params_list, alpha=0.05)` — the energy permutation test inverted on a grid around the estimate; take the axis projections as marginal intervals, widen the grid where `censored` is set, and do not read a slice through the estimate as an interval.
 
 ## 6. Evaluation
 
@@ -139,7 +139,7 @@ E, p, overfit = regressor.energy_test(
 )
 ```
 
-`energy_test` is two-tailed by default: `p` is small both when the synthetic sample differs from the data and when it is too similar, and `overfit` is True when the statistic lies in the lower tail at level `alpha` (default 0.05) — a flag raised by parameters fitted to this same data with the energy distance, so a goodness-of-fit p-value at such parameters is not a verdict. The flag can only fire when `permutations >= 1 / alpha - 1` (19 at the default alpha); fewer permutations draw a warning, and `permutation_resolution(alpha=alpha)` gives the count for any level. Pass `two_tailed=False` for the one-tailed p-value alone. `energy_test` also accepts `M` (subsample size of the observed data) and `K` (repeat count, returning lists). Prefer comparing p-values between candidate parameter sets over reading one absolute p-value as verdict.
+`energy_test` is two-tailed by default: `p` is small both when the synthetic sample differs from the data and when it is too similar, and `overfit` is True when the statistic lies in the lower tail at level `alpha` (default 0.05) — a flag raised by parameters fitted to this same data with the energy distance, so a goodness-of-fit p-value at such parameters is not a verdict. The flag can only fire when `permutations >= 1 / alpha - 1` (19 at the default alpha); fewer permutations draw a warning, and `permutation_resolution(alpha=alpha)` gives the count for any level. Pass `two_tailed=False` for the one-tailed p-value alone. `energy_test` also accepts `M` (subsample size of the observed data) and `K` (repeat count, returning lists). Prefer comparing p-values between candidate parameter sets over reading one absolute p-value as verdict. Both tests default their `seed` to the regressor's, so a call on one regressor repeats itself; pass `seed=` for another draw.
 
 The energy distance weights the features by their spread, so an axis that spans a wider range dominates the test — on `FlowVI.energy_test`'s `(x_obs, x_err)` plane the raw units test `x_obs` almost alone. `scale` rebalances them: one positive multiplier per feature, or `scale="unit_variance"` (the test computes `1 / std` of every feature of the pooled generated-and-observed sample, so each enters with unit variance). The energy grid regressors take the same `scale` at construction (`LogLinearEnergyPT(xflow, yflow, permutations=200, scale="unit_variance")`, both backends). Take the scale from the pooled sample (the test stays exact only then) and expect a common factor on all features to change nothing.
 

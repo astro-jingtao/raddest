@@ -515,15 +515,28 @@ class TestMLSeeds:
     def test_design_and_fit_reproducible_under_seed(self, ml_regressor, obs_data):
         x_obs, x_err, y_obs, y_err = obs_data
         params = jnp.asarray([2.0, 0.5, 0.1])
-        # the integration design rests on a fresh KDE sample: two default
-        # calls differ, the same seed gives the same likelihood
+        # the integration design rests on a KDE sample drawn from the
+        # regressor's seed by default: two default calls are identical, the
+        # same per-call seed gives the same likelihood, another differs
         ll_a = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=1)
         ll_b = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=1)
         assert float(ll_a[0]) == float(ll_b[0])
-        ll_fresh = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params)
-        assert float(ll_fresh[0]) != float(ll_a[0])
+        ll_default = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params)
+        ll_default_again = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params)
+        assert float(ll_default[0]) == float(ll_default_again[0])
+        assert float(ll_default[0]) != float(ll_a[0])
         ll_c = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=2)
         assert float(ll_c[0]) != float(ll_a[0])
+        # two regressors built without a seed drew different ones
+        other = LogLinearML(ml_regressor.xflow, ml_regressor.yflow)
+        assert isinstance(other.seed, int)
+        assert other.seed != ml_regressor.seed
+        assert float(other.log_likelihood(x_obs, x_err, y_obs, y_err, params)[0]) != float(
+            ll_default[0]
+        )
+        # a seeded regressor's default design is the per-call seed's
+        seeded = LogLinearML(ml_regressor.xflow, ml_regressor.yflow, seed=1)
+        assert float(seeded.log_likelihood(x_obs, x_err, y_obs, y_err, params)[0]) == float(ll_a[0])
 
         fit_a = ml_regressor.fit(x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, seed=1)
         fit_b = ml_regressor.fit(x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, seed=1)
