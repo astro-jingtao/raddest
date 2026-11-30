@@ -22,9 +22,10 @@ Three flavors are provided for the fitting optimizers:
   the multiprocess numpy path.
 - :func:`energy_null` — the permutation null in closed form: the exact mean
   and standard deviation of the statistic over the random splits of the pooled
-  sample, and the rank-one law's p-value, with no permutation floor; the grid
-  comparators and the energy grid regressors weight a grid by it under
-  ``weight="law"``.
+  sample, and a law for the null's shape — the rank-one law, the three-moment
+  law, or the exact Gaussian quadratic form (Imhof) — giving a p-value with
+  no permutation floor; the grid comparators and the energy grid regressors
+  weight a grid by it under a closed-form ``weight`` (the default).
 
 The flavors' statistics are checked against recorded reference values (see
 ``test/test_energy.py``). The jax flavors compute in float32 — in float64
@@ -468,6 +469,144 @@ def _null_moments_from_sums(
     return mean_t / denom, math.sqrt(max(var_t, 0.0)) / denom
 
 
+NULL_LAWS = ("rank_one", "three_moment", "quadratic")
+DEFAULT_NULL_LAW = "three_moment"
+WEIGHTS = ("permutation", *NULL_LAWS)
+DEFAULT_WEIGHT = DEFAULT_NULL_LAW
+
+
+def check_weight(weight: str) -> None:
+    """ValueError unless ``weight`` names a grid weight: the permutation
+    p-value or one of the closed-form laws."""
+    if weight not in WEIGHTS:
+        raise ValueError(f"weight must be one of {WEIGHTS}, not {weight!r}")
+
+
+def _centered_distances(d: np.ndarray) -> np.ndarray:
+    """``A = -C d C``, the negated double-centred pooled distance matrix
+    (positive semi-definite for a Euclidean distance matrix); the energy
+    distance is ``a' A a`` up to the normalisation of
+    :func:`_null_moments_from_sums`."""
+    row = d.mean(axis=1)
+    return -(d - row[:, None] - row[None, :] + d.mean())
+
+
+def _spectrum_moments(a: np.ndarray) -> tuple[float, float, float]:
+    """``(S2, S3, S4)``, the second, third and fourth power sums of the
+    eigenvalues of the symmetric matrix ``a``, from ``B = a a`` through one
+    float32 matmul: ``S2 = sum a_ij^2``, ``S3 = sum B_ij a_ij = tr a^3``,
+    ``S4 = sum B_ij^2 = tr a^4``. The float32 product rounds at about
+    ``n 2^-24`` relative (1e-6 at n = 10^4), far below what the skewness and
+    kurtosis it feeds resolve; float64 would cost twice the time."""
+    a32 = np.asarray(a, dtype=np.float32)
+    b = a32 @ a32
+    return float(np.sum(a * a)), float(np.einsum("ij,ij->", b, a32)), float(np.sum(b * b))
+
+
+def _law_skew(trace_cube: float, sq_sum: float) -> float:
+    """Skewness of the asymptotic null, ``sqrt(8) S3 / S2^1.5``."""
+    return math.sqrt(8.0) * trace_cube / sq_sum**1.5
+
+
+def _rank_one_sf(z: ArrayLike) -> ArrayLike:
+    """Survival function of the rank-one law: ``1 + sqrt(2) z`` is ``chi2_1``."""
+    return _chi2.sf(1.0 + math.sqrt(2.0) * z, 1)
+
+
+def _three_moment_sf(z: ArrayLike, skew: float) -> ArrayLike:
+    """Survival function of the three-moment law: a scaled ``chi2_d`` of the
+    null's skewness, ``d = 8 / skew^2``, matching mean, variance and skewness."""
+    d = 8.0 / skew**2
+    return _chi2.sf(d + math.sqrt(2.0 * d) * z, d)
+
+
+_GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
+_QF_WORK = 2e7
+
+
+def _qf_sf(z: float, mu: np.ndarray) -> float:
+    """``P(Q > z)`` for ``Q = sum_j mu_j (Z_j^2 - 1)`` with ``sum mu_j^2 = 1/2``
+    (so ``var Q = 1``): the exact asymptotic null of the standardized
+    statistic, by Imhof's inversion of its characteristic function,
+
+    ``sf(z) = 1/2 + (1/pi) int_0^inf sin(theta(t)) / (t rho(t)) dt``,
+    ``theta(t) = 1/2 sum_j arctan(2 t mu_j) - t (z + sum_j mu_j)``,
+    ``log rho(t) = 1/4 sum_j log1p(4 t^2 mu_j^2)``.
+
+    For ``z >= 0`` theta decreases monotonically (``theta' <= -z``), so the
+    integrand is an oscillation of local period ``2 pi / (z + sum mu_j)``
+    under a decaying envelope; the integral is taken as one Gauss-Legendre
+    panel of 16 nodes per such period (the integrand is analytic within a
+    panel: machine precision per panel), out to the ``t`` where the envelope
+    is below 1e-12. Validated against ``chi2.sf`` for one term (ratio
+    1.000000) and against 2e7 Monte-Carlo draws for a ridge spectrum at
+    n = 400 (0.998-1.000). Where the work would exceed ``n_panels n_terms =
+    2e7`` — a p-value below about 1e-3 at n = 10^4, 1e-12 at n = 400 — the
+    three-moment law stands in: the panel count grows linearly with ``z``.
+    The result is clipped to [0, 1]: an inversion of order 1e-16 can come
+    out as -1e-16 where the tail has long vanished.
+    """
+    mu = np.asarray(mu, dtype=np.float64)
+    mu = np.sort(mu[mu > 0])[::-1]
+    s = float(mu.sum())
+    if z >= 0:
+        omega = z + s
+    else:
+        omega = max(abs(z), abs(z + s), 1.0)
+    panel = 2.0 * math.pi / omega
+    # t_max: the smallest t with exp(-log rho(t)) / t < 1e-12, by bisection
+    lo, hi = 1e-6, 1e7
+    for _ in range(100):
+        mid = math.sqrt(lo * hi)
+        if math.exp(-0.25 * np.log1p(4.0 * mid**2 * mu**2).sum()) / mid < 1e-12:
+            hi = mid
+        else:
+            lo = mid
+    n_panels = math.ceil(hi * 1.2 / panel)
+    if n_panels * mu.size > _QF_WORK:
+        s2, s3 = float(np.sum(mu**2)), float(np.sum(mu**3))
+        return float(_three_moment_sf(z, math.sqrt(8.0) * s3 / s2**1.5))
+    edges = np.arange(n_panels + 1) * panel
+    mid = 0.5 * (edges[1:] + edges[:-1])
+    # the GL nodes of every panel, (n_panels, 16); panels are evaluated in
+    # chunks so that one chunk's (panels, nodes, terms) tensor stays bounded
+    t = mid[:, None] + 0.5 * panel * _GL_NODES[None, :]
+    total = 0.0
+    per_chunk = max(1, int(2e7 // (_GL_NODES.size * mu.size)))
+    weights = 0.5 * panel * _GL_WEIGHTS
+    for c in range(0, n_panels, per_chunk):
+        tt = t[c : c + per_chunk]
+        arg = 2.0 * tt[:, :, None] * mu[None, None, :]
+        theta = 0.5 * np.arctan(arg).sum(axis=2) - tt * (z + s)
+        log_rho = 0.25 * np.log1p(arg**2).sum(axis=2)
+        integrand = np.sin(theta) * np.exp(-log_rho) / tt
+        total += float(np.sum(integrand * weights[None, :]))
+    return min(max(0.5 + total / math.pi, 0.0), 1.0)
+
+
+def _law_p_value(
+    law: str, z: ArrayLike, sq_sum: float, trace_cube: float, spectrum: np.ndarray | None
+) -> ArrayLike:
+    """The p-value of one closed-form law at the standardized statistic(s)
+    ``z``, from the spectral moments (``sq_sum = S2``, ``trace_cube = S3``)
+    and, for the quadratic form, the eigenvalues ``spectrum`` of ``A``."""
+    if law == "rank_one":
+        return _rank_one_sf(z)
+    if law == "three_moment":
+        return _three_moment_sf(z, _law_skew(trace_cube, sq_sum))
+    if law == "quadratic":
+        mu = np.asarray(spectrum, dtype=np.float64)
+        mu = mu[mu > 0] / math.sqrt(2.0 * sq_sum)
+        one = np.asarray([_qf_sf(float(zi), mu) for zi in np.atleast_1d(z)])
+        return one if np.ndim(z) else float(one[0])
+    raise ValueError(f"law must be one of {NULL_LAWS}, not {law!r}")
+
+
+def _check_law(law: str) -> None:
+    if law not in NULL_LAWS:
+        raise ValueError(f"law must be one of {NULL_LAWS}, not {law!r}")
+
+
 class EnergyNull(NamedTuple):
     """The permutation null of the energy distance in closed form, as
     returned by :func:`energy_null`.
@@ -475,24 +614,26 @@ class EnergyNull(NamedTuple):
     ``stat`` is the observed energy distance, ``mean`` and ``sd`` the exact
     mean and standard deviation of its permutation null (identities of the
     permutation distribution, holding for any two samples), ``z`` the
-    standardized statistic, and ``p_law`` the p-value of the rank-one law,
-    ``chi2.sf(1 + sqrt(2) z, 1)`` — exact when one eigenvalue of the
-    double-centred distance matrix carries the spectrum (a ridge-like pooled
-    sample), conservative by factors of 1.5-20 for isotropic samples, and the
-    only p-value below ``1 / (1 + permutations)`` the package offers. The
-    remaining fields need ``spectrum=True``: ``skew`` and ``kurtosis`` are the
-    predicted skewness and excess kurtosis of the null (near ``sqrt(8)`` and
-    ``12`` when the rank-one law holds, smaller otherwise), ``top_share`` the
-    fraction of the spectral second moment in the first eigenvalue, and
-    ``d_eff`` the degrees of freedom of the scaled chi-square of the same
-    skewness, ``8 / skew^2`` (1 under the rank-one law, larger for a wider
-    spectrum)."""
+    standardized statistic. ``p`` is the p-value of the requested ``law`` and
+    the other fields what each law needs: ``p_rank_one`` (always),
+    ``p_three_moment`` and ``skew``/``d_eff`` once the third spectral moment
+    is known, ``p_quadratic``, ``kurtosis`` and ``top_share`` once the
+    spectrum is. ``skew`` and ``kurtosis`` are the predicted skewness and
+    excess kurtosis of the null (near ``sqrt(8)`` and ``12`` when the rank-one
+    law holds, smaller otherwise), ``top_share`` the fraction of the spectral
+    second moment in the first eigenvalue, and ``d_eff`` the degrees of
+    freedom of the three-moment law, ``8 / skew^2`` (1 under the rank-one
+    law, larger for a wider spectrum)."""
 
     stat: float
     mean: float
     sd: float
     z: float
-    p_law: float
+    law: str
+    p: float
+    p_rank_one: float
+    p_three_moment: float | None = None
+    p_quadratic: float | None = None
     skew: float | None = None
     kurtosis: float | None = None
     top_share: float | None = None
@@ -500,11 +641,12 @@ class EnergyNull(NamedTuple):
 
 
 def energy_null(
-    x: ArrayLike, y: ArrayLike, *, scale: ArrayLike | None = None, spectrum: bool = False
+    x: ArrayLike, y: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
 ) -> EnergyNull:
     """Closed form of the permutation null of the energy distance between two
     samples: its exact mean and standard deviation, the standardized observed
-    statistic, and the rank-one law's p-value.
+    statistic, and the p-value of a law for the null's shape — with no
+    permutations and no p-value floor.
 
     Over the random splits of the pooled sample the energy distance is a
     quadratic form ``a' A a`` in the subset indicator ``a``, with
@@ -514,15 +656,33 @@ def energy_null(
     ratios of falling factorials — so the null's mean and sd are two sums
     over ``A`` (:func:`_null_moments_from_sums`), available for the price of
     the distance matrix the test computes anyway and exact for any two
-    samples at any size. The *shape* of the null is fixed by the spectrum of
-    ``A``: when one eigenvalue dominates (the pooled sample is a ridge — a
-    curve with thin scatter, the typical regression plane) the statistic is
-    a scaled ``chi2_1`` and ``1 + sqrt(2) z`` is ``chi2_1``-distributed, which
-    gives ``p_law``; it is the heaviest-tailed member of the family, so for
-    isotropic samples it is conservative (the true p-value at a given ``z``
-    is smaller by factors of 1.5-20). ``spectrum=True`` adds the
-    eigendecomposition (``O(n^3)``) and reports the predicted skewness and
-    kurtosis that license the law.
+    samples at any size. The *shape* of the null is fixed by the spectrum
+    ``lambda_j`` of ``A``: it is the Gaussian quadratic form
+    ``Q = sum_j mu_j (Z_j^2 - 1)`` with ``mu_j = lambda_j / sqrt(2 S2)``,
+    ``S_k = sum_j lambda_j^k``. Three laws approximate it, by how much of
+    the spectrum they use:
+
+    - ``'rank_one'``: ``Q`` as one term — ``1 + sqrt(2) z`` is ``chi2_1``.
+      Exact when one eigenvalue carries the spectrum (the pooled sample is a
+      ridge, the typical regression plane), conservative (the p-value too
+      large) by factors 1.3-30 otherwise, never anti-conservative; the
+      heaviest-tailed member of the family (Szekely & Bakirov 2003). Needs
+      ``S1`` and ``S2`` only: ``O(n^2)``.
+    - ``'three_moment'``: ``Q`` as a scaled ``chi2_d`` with ``d = 8 /
+      skew^2``, ``skew = sqrt(8) S3 / S2^1.5`` — mean, variance and skewness
+      matched. Calibrated within 15% down to p = 1e-3 on every sample family
+      measured (ridges and isotropic alike), 10-20% anti-conservative at
+      1e-4 (the far tail of a ridge is heavier than a ``chi2_d`` of its
+      skewness). Needs ``S3 = tr A^3``: one matmul, ``O(n^3)`` but no
+      eigendecomposition.
+    - ``'quadratic'``: the exact distribution of ``Q`` — Imhof's inversion of
+      its characteristic function over all eigenvalues (:func:`_qf_sf`).
+      Calibrated within 10% down to 1e-4 on every family measured; below
+      about 1e-7 at n = 10^4 (1e-30 at n = 400) the three-moment law stands
+      in. Needs the spectrum: an eigendecomposition, ``O(n^3)``.
+
+    The table in ``docs/theory.md`` compares the three with the permutation
+    test (cost, measured time, direction and size of the deviation).
 
     Parameters
     ----------
@@ -534,17 +694,25 @@ def energy_null(
         Per-feature multipliers, or the ``"unit_variance"`` preset, as in
         :func:`energy_test`; the null is that of the rescaled statistic.
         Default is None.
-    spectrum : bool, optional
-        Also report the spectral diagnostics (skewness, kurtosis, top share,
-        effective degrees of freedom); costs an eigendecomposition. Default
-        is False.
+    law : {'rank_one', 'three_moment', 'quadratic'}, optional
+        Which law's p-value goes in ``p`` (the cheaper laws' p-values and
+        the diagnostics they need are computed along the way). Default is
+        ``'three_moment'``.
 
     Returns
     -------
     EnergyNull
-        ``stat``, ``mean``, ``sd``, ``z``, ``p_law``; the spectral fields
-        when ``spectrum`` is True, None otherwise.
+        ``stat``, ``mean``, ``sd``, ``z``, ``law``, ``p``, ``p_rank_one``,
+        and the further fields as the law needs them.
+
+    Raises
+    ------
+    ValueError
+        For a bad ``law``, mismatched shapes, non-finite input, an empty
+        sample, fewer than 4 pooled points, or a pooled sample without
+        spread (the null is a single point).
     """
+    _check_law(law)
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     if x.ndim < 2 or y.ndim < 2:
@@ -564,7 +732,7 @@ def energy_null(
         x = x * scale
         y = y * scale
     d = cdist(np.concatenate([x, y]), np.concatenate([x, y]))
-    centered = -(d - d.mean(axis=1)[:, None] - d.mean(axis=1)[None, :] + d.mean())
+    centered = _centered_distances(d)
     mean, sd = _null_moments_from_sums(
         float(np.trace(centered)),
         float(np.sum(centered**2)),
@@ -579,24 +747,32 @@ def energy_null(
     s_xy = d[:nx, nx:].sum()
     stat = float(_energy_from_block_sums(s_xx, s_yy, s_xy, nx, ny))
     z = (stat - mean) / sd
-    if not spectrum:
-        return EnergyNull(stat, mean, sd, z, float(_chi2.sf(1 + math.sqrt(2) * z, 1)))
-    w = np.linalg.eigvalsh(centered)[::-1]
-    w = np.clip(w, 0.0, None)
-    w = w[w > 1e-10 * w[0]]
-    s2, s3, s4 = float(np.sum(w**2)), float(np.sum(w**3)), float(np.sum(w**4))
-    skew = math.sqrt(8) * s3 / s2**1.5
-    return EnergyNull(
-        stat,
-        mean,
-        sd,
-        z,
-        float(_chi2.sf(1 + math.sqrt(2) * z, 1)),
-        skew,
-        12 * s4 / s2**2,
-        float(w[0] ** 2 / s2),
-        8 / skew**2,
+    out = {
+        "stat": stat,
+        "mean": mean,
+        "sd": sd,
+        "z": z,
+        "law": law,
+        "p_rank_one": min(max(float(_rank_one_sf(z)), 0.0), 1.0),
+    }
+    if law == "rank_one":
+        return EnergyNull(p=out["p_rank_one"], **out)
+    s2, trace_cube, fourth = _spectrum_moments(centered)
+    skew = _law_skew(trace_cube, s2)
+    out.update(
+        p_three_moment=min(max(float(_three_moment_sf(z, skew)), 0.0), 1.0),
+        skew=skew,
+        kurtosis=12.0 * fourth / s2**2,
+        d_eff=8.0 / skew**2,
     )
+    if law == "three_moment":
+        return EnergyNull(p=out["p_three_moment"], **out)
+    spectrum = np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)[::-1]
+    out.update(
+        p_quadratic=float(_law_p_value("quadratic", z, s2, trace_cube, spectrum)),
+        top_share=float(spectrum[0] ** 2 / s2),
+    )
+    return EnergyNull(p=out["p_quadratic"], **out)
 
 
 def is_unit_variance(scale: ArrayLike | None) -> bool:
@@ -840,12 +1016,14 @@ def _masked_energy_stats(d: jax.Array, nx: int, masks: jax.Array) -> jax.Array:
     return stats  # row 0: observed split; rows 1..: permuted splits
 
 
-def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array]:
+def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """The jax form of :func:`_null_moments_from_sums` on a pooled distance
     matrix: the mean and sd of the energy distance over the random splits
     with ``nx`` points in the first sample (``nx`` and the pooled size are
-    static, so the subset-size ratios are python floats). A pooled sample
-    without spread gives sd 0 and a NaN or infinite ``z`` downstream."""
+    static, so the subset-size ratios are python floats), followed by the
+    negated double-centred matrix ``A`` and the sum of its squared entries
+    ``S2``, which the closed-form laws need. A pooled sample without spread
+    gives sd 0 and a NaN or infinite ``z`` downstream."""
     n = d.shape[0]
     row_mean = jnp.mean(d, axis=1)
     centered = -(d - row_mean[:, None] - row_mean[None, :] + jnp.mean(d))
@@ -860,7 +1038,7 @@ def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array]:
     second_t = (e[3] - e[4]) * cubic + (e[2] - e[4]) * quad + (e[1] - e[4]) * diag_sq
     var_t = jnp.maximum(second_t - mean_t**2, 0.0)
     denom = rho**2 * (1 - rho) ** 2 * n**2
-    return mean_t / denom, jnp.sqrt(var_t) / denom
+    return mean_t / denom, jnp.sqrt(var_t) / denom, centered, sq_sum
 
 
 def _grid_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> jax.Array | None:
@@ -868,8 +1046,8 @@ def _grid_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> j
     (one set on purpose: each grid point's p-value is exact against these
     shared splits, and per-point masks raise the per-grid-point cost by
     28-61% without a measurable reduction of the fit's spread across noise
-    seeds); None under ``weight='law'``, which permutes nothing."""
-    if weight == "law":
+    seeds); None under a closed-form law, which permutes nothing."""
+    if weight != "permutation":
         return None
     return _permutation_masks(n, nx, permutations, seed)
 
@@ -892,10 +1070,16 @@ def _grid_point_output(
     permutations: int,
 ) -> jax.Array:
     """One grid point of :func:`construct_energy_compare_jax`: the synthetic
-    sample at ``params`` (the recipe of :class:`EnergyLoss`), its scaled pooled
-    distance matrix, and under ``weight='permutation'`` the statistic with its
-    permutation p-value ``(stat, p)``, under ``weight='law'`` the statistic
-    with its null's closed-form mean and sd ``(stat, mean, sd)``."""
+    sample at ``params`` (the recipe of :class:`EnergyLoss`) and its scaled
+    pooled distance matrix; under ``weight='permutation'`` the statistic with
+    its permutation p-value ``(stat, p)``; under a closed-form law the
+    statistic with what the host needs for its p-value
+    (:func:`_grid_law_p_values`): ``(stat, mean, sd)`` for ``'rank_one'``,
+    plus ``S2`` and ``S3 = tr A^3`` (one device matmul) for
+    ``'three_moment'``, plus ``S2`` and the spectrum of ``A`` for
+    ``'quadratic'`` — the device's float32 eigendecomposition, whose
+    eigenvalues reproduce the float64 quantiles of the quadratic form to 5
+    digits at n = 400 and 2400."""
     params, eps_scatter, eps_obs = inputs
     y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
     y_pred = jnp.clip(y_pred, y_min, y_max)
@@ -904,22 +1088,47 @@ def _grid_point_output(
     gen_2d = jnp.stack([x_obs_gen_j, y_pred + eps_obs * y_err_matched], axis=1)
     z = scale_fn(jnp.concatenate([gen_2d, obs_2d], axis=0))
     d = _jax_cdist(z, z)
-    if weight == "law":
-        stat = _masked_energy_stats(d, x_gen_j.shape[0], jnp.zeros((0, z.shape[0]), d.dtype))[0]
-        mean, sd = _null_moments_jax(d, x_gen_j.shape[0])
+    nx = x_gen_j.shape[0]
+    if weight == "permutation":
+        stats = _masked_energy_stats(d, nx, masks)
+        count = jnp.sum(stats[1:] >= stats[0])
+        return jnp.stack([stats[0], (1 + count) / (1 + permutations)])
+    stat = _masked_energy_stats(d, nx, jnp.zeros((0, z.shape[0]), d.dtype))[0]
+    mean, sd, centered, sq_sum = _null_moments_jax(d, nx)
+    if weight == "rank_one":
         return jnp.stack([stat, mean, sd])
-    stats = _masked_energy_stats(d, x_gen_j.shape[0], masks)
-    count = jnp.sum(stats[1:] >= stats[0])
-    p_value = (1 + count) / (1 + permutations)
-    return jnp.stack([stats[0], p_value])
+    if weight == "three_moment":
+        trace_cube = jnp.sum((centered @ centered) * centered)
+        return jnp.stack([stat, mean, sd, sq_sum, trace_cube])
+    spectrum = jnp.linalg.eigvalsh(centered)[::-1]
+    return jnp.concatenate([jnp.stack([stat, mean, sd, sq_sum]), spectrum])
 
 
-def _law_p_value(stat: np.ndarray, mean: np.ndarray, sd: np.ndarray) -> np.ndarray:
-    """The rank-one law's p-value from the statistic and its null moments
-    (float64 on the host): ``chi2.sf(1 + sqrt(2) z, 1)`` with
-    ``z = (stat - mean) / sd``."""
+def _grid_law_p_values(weight: str, out: np.ndarray) -> np.ndarray:
+    """``(G, 2)`` ``(stat, p)`` rows in float64 from the device output of
+    :func:`_grid_point_output` under a closed-form law: the p-values of
+    :func:`energy_null` for the law, computed on the host from the moments
+    and, for ``'quadratic'``, the spectrum each grid point carries."""
+    stat, mean, sd = out[:, 0], out[:, 1], out[:, 2]
     z = (stat - mean) / sd
-    return _chi2.sf(1 + math.sqrt(2) * z, 1)
+    if weight == "rank_one":
+        p = np.asarray(_rank_one_sf(z), dtype=float)
+    elif weight == "three_moment":
+        skew = np.sqrt(8.0) * out[:, 4] / out[:, 3] ** 1.5
+        d_eff = 8.0 / skew**2
+        p = _chi2.sf(d_eff + np.sqrt(2.0 * d_eff) * z, d_eff)
+    elif weight == "quadratic":
+        p = np.array(
+            [
+                _law_p_value("quadratic", float(zi), float(row[3]), 0.0, row[4:])
+                for zi, row in zip(z, out)
+            ]
+        )
+    else:
+        raise ValueError(f"weight must be 'permutation' or one of {NULL_LAWS}, not {weight!r}")
+    # scipy's sf can return -1e-16 where the tail has vanished; a weight
+    # must not be negative
+    return np.column_stack([stat, np.clip(p, 0.0, 1.0)])
 
 
 @partial(jax.jit, static_argnames=("permutations",))
@@ -1051,10 +1260,10 @@ def construct_energy_compare(
     keyword ``seed``: given, the point's scatter, observation noise, and
     permutations all come from ``numpy.random.default_rng(seed)``; without it
     they come from numpy's global RNG and a fresh generator, and neither the
-    generator nor the test receives an ``rng`` keyword. ``weight="law"``
-    replaces the permutation p-value by the rank-one law's closed-form
-    p-value (:func:`energy_null`): no permutations, a p-value with no floor,
-    exact for a ridge-like pooled sample and conservative otherwise — for
+    generator nor the test receives an ``rng`` keyword. A closed-form
+    ``weight`` (``'three_moment'``, ``'rank_one'``, or ``'quadratic'``)
+    replaces the permutation p-value by a law's
+    (:func:`energy_null`): no permutations, a p-value with no floor — for
     guiding a grid, not for a test.
 
     Parameters
@@ -1087,10 +1296,12 @@ def construct_energy_compare(
         Per-feature multipliers of the test, or the ``"unit_variance"``
         preset (computed on each grid point's own pooled synthetic-and-
         observed sample), as in :func:`energy_test`. Default is None.
-    weight : {'permutation', 'law'}, optional
-        ``'permutation'`` (default): the permutation p-value;
-        ``'law'``: the rank-one law's closed-form p-value (:func:`energy_null`),
-        with ``permutations`` unused. Default is 'permutation'.
+    weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, optional
+        ``'permutation'``: the permutation p-value, floored at
+        ``1 / (permutations + 1)``; a law: its closed-form p-value
+        (:func:`energy_null` describes the three), with ``permutations``
+        unused — the energy grid regressors default to ``'three_moment'``.
+        Default is 'permutation'.
     y_min : float or None, optional
         Clip lower bound for the predicted y; the minimum of ``y_kdt`` when
         None. Default is None.
@@ -1102,10 +1313,9 @@ def construct_energy_compare(
     -------
     callable
         ``energy_compare(*params, seed=None) -> (test_stat, p_value)`` —
-        the permutation p-value, or the law's under ``weight='law'``.
+        the permutation p-value, or the law's under a closed-form ``weight``.
     """
-    if weight not in ("permutation", "law"):
-        raise ValueError(f"weight must be 'permutation' or 'law', not {weight!r}")
+    check_weight(weight)
     is_unit_variance(scale)
     obs = np.stack([np.asarray(x_obs, dtype=float), np.asarray(y_obs, dtype=float)], axis=1)
     x_obs_gen = np.asarray(x_obs_gen, dtype=float)
@@ -1116,9 +1326,9 @@ def construct_energy_compare(
             x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs
         )
         gen = np.stack([x_obs_gen, np.asarray(y_obs_gen, dtype=float)], axis=1)
-        if weight == "law":
-            null = energy_null(gen, obs, scale=scale)
-            return null.stat, null.p_law
+        if weight != "permutation":
+            null = energy_null(gen, obs, scale=scale, law=weight)
+            return null.stat, null.p
         return energy_test(
             gen,
             obs,
@@ -1160,10 +1370,12 @@ def construct_energy_compare_jax(
     observation noise draw (a fresh block per call, reproducible from
     ``seed``), as the numpy backend does, so no single noise realization
     shifts the whole grid; the permutation masks are shared across the grid.
-    ``weight='law'`` evaluates no permutations: each grid point's statistic is
-    standardized by the closed-form moments of its own null and the rank-one
-    law gives the p-value (:func:`energy_null`), computed on the device in
-    float32 and converted on the host.
+    A closed-form ``weight`` evaluates no permutations: each grid point's
+    statistic is standardized by the closed-form moments of its own null
+    (computed on the device in float32) and the law gives the p-value
+    (:func:`energy_null`) — ``'three_moment'`` adds one device
+    matmul per point for ``tr A^3``, ``'quadratic'`` the device's float32
+    eigendecomposition and, on the host, the Imhof inversion per point.
     Running in a single process is what avoids the per-worker GPU-context
     OOM of the multiprocess numpy backend; the parallelism comes from the
     batched ``(P, n) @ (n, n)`` statistic matmuls on the device.
@@ -1205,21 +1417,21 @@ def construct_energy_compare_jax(
         the grid evaluation (so the scale follows the synthetic sample, which
         depends on the parameters), as in :func:`energy_test`. Default is
         None.
-    weight : {'permutation', 'law'}, optional
-        ``'permutation'`` (default): the permutation p-value;
-        ``'law'``: the rank-one law's closed-form p-value (:func:`energy_null`),
-        with ``permutations`` unused and no masks built. Default is
-        'permutation'.
+    weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, optional
+        ``'permutation'``: the permutation p-value, floored at
+        ``1 / (permutations + 1)``; a law: its closed-form p-value
+        (:func:`energy_null` describes the three), with ``permutations``
+        unused and no masks built — the energy grid regressors default to
+        ``'three_moment'``. Default is 'permutation'.
 
     Returns
     -------
     callable
         ``energy_compare_batch(params_grid) -> (G, 2)`` array of
         ``(test_stat, p_value)`` rows, one per grid point — the permutation
-        p-value, or the law's under ``weight='law'``.
+        p-value, or the law's under a closed-form ``weight``.
     """
-    if weight not in ("permutation", "law"):
-        raise ValueError(f"weight must be 'permutation' or 'law', not {weight!r}")
+    check_weight(weight)
     if y_min is None:
         y_min = float(np.min(y_kdt))
     if y_max is None:
@@ -1278,9 +1490,8 @@ def construct_energy_compare_jax(
             raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
         eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
         out = np.array(run_grid(params_grid, eps), dtype=np.float64)
-        if weight == "law":
-            out[:, 1] = _law_p_value(out[:, 0], out[:, 1], out[:, 2])
-            out = out[:, :2]
+        if weight != "permutation":
+            out = _grid_law_p_values(weight, out)
         return out
 
     return energy_compare_batch

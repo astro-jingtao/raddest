@@ -37,7 +37,7 @@ Four equal-length 1D arrays per dataset: `x_obs`, `x_err`, `y_obs`, `y_err` (obs
 | ------ | ------- | ------------------- | -------- | ---- |
 | ML likelihood | `LogLinearML`, `LinearML`, `SaturatedLogLinearML`, `PiecewiseLogLinearML`, `LogLinearStudentTML` | exact likelihood (autodiff) | a parametric p(y\|x) form fits the science; fastest and gives a covariance | low |
 | KS grid | `LogLinearKS`, `LinearKS` | 2D two-sample KS via zoom-in grid | no usable likelihood form; distribution-distance criterion wanted; grid-friendly (≤4) parameter count | high (grid × generation) |
-| Energy grid | `LogLinearEnergyPT` | energy-test p-value via same zoom-in grid | same situations as KS grid, but an exact two-sample test statistic (permutation energy distance) is preferred over KS | high, plus O((N+M)^2 × permutations) per grid point |
+| Energy grid | `LogLinearEnergyPT` | energy-test p-value via same zoom-in grid, weighted by a closed-form law of the null (no permutation floor) by default | same situations as KS grid, but an exact two-sample test statistic (energy distance) is preferred over KS; the default law has no p-value floor, so it still resolves the grid with many data | high; O((N+M)^2) per grid point plus one matrix product (permutations only with `weight='permutation'`) |
 | Energy gradient | `LogLinearEnergyGrad` | energy distance itself, minimized by adam (differentiable generation) | distribution-distance criterion wanted AND a smooth parametric generator exists; no grid | medium |
 
 Parameter conventions: log-linear families fit y = 10^(k·log10(x) + b + sig·ε); linear families y = k·x + b + sig·ε; `sig` is the intrinsic scatter in log10-space (or linear space) and must stay positive.

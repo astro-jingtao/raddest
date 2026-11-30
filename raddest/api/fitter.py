@@ -45,9 +45,11 @@ from raddest.reg.constructor import (
     piecewise_linear_step_factory,
 )
 from raddest.reg.energy import (
+    DEFAULT_WEIGHT,
     EnergyLoss,
     SandwichCovariance,
     assemble_sandwich,
+    check_weight,
     construct_energy_compare,
     construct_energy_compare_jax,
     construct_energy_loss,
@@ -2569,17 +2571,24 @@ class RegressorEnergyPT(RegressorGrid):
         features by their spread, so an axis spanning a wider range
         dominates the test. Fixed at construction, since the grid weights
         are the p-values of one test. Default is None.
-    weight : {'permutation', 'law'}, optional
-        What weights the grid: ``'permutation'`` (default), the permutation
-        p-value, floored at ``1 / (permutations + 1)`` — beyond the floor the
-        weights carry no information and the grid is guided by noise; or
-        ``'law'``, the rank-one law's closed-form p-value
-        (`raddest.reg.energy.energy_null`): no permutations, no floor, exact
-        for a ridge-like pooled sample (the regression plane) and
-        conservative otherwise, and within the permutation floor it ranks
-        the grid points exactly as the permutation p-value does. The law
-        guides a grid; it is not a test — :meth:`confidence_set` refuses it.
-        Default is 'permutation'.
+    weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, optional
+        What weights the grid. A closed-form law (the default,
+        ``'three_moment'``; ``'rank_one'`` and ``'quadratic'`` are the other
+        two) turns each grid point's statistic into a p-value through the
+        closed form of its permutation null
+        (`raddest.reg.energy.energy_null`): no permutations, no floor —
+        beyond the permutation floor, where every permutation p-value is the
+        same ``1 / (permutations + 1)`` and the weights carry no information,
+        the law keeps ranking the grid. ``'three_moment'`` is calibrated
+        within 15% down to p = 1e-3 on every sample family measured, ridges
+        and isotropic alike; ``'rank_one'`` is exact for a ridge-like pooled
+        sample (the regression plane) and conservative by factors of 1.3-30
+        otherwise; ``'quadratic'`` is calibrated within 10% down to 1e-4 at
+        the price of an eigendecomposition per grid point (see the table in
+        `docs/theory.md`). ``'permutation'`` is the exact permutation
+        p-value, floored at ``1 / (permutations + 1)``. The laws guide a
+        grid; they are not a test — :meth:`confidence_set` refuses them.
+        Default is 'three_moment'.
     """
 
     def __init__(
@@ -2598,7 +2607,7 @@ class RegressorEnergyPT(RegressorGrid):
         gen_new_grid: str | Callable = "mean_std",
         seed: int | None = None,
         scale: ArrayLike | None = None,
-        weight: str = "permutation",
+        weight: str = DEFAULT_WEIGHT,
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -2606,8 +2615,7 @@ class RegressorEnergyPT(RegressorGrid):
             raise ValueError(f"backend must be 'numpy' or 'jax', not {backend}")
         if backend == "jax" and chunk_size is not None:
             raise ValueError("chunked estimation is only available with the numpy backend")
-        if weight not in ("permutation", "law"):
-            raise ValueError(f"weight must be 'permutation' or 'law', not {weight!r}")
+        check_weight(weight)
         is_unit_variance(scale)
 
         super().__init__(
@@ -2706,7 +2714,7 @@ class RegressorEnergyPT(RegressorGrid):
         if self.weight != "permutation":
             raise ValueError(
                 "confidence_set inverts the exact permutation test; it needs "
-                f"weight='permutation', not {self.weight!r}"
+                f"weight='permutation', not the closed-form {self.weight!r}"
             )
         compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
             x_obs,
@@ -2745,8 +2753,9 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
     """Log-linear regression fitted by grid search on energy-test p-values.
 
     The model is y = 10^(k * log10(x) + b + sig * eps) with parameters
-    (k, b, sig); the grid is weighted by the permutation energy-test p-value
-    (see `RegressorEnergyPT` for the strategy and its options).
+    (k, b, sig); the grid is weighted by the p-value of the energy test —
+    the closed-form law of `weight` by default, the permutation test under
+    ``weight='permutation'`` (see `RegressorEnergyPT`).
     """
 
     def __init__(
@@ -2761,7 +2770,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         gen_new_grid: str | Callable = "mean_std",
         seed: int | None = None,
         scale: ArrayLike | None = None,
-        weight: str = "permutation",
+        weight: str = DEFAULT_WEIGHT,
     ) -> None:
         """Assembles the loglinear scatter pair with the energy strategy
         (``permutations``, ``chunk_size``/``chunk_iter``, ``backend``,

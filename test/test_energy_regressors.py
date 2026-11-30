@@ -75,8 +75,10 @@ def fitted_regressors():
     xflow = fit_tiny_flow(x_obs, x_err)
     yflow = fit_tiny_flow(y_obs, y_err)
 
-    regressor_pt = LogLinearEnergyPT(xflow, yflow, permutations=50, seed=0)
-    regressor_pt_jax = LogLinearEnergyPT(xflow, yflow, permutations=50, backend="jax", seed=0)
+    regressor_pt = LogLinearEnergyPT(xflow, yflow, permutations=50, seed=0, weight="permutation")
+    regressor_pt_jax = LogLinearEnergyPT(
+        xflow, yflow, permutations=50, backend="jax", seed=0, weight="permutation"
+    )
     regressor_grad = LogLinearEnergyGrad(xflow, yflow, seed=0)
     return regressor_pt, regressor_pt_jax, regressor_grad, x_obs, x_err, y_obs, y_err
 
@@ -511,6 +513,7 @@ class TestBackendFitParity:
                 permutations=30,
                 scale="unit_variance",
                 seed=0,
+                weight="permutation",
                 **({"backend": "jax"} if reg.backend == "jax" else {}),
             )
             # res_arr columns: the three parameters, the statistic, the p-value
@@ -521,7 +524,8 @@ class TestBackendFitParity:
         with pytest.raises(ValueError, match="unit_variance"):
             LogLinearEnergyPT(regressor_pt.xflow, regressor_pt.yflow, scale="standardize")
 
-    def test_law_weight_guides_both_backends_and_is_no_confidence_set(self, fitted_regressors):
+    @pytest.mark.parametrize("law", ["rank_one", "three_moment", "quadratic"])
+    def test_law_weight_guides_both_backends_and_is_no_confidence_set(self, fitted_regressors, law):
         regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
         params_list = [
             np.linspace(1.8, 2.2, 3),
@@ -534,14 +538,16 @@ class TestBackendFitParity:
                 reg.xflow,
                 reg.yflow,
                 permutations=30,
-                weight="law",
+                weight=law,
                 seed=0,
                 **({"backend": "jax"} if reg.backend == "jax" else {}),
             )
             # res_arr columns: the three parameters, the statistic, the p-value
+            # (a far grid point's p-value underflows to exactly 0)
             res_law = reg_law.fit(x_obs, y_obs, **kw)[2]
             assert np.all(np.isfinite(res_law))
-            assert np.all((res_law[:, 4] > 0) & (res_law[:, 4] <= 1))
+            assert np.all((res_law[:, 4] >= 0) & (res_law[:, 4] <= 1))
+            assert res_law[:, 4].max() > 0.1
             # a grid point far from the truth falls below the permutation
             # floor of 30 permutations, which the law resolves
             assert res_law[:, 4].min() < 1 / 31
