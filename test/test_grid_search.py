@@ -1,5 +1,7 @@
+import multiprocessing
 import warnings
 
+import joblib
 import numpy as np
 import pytest
 
@@ -38,6 +40,24 @@ class TestGridSearch:
         best = res_arr[np.argmax(res_arr[:, 4])]
         assert best[0] == pytest.approx(2.0)
         assert best[1] == pytest.approx(1.0)
+
+    def test_threading_context_runs_the_grid_on_threads(self):
+        # the README's route to joblib's threading backend: a
+        # parallel_backend context around the call; the default runs loky
+        # workers, the context threads of the main process, same results
+        def compare(a, b, seed=None):
+            return multiprocessing.current_process().name, a + b
+
+        def pair_parser(res, iargs):
+            return np.array([(*i, r[1], r[0]) for i, r in zip(iargs, res)], dtype=object)
+
+        params = [np.linspace(0, 1, 3), np.linspace(0, 1, 3)]
+        loky = grid_search(compare, params, pair_parser, num_process=2, seed=0)
+        assert all(str(name).startswith("LokyProcess") for name in loky[:, 3])
+        with joblib.parallel_backend("threading", n_jobs=2):
+            threads = grid_search(compare, params, pair_parser, num_process=2, seed=0)
+        assert all(str(name) == "MainProcess" for name in threads[:, 3])
+        np.testing.assert_array_equal(loky[:, :3], threads[:, :3])
 
     def test_worker_start_warning_is_filtered(self, monkeypatch):
         # the numpy backend starts its workers with fork and exec; the warning

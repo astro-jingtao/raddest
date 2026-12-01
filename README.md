@@ -60,6 +60,17 @@ Two options tame the `O((N + M)^2 * permutations)` cost of each grid point: `chu
 regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, backend="jax")
 ```
 
+The numpy backend runs one grid point per joblib worker (`num_process`, 10 by default) on joblib's default process backend, loky. Limited timing tests — one 80-core host, 75-point grids with 10 workers, eight alternating rounds in fresh processes — found joblib's threading backend faster on the KS grids and slower on the energy grids, provided each thread gets the BLAS budget loky grants its workers (`MKL_NUM_THREADS = cpu_count // num_process`, set before numpy is imported; a thread otherwise sees the whole BLAS pool, and the oversubscription alone makes threading 2–3× slower). With that budget a KS grid took 0.13 s against 0.16–0.20 s on loky at `N = 400` against `M = 2000` and 0.17 s against 0.23 s at `N = 1000` against `M = 10000` (minima over the rounds; medians 0.16 against 0.23 and 0.23 against 0.39), and the first grid of a process skips the 1.3 s of worker start-up that loky pays; an energy grid took 7–30% longer per warm grid (permutation weights and the closed-form law alike). The default stays loky. To try the threads on a KS fit, set the variable in the first cell and wrap the fit:
+
+```python
+import os
+os.environ["MKL_NUM_THREADS"] = str(os.cpu_count() // 10)  # before the first numpy import
+import joblib
+
+with joblib.parallel_backend("threading", n_jobs=10):
+    params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=params_list)
+```
+
 The regressor's `seed` (constructor keyword of every regressor, `RegressorBase`) is the one authority over its randomness: the synthetic-side inputs shared by all grid points (the x draw and the y error-matching table), every grid point's own scatter, observation noise and permutations (numpy backend), and the jax backend's noise and shared permutation masks all derive from it, so two fits on one regressor are identical to the last bit whatever numpy's global RNG holds. Constructed without a seed, a regressor draws one at construction and records it as `seed`, so the same regressor still repeats itself and `type(reg)(..., seed=reg.seed)` rebuilds it; two regressors built without a seed differ, the way two draws from `numpy.random` differ. `fit` takes no seed.
 
 See `example/fit_loglinear_energy.ipynb` for a run of both optimizers and both grid backends.
