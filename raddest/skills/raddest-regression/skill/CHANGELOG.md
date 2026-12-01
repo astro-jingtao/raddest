@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02
+
+### Changed
+
+- Method guide: when the simulation part dominates the sandwich of a gradient fit, the mean of the pairs-bootstrap replicates is the point estimate to report — it averages the designs at no extra cost (standard error: the sandwich's data part and the replicate std over `sqrt(B)`, in quadrature); `n_seeds` averages the designs inside one fit at `n_seeds`-fold cost per step.
+
 ## 2026-11-30
 
 ### Added
