@@ -734,6 +734,7 @@ class TestEnergyNull:
         assert null.kurtosis == pytest.approx(12 * s4 / s2**2)
         # no spectrum yet: the quadratic-form fields stay empty
         assert null.p_quadratic is None
+        assert null.quadratic_exact is None
         assert null.top_share is None
 
     def test_quadratic_form_is_exact_for_one_term_and_tracks_monte_carlo(self):
@@ -741,24 +742,58 @@ class TestEnergyNull:
         one = np.array([1 / np.sqrt(2)])
         for z in (-1.0, 0.5, 3.0, 6.0, 9.0):
             expected = float(scipy_chi2.sf(1 + np.sqrt(2) * z, 1))
-            assert energy._qf_sf(z, one) == pytest.approx(expected, rel=1e-6, abs=1e-12)
+            p, exact = energy._qf_sf(z, one)
+            assert p == pytest.approx(expected, rel=1e-6, abs=1e-12)
+            assert exact is True
         # two terms against 4e6 Monte-Carlo draws
         mu = np.array([0.6, 0.1]) / np.sqrt(2 * (0.6**2 + 0.1**2))
         rng = np.random.default_rng(13)
         draws = (rng.standard_normal((4_000_000, 2)) ** 2 - 1) @ mu
         for z in (1.0, 3.0, 4.5):
             mc = (draws > z).mean()
-            assert energy._qf_sf(z, mu) == pytest.approx(mc, rel=4 * 1 / np.sqrt(4e6 * mc))
-        # beyond the work budget the three-moment law stands in
+            assert energy._qf_sf(z, mu)[0] == pytest.approx(mc, rel=4 * 1 / np.sqrt(4e6 * mc))
+        # beyond the work budget the three-moment law stands in, and says so
         skew = np.sqrt(8) * np.sum(mu**3) / np.sum(mu**2) ** 1.5
         cap = energy._QF_WORK
         energy._QF_WORK = 1
         try:
-            assert energy._qf_sf(2.0, mu) == pytest.approx(
-                float(energy._three_moment_sf(2.0, skew))
+            p, exact = energy._qf_sf(2.0, mu)
+            assert p == pytest.approx(float(energy._three_moment_sf(2.0, skew)))
+            assert exact is False
+        finally:
+            energy._QF_WORK = cap
+
+    def test_quadratic_law_reports_the_stand_in(self):
+        # within the work cap the quadratic p is the inversion itself: it
+        # differs from the three-moment law in the far tail
+        rng = np.random.default_rng(17)
+        near = energy_null(self._ridge(400, 0.1, rng), self._ridge(400, 0.5, rng), law="quadratic")
+        assert near.quadratic_exact is True
+        assert near.p == near.p_quadratic
+        assert near.p_quadratic != near.p_three_moment
+        # with the cap binding, p_quadratic is the three-moment p and the
+        # result marks it (cap forced; a real exceedance needs z of about
+        # 1200 at n = 400, beyond the double-precision range of the p-value)
+        cap = energy._QF_WORK
+        energy._QF_WORK = 1
+        try:
+            far = energy_null(
+                self._ridge(400, 0.1, rng), self._ridge(400, 0.5, rng), law="quadratic"
             )
         finally:
             energy._QF_WORK = cap
+        assert far.quadratic_exact is False
+        # the stand-in is the three-moment p to the two float32 routes'
+        # agreement (the spectrum's skew against the matmul's)
+        assert far.p_quadratic == pytest.approx(far.p_three_moment, rel=1e-4)
+        assert far.p == far.p_quadratic
+        # two samples far apart: a real exceedance, p at the floor of float64
+        rng = np.random.default_rng(19)
+        huge = energy_null(
+            rng.normal(size=(200, 2)), rng.normal(size=(200, 2)) + 50, law="quadratic"
+        )
+        assert huge.quadratic_exact is False
+        assert huge.z > 100
 
     def test_spectrum_diagnostics(self):
         rng = np.random.default_rng(7)

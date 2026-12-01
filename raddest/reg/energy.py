@@ -524,10 +524,19 @@ _GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(16)
 _QF_WORK = 2e7
 
 
-def _qf_sf(z: float, mu: np.ndarray) -> float:
+def _qf_mu(spectrum: ArrayLike, sq_sum: float) -> np.ndarray:
+    """The positive eigenvalues of ``A`` as the coefficients of the
+    standardized quadratic form, ``mu_j = lambda_j / sqrt(2 S2)``, largest
+    first (the order :func:`_qf_sf` integrates them in)."""
+    mu = np.asarray(spectrum, dtype=np.float64)
+    return np.sort(mu[mu > 0] / math.sqrt(2.0 * sq_sum))[::-1]
+
+
+def _qf_sf(z: float, mu: np.ndarray) -> tuple[float, bool]:
     """``P(Q > z)`` for ``Q = sum_j mu_j (Z_j^2 - 1)`` with ``sum mu_j^2 = 1/2``
     (so ``var Q = 1``): the exact asymptotic null of the standardized
-    statistic, by Imhof's inversion of its characteristic function,
+    statistic, by Imhof's inversion of its characteristic function, and
+    whether the inversion was carried out.
 
     ``sf(z) = 1/2 + (1/pi) int_0^inf sin(theta(t)) / (t rho(t)) dt``,
     ``theta(t) = 1/2 sum_j arctan(2 t mu_j) - t (z + sum_j mu_j)``,
@@ -541,10 +550,13 @@ def _qf_sf(z: float, mu: np.ndarray) -> float:
     is below 1e-12. Validated against ``chi2.sf`` for one term (ratio
     1.000000) and against 2e7 Monte-Carlo draws for a ridge spectrum at
     n = 400 (0.998-1.000). Where the work would exceed ``n_panels n_terms =
-    2e7`` — a p-value below about 1e-3 at n = 10^4, 1e-12 at n = 400 — the
-    three-moment law stands in: the panel count grows linearly with ``z``.
-    The result is clipped to [0, 1]: an inversion of order 1e-16 can come
-    out as -1e-16 where the tail has long vanished.
+    _QF_WORK`` (2e7) the three-moment law stands in and the second element
+    is False; the panel count grows linearly with ``z``, so on a ridge
+    spectrum the stand-in starts at a p-value of about 2e-18 at n = 10^4
+    and 6e-75 at n = 2400, and at n = 400 only beyond the double-precision
+    range (``z`` of about 1200). The result is clipped to [0, 1]: an
+    inversion of order 1e-16 can come out as -1e-16 where the tail has long
+    vanished.
     """
     mu = np.asarray(mu, dtype=np.float64)
     mu = np.sort(mu[mu > 0])[::-1]
@@ -565,7 +577,7 @@ def _qf_sf(z: float, mu: np.ndarray) -> float:
     n_panels = math.ceil(hi * 1.2 / panel)
     if n_panels * mu.size > _QF_WORK:
         s2, s3 = float(np.sum(mu**2)), float(np.sum(mu**3))
-        return float(_three_moment_sf(z, math.sqrt(8.0) * s3 / s2**1.5))
+        return float(_three_moment_sf(z, math.sqrt(8.0) * s3 / s2**1.5)), False
     edges = np.arange(n_panels + 1) * panel
     mid = 0.5 * (edges[1:] + edges[:-1])
     # the GL nodes of every panel, (n_panels, 16); panels are evaluated in
@@ -581,7 +593,7 @@ def _qf_sf(z: float, mu: np.ndarray) -> float:
         log_rho = 0.25 * np.log1p(arg**2).sum(axis=2)
         integrand = np.sin(theta) * np.exp(-log_rho) / tt
         total += float(np.sum(integrand * weights[None, :]))
-    return min(max(0.5 + total / math.pi, 0.0), 1.0)
+    return min(max(0.5 + total / math.pi, 0.0), 1.0), True
 
 
 def _law_p_value(
@@ -589,15 +601,16 @@ def _law_p_value(
 ) -> ArrayLike:
     """The p-value of one closed-form law at the standardized statistic(s)
     ``z``, from the spectral moments (``sq_sum = S2``, ``trace_cube = S3``)
-    and, for the quadratic form, the eigenvalues ``spectrum`` of ``A``."""
+    and, for the quadratic form, the eigenvalues ``spectrum`` of ``A``. A
+    quadratic-form p-value beyond the work cap is the three-moment stand-in
+    (:func:`_qf_sf`); the grid takes it as is."""
     if law == "rank_one":
         return _rank_one_sf(z)
     if law == "three_moment":
         return _three_moment_sf(z, _law_skew(trace_cube, sq_sum))
     if law == "quadratic":
-        mu = np.asarray(spectrum, dtype=np.float64)
-        mu = mu[mu > 0] / math.sqrt(2.0 * sq_sum)
-        one = np.asarray([_qf_sf(float(zi), mu) for zi in np.atleast_1d(z)])
+        mu = _qf_mu(spectrum, sq_sum)
+        one = np.asarray([_qf_sf(float(zi), mu)[0] for zi in np.atleast_1d(z)])
         return one if np.ndim(z) else float(one[0])
     raise ValueError(f"law must be one of {NULL_LAWS}, not {law!r}")
 
@@ -617,13 +630,17 @@ class EnergyNull(NamedTuple):
     standardized statistic. ``p`` is the p-value of the requested ``law`` and
     the other fields what each law needs: ``p_rank_one`` (always),
     ``p_three_moment`` and ``skew``/``d_eff`` once the third spectral moment
-    is known, ``p_quadratic``, ``kurtosis`` and ``top_share`` once the
-    spectrum is. ``skew`` and ``kurtosis`` are the predicted skewness and
-    excess kurtosis of the null (near ``sqrt(8)`` and ``12`` when the rank-one
-    law holds, smaller otherwise), ``top_share`` the fraction of the spectral
-    second moment in the first eigenvalue, and ``d_eff`` the degrees of
-    freedom of the three-moment law, ``8 / skew^2`` (1 under the rank-one
-    law, larger for a wider spectrum)."""
+    is known, ``p_quadratic``, ``quadratic_exact``, ``kurtosis`` and
+    ``top_share`` once the spectrum is. ``skew`` and ``kurtosis`` are the
+    predicted skewness and excess kurtosis of the null (near ``sqrt(8)`` and
+    ``12`` when the rank-one law holds, smaller otherwise), ``top_share`` the
+    fraction of the spectral second moment in the first eigenvalue,
+    ``d_eff`` the degrees of freedom of the three-moment law, ``8 / skew^2``
+    (1 under the rank-one law, larger for a wider spectrum), and
+    ``quadratic_exact`` whether ``p_quadratic`` is the inversion itself or
+    the three-moment law standing in beyond the work cap (then it equals
+    ``p_three_moment`` to the float32 agreement of the two routes, about
+    1e-5)."""
 
     stat: float
     mean: float
@@ -634,6 +651,7 @@ class EnergyNull(NamedTuple):
     p_rank_one: float
     p_three_moment: float | None = None
     p_quadratic: float | None = None
+    quadratic_exact: bool | None = None
     skew: float | None = None
     kurtosis: float | None = None
     top_share: float | None = None
@@ -677,9 +695,12 @@ def energy_null(
       eigendecomposition.
     - ``'quadratic'``: the exact distribution of ``Q`` — Imhof's inversion of
       its characteristic function over all eigenvalues (:func:`_qf_sf`).
-      Calibrated within 10% down to 1e-4 on every family measured; below
-      about 1e-7 at n = 10^4 (1e-30 at n = 400) the three-moment law stands
-      in. Needs the spectrum: an eigendecomposition, ``O(n^3)``.
+      Calibrated within 10% down to 1e-4 on every family measured. Where the
+      inversion's work cap binds — on a ridge spectrum at a p-value below
+      about 2e-18 at n = 10^4 and 6e-75 at n = 2400, at n = 400 only beyond
+      the double-precision range — the three-moment law stands in, and the
+      result says so (``quadratic_exact=False``). Needs the spectrum: an
+      eigendecomposition, ``O(n^3)``.
 
     The table in ``docs/theory.md`` compares the three with the permutation
     test (cost, measured time, direction and size of the deviation).
@@ -703,7 +724,8 @@ def energy_null(
     -------
     EnergyNull
         ``stat``, ``mean``, ``sd``, ``z``, ``law``, ``p``, ``p_rank_one``,
-        and the further fields as the law needs them.
+        and the further fields as the law needs them (``quadratic_exact``
+        with ``'quadratic'``).
 
     Raises
     ------
@@ -768,8 +790,10 @@ def energy_null(
     if law == "three_moment":
         return EnergyNull(p=out["p_three_moment"], **out)
     spectrum = np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)[::-1]
+    p_quadratic, quadratic_exact = _qf_sf(z, _qf_mu(spectrum, s2))
     out.update(
-        p_quadratic=float(_law_p_value("quadratic", z, s2, trace_cube, spectrum)),
+        p_quadratic=p_quadratic,
+        quadratic_exact=quadratic_exact,
         top_share=float(spectrum[0] ** 2 / s2),
     )
     return EnergyNull(p=out["p_quadratic"], **out)
