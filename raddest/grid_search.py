@@ -86,8 +86,8 @@ def grid_search(
     The per-point backend runs on joblib's default process backend (loky)
     unless a ``joblib.parallel_backend`` context is active. A thread backend
     is faster for a KS grid and slower for an energy grid when each thread
-    gets the BLAS budget loky gives its workers; the README has the measured
-    trade-off.
+    gets the BLAS budget loky gives its workers; `docs/usage.md` has the
+    measured trade-off.
     """
     iargs = list(itertools.product(*parmas))
     if batch_func is None:

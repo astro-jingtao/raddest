@@ -32,68 +32,41 @@ Now. `raddest` should be ready to use.
 
 ## Usage
 
-See the notebook in the `examples` folder for an example usage of `raddest`. The regressor classes and how the fit-strategy and model-family axes compose are diagrammed in [`docs/regressors.md`](docs/regressors.md).
-
-You need `corner` to run these examples. If you don't have, install it by
-```bash
-pip install corner
-```
-
-### Fitting with the energy distance
-
-Besides the likelihood-based (`LogLinearML` and friends) and KS-grid-based (`LogLinearKS` and friends) methods, the two-sample energy distance can be used as the distribution-distance criterion, with two optimizers.
-
-Grid search weighted by energy-test p-values (each grid point generates a synthetic sample and compares it to the observed one with a permutation test on the energy distance):
+Every regressor needs two flows, one per variable, each a `FlowVI` fitted to that variable's values and errors; a log-linear fit `y = 10^(k log10 x + b + sig eps)` with errors on both axes is then three calls:
 
 ```python
-from raddest.api.fitter import LogLinearEnergyPT
+from raddest.api.flowvi import FlowVI
+from raddest.api.fitter import LogLinearML
+from raddest.transfer import NegLogPlus
 
-regressor = LogLinearEnergyPT(xflow, yflow, permutations=200)
-params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=params_list, N=1000)
+xflow = FlowVI(x_min=0, x_max=x_obs.max(), x_err_min=0, x_err_max=x_err.max() * 1.2, transfer=NegLogPlus())
+xflow.fit(x_obs, x_err, seed=0)
+yflow = FlowVI(x_min=0, x_max=y_obs.max(), x_err_min=0, x_err_max=y_err.max() * 1.2, transfer=NegLogPlus())
+yflow.fit(y_obs, y_err, seed=0)
+
+regressor = LogLinearML(xflow, yflow, seed=0)
+params, params_std, cov = regressor.fit(x_obs, x_err, y_obs, y_err, params_0=[1.0, 0.0, 0.1])
 ```
 
-The p-value of a grid point is a permutation p-value and cannot fall below `1 / (permutations + 1)` — 0.005 at the default 200. Every grid point whose synthetic sample is clearly distinguishable from the data sits at that floor, so the weights carry information only in the window around the optimum where they stay above it; outside the window they are a constant, and once the test's power exceeds the grid spacing the p-weighted mean degenerates to the grid's arithmetic center. Raising `permutations` widens the window (10000 resolves p-values down to 1e-4) but cannot reach the far tail: below the floor the energy statistic itself keeps growing with the misfit — which is what the gradient fitter below uses — while the p-value is saturated. Unlike the KS statistic, the energy statistic has no distribution-free null (its shape depends on the pooled sample), so there is no analytic approximation to fall back on below the floor.
-
-Two options tame the `O((N + M)^2 * permutations)` cost of each grid point: `chunk_size`/`chunk_iter` estimate every distance on random sub-samples (`pted` 1.4.1's chunked mode), and `backend='jax'` evaluates the whole grid in a single jax process with the permutation tests as batched matrix products — orders of magnitude faster on a GPU, and it needs no worker processes:
+`x_obs`, `x_err`, `y_obs`, `y_err` are the observed values and their errors (arrays of equal length); `params` is `(k, b, sig)`. The energy-distance gradient fitter estimates the same model without a likelihood — only `(x_obs, y_obs)` — and its uncertainty is one more call each:
 
 ```python
-regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, backend="jax")
-```
-
-The numpy backend runs one grid point per joblib worker (`num_process`, 10 by default) on joblib's default process backend, loky. Limited timing tests — one 80-core host, 75-point grids with 10 workers, eight alternating rounds in fresh processes — found joblib's threading backend faster on the KS grids and slower on the energy grids, provided each thread gets the BLAS budget loky grants its workers (`MKL_NUM_THREADS = cpu_count // num_process`, set before numpy is imported; a thread otherwise sees the whole BLAS pool, and the oversubscription alone makes threading 2–3× slower). With that budget a KS grid took 0.13 s against 0.16–0.20 s on loky at `N = 400` against `M = 2000` and 0.17 s against 0.23 s at `N = 1000` against `M = 10000` (minima over the rounds; medians 0.16 against 0.23 and 0.23 against 0.39), and the first grid of a process skips the 1.3 s of worker start-up that loky pays; an energy grid took 7–30% longer per warm grid (permutation weights and the closed-form law alike). The default stays loky. To try the threads on a KS fit, set the variable in the first cell and wrap the fit:
-
-```python
-import os
-os.environ["MKL_NUM_THREADS"] = str(os.cpu_count() // 10)  # before the first numpy import
-import joblib
-
-with joblib.parallel_backend("threading", n_jobs=10):
-    params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=params_list)
-```
-
-The regressor's `seed` (constructor keyword of every regressor, `RegressorBase`) is the one authority over its randomness: the synthetic-side inputs shared by all grid points (the x draw and the y error-matching table), every grid point's own scatter, observation noise and permutations (numpy backend), and the jax backend's noise and shared permutation masks all derive from it, so two fits on one regressor are identical to the last bit whatever numpy's global RNG holds. Constructed without a seed, a regressor draws one at construction and records it as `seed`, so the same regressor still repeats itself and `type(reg)(..., seed=reg.seed)` rebuilds it; two regressors built without a seed differ, the way two draws from `numpy.random` differ. `fit` takes no seed.
-
-See `example/fit_loglinear_energy.ipynb` for a run of both optimizers and both grid backends.
-
-Gradient descent on the energy distance itself (the synthetic sample is generated differentiably from the parameters, and the energy distance to the observed sample is minimized with adam):
-
-```python
+import numpy as np
 from raddest.api.fitter import LogLinearEnergyGrad
-import jax.numpy as jnp
 
 regressor = LogLinearEnergyGrad(xflow, yflow, seed=0)
-params_hat, loss_history = regressor.fit(x_obs, y_obs, jnp.asarray([k0, b0, sig0]), N=1000)
+params_hat, loss_history = regressor.fit(x_obs, y_obs, np.array([1.0, 0.0, 0.1]), N=1000)
+sandwich = regressor.covariance(x_obs, y_obs, last_fit=True)  # the covariance, in a data and a simulation part
+boot = regressor.bootstrap(x_obs, y_obs, last_fit=True, B=50)  # the replicates, the normal interval, boot.mean and boot.mean_std
 ```
 
-The regressor's `seed` is the one authority over its randomness: `fit` draws its whole synthetic sample from it, `covariance` evaluates the sandwich on that same design, and `bootstrap` derives every replicate's draws from a child of it. The estimator's variance has a data part (scaling as `1 / M`) and a simulation part (scaling as `1 / (n_seeds * N)`); a single design's minimizer sits about 0.7 standard errors from the value the estimator averages over designs, so report a point estimate with its interval (`covariance`, `bootstrap`) or pass several `n_seeds` (independent synthetic samples whose losses are averaged; the cost per step grows linearly) or a large `N`. A pairs bootstrap averages the designs for free: every replicate draws a fresh one, so the mean of its replicates is the design-averaged estimate, with the sandwich's data part and the replicate std over `sqrt(B)` as its standard error in quadrature; the parametric replicates stay centred on the single-design estimate and do not average it away. The sandwich is always the one on the fitting design. `scale` (one positive multiplier per feature, `(x, y)`) weights the features of the distance the fit minimizes — a misfit of `y` weighs more against a misfit of `x` with a larger `y` multiplier, and a common factor changes nothing but the loss's units. The scale is part of the data, not of the regressor: `covariance` and `bootstrap` take it explicitly and default to no scaling, since a different scale defines a different estimator. `fit` records what it did as `fit_record_` — a digest of the data, the estimate, the design (`N`, `n_seeds`, `scale`, the ranges) and the optimizer settings — and `covariance(x_obs, y_obs, last_fit=True)` / `bootstrap(x_obs, y_obs, last_fit=True)` take all of that from the fit, so the sandwich or the refits are the fitted estimator's without passing anything back; called with explicit arguments instead, the two methods check them against the record (`check='warn'` lists every difference in a `UserWarning` — another `N`, another scale, other data, a point other than the estimate — `check='raise'` raises, `check='skip'` compares nothing). The stateless tools (`sample`, `ks_test`, `energy_test`) and the ML integration design default their per-call `seed` to the regressor's seed too, so a call on one regressor repeats itself; pass another `seed` for another draw. `FlowVI.fit`, `FlowVI.sample`, and the flow sampling take `seed` per call, None meaning fresh.
+`example/` has a notebook for every method; `fit_loglinear.ipynb` and `fit_loglinear_energy.ipynb` run the two above end to end (they need `corner`, `pip install corner`).
 
-Three methods give the uncertainty of a gradient fit, answering three different questions. `regressor.covariance(x_obs, y_obs, params_hat)` returns the two-sample sandwich covariance of the estimate — the usual covariance matrix, with its data part and simulation part returned separately — for the cost of one loss evaluation (tens of milliseconds); it is evaluated in float32, whose squared distances are exact to rounding, so it agrees with a float64 evaluation of the same design to about $10^{-5}$, standard errors included. `regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` refits `B` times on resampled data with a fresh synthetic side per replicate (`'pairs'` resamples the observed pairs, `'parametric'` draws new data from the fitted model) and returns the replicates and the normal interval around the estimate; the fresh synthetic side is what makes the interval one for the truth rather than for one synthetic sample's minimizer, and it costs `B` fits. `LogLinearEnergyPT(xflow, yflow).confidence_set(x_obs, y_obs, params_list, alpha=0.05)` inverts the energy permutation test on a grid around the estimate: the exact joint confidence set `{theta : p(theta) > alpha}` under the model, returned with its axis projections (marginal intervals, wider than an interval for one parameter alone) and the axes on which it runs to the grid boundary; a slice through the estimate is a conditional set, not an interval. The theory behind the three is derived in [docs/theory.md](docs/theory.md).
+### Documentation
 
-Both regressors also provide `energy_test(params, x_obs, y_obs)`, which evaluates the fitted model against the observed data with a fresh synthetic sample. It returns the energy distance, its two-tailed permutation p-value, and an overfit flag: True when the synthetic sample is closer to the data than random splits of the two are, which parameters fitted to this same data with the energy distance itself produce. The flag needs `permutations >= 1 / alpha - 1` (19 at the default `alpha` = 0.05) to be able to fire; fewer permutations draw a warning. `raddest.reg.energy.permutation_resolution` answers the underlying questions for either mode: the smallest p-value a permutation count can return (`1 / (1 + permutations)`, the smallest level at which the test can reject) and the spacing of the attainable p-values, or the smallest count reaching a given level. `two_tailed=False` returns the one-tailed p-value (small only when the samples differ) without the flag. The same test is available for a fitted flow as `FlowVI.energy_test(x_obs, x_err)`. Each evaluation costs `O((N + M)^2 * permutations)`; reduce `N` or `permutations` for large datasets. The energy distance weights the features by their spread, so an axis spanning a wider range dominates the test — on `FlowVI`'s `(x_obs, x_err)` plane the raw units test `x_obs` almost alone; `scale` rebalances them: one positive multiplier per feature, or the preset `"unit_variance"` (`1 / std` of every feature of the pooled sample, computed by the test, so each feature enters with unit variance). A common factor changes nothing, and a scale computed from the pooled samples keeps the test exact. `LogLinearEnergyPT` and the other energy grid regressors take the same `scale` at construction (both backends), where it is the weighting of every grid point's test.
-
-`raddest.reg.energy.energy_null(x, y, law=...)` gives the permutation null of one pair of samples in closed form: the statistic, the exact mean and standard deviation of its permutation distribution (identities of the permutation distribution, available from the distance matrix alone), the standardized statistic `z`, and the p-value of a law for the null's shape — with no permutation floor. The null's shape is the Gaussian quadratic form over the spectrum of the double-centred distance matrix, and three laws approximate it: `law='rank_one'` (a scaled `chi2_1`, `chi2.sf(1 + sqrt(2) z, 1)`; exact when the pooled sample is a ridge — the regression plane is one, one eigenvalue carries about 90% of the spectrum — and conservative by factors of 1.3–100 otherwise, never anti-conservative; the cheapest, no matrix product), `law='three_moment'` (the default; a scaled `chi2_d` with `d = 8 / skew^2` matching the null's skewness, which needs one matrix product; calibrated within 5% down to p = 1e-2 and 18% down to 1e-3 on every sample family measured, ridges and isotropic alike, anti-conservative by up to 42% at 1e-4), and `law='quadratic'` (the exact distribution of the quadratic form by Imhof's inversion over all eigenvalues; calibrated within 15% down to 1e-4; needs an eigendecomposition — 10 s against 3 s for the three-moment law at 10000 pooled points on the host, 4 s against 0.2 s on the device). [docs/theory.md](docs/theory.md) §5 tabulates the three against the permutation test: cost, measured time at three sample sizes, and the direction and size of each one's deviation.
-
-The energy grid regressors weight the grid by a closed-form law: `weight='three_moment'` by default, `weight='permutation'` for the permutation p-value. Beyond the permutation floor — where every permutation p-value is the same `1 / (permutations + 1)` and the weights carry no information, which at 10000 observed points is every grid point of the zoom-in — the law keeps ranking the grid, and within the floor it ranks it as the permutation p-value does (measured on a regression plane: Spearman 1.00 within the resolvable window for the rank-one law, 2000 permutations). The laws guide a grid and are not a test — `confidence_set` refuses them. The derivation is in [docs/theory.md](docs/theory.md) §5. On the jax backend, `LogLinearEnergyPT(..., batch_size=B)` walks each grid point's pooled distance matrix in row slabs of `B` points instead of holding it whole (two `4 n²`-byte float32 arrays plus workspace: 2 GB at n = 10400 under `'three_moment'`, 15 GB at n = 30400), with the same p-values to float32 roundoff — for devices whose memory the whole matrices would exceed; the default `None` holds the whole matrix, and `weight='quadratic'` cannot be batched (its eigendecomposition needs the whole matrix).
+- [docs/regressors.md](docs/regressors.md) — the regressor classes and how the fit-strategy and model-family axes compose.
+- [docs/usage.md](docs/usage.md) — the energy-distance machinery in use: the p-value-weighted grid search with its two backends, the gradient fit's seed, variance and design, the three uncertainty methods, the goodness-of-fit test and the closed-form null.
+- [docs/theory.md](docs/theory.md) — the derivations behind it: the generator, the energy distance with its permutation test and null, the sandwich covariance, the bootstrap and the confidence set, each with its measured validity.
 
 ## Development
 

@@ -42,7 +42,7 @@ class TestGridSearch:
         assert best[1] == pytest.approx(1.0)
 
     def test_threading_context_runs_the_grid_on_threads(self):
-        # the README's route to joblib's threading backend: a
+        # the documented route to joblib's threading backend: a
         # parallel_backend context around the call; the default runs loky
         # workers, the context threads of the main process, same results
         def compare(a, b, seed=None):
