@@ -2661,8 +2661,17 @@ class RegressorEnergyPT(RegressorGrid):
         sample (the regression plane) and conservative by factors of 1.3-100
         otherwise; ``'quadratic'`` is calibrated within 5% down to 1e-3 and
         15% down to 1e-4 at the price of an eigendecomposition per grid
-        point (see the table in `docs/theory.md`). ``'permutation'`` is the
-        exact permutation p-value, floored at ``1 / (permutations + 1)``.
+        point (see the table in `docs/theory.md`). Where the inversion's work
+        cap binds — on a ridge spectrum at a p-value below about 2e-18 at
+        n = 10^4 pooled points, 6e-75 at n = 2400, at n = 400 only beyond
+        the double-precision range — a grid point takes the three-moment
+        law's p-value instead, with no per-point flag (``energy_null`` has
+        one, ``quadratic_exact``; the grid result does not). The zoom-in's
+        early grids, far from the optimum, may sit entirely in that regime —
+        the three-moment law still ranks them, which is all the weights need
+        there — while the final grid's p-values around the optimum are the
+        exact law's. ``'permutation'`` is the exact permutation p-value,
+        floored at ``1 / (permutations + 1)``.
         The laws guide a grid; they are not a test — :meth:`confidence_set`
         refuses them. Default is 'three_moment'.
     batch_size : int or None, optional
