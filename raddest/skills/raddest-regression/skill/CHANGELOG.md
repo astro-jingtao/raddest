@@ -2,6 +2,10 @@
 
 ## 2026-12-02
 
+### Added
+
+- Method guide: `BootstrapResult.mean` / `.mean_std` carry the design-averaged estimate of a pairs bootstrap (the replicate mean) and its standard error against the truth; None for the parametric bootstrap.
+
 ### Changed
 
 - Method guide: `SandwichCovariance.at_n_seeds(K)` gives the sandwich of a fit at any `n_seeds` from one evaluation (data part unchanged, simulation part over `K`), so the uncertainty of a planned `n_seeds` is known before the fit is paid for.

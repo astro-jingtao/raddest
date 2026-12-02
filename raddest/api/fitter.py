@@ -79,8 +79,14 @@ if TYPE_CHECKING:
 class BootstrapResult(NamedTuple):
     """Replicates of :meth:`RegressorEnergyGrad.bootstrap`: the refitted
     ``params`` ``(B, p)``, their ``std`` ``(p,)``, the normal interval
-    ``ci_lower``/``ci_upper`` around the estimate, the ``method`` used, and
-    ``n_unique`` ``(B,)`` — the number of distinct data points per replicate."""
+    ``ci_lower``/``ci_upper`` around the estimate, the ``method`` used,
+    ``n_unique`` ``(B,)`` — the number of distinct data points per replicate —
+    and, for ``'pairs'``, the design-averaged estimate ``mean`` (the replicate
+    mean: every replicate drew a fresh synthetic design, so it averages the
+    ``B * n_seeds`` designs of the refits) with its standard error against the
+    truth ``mean_std`` (the sandwich's data part and ``std / sqrt(B)`` in
+    quadrature); both None for ``'parametric'``, whose replicates are centred
+    on the single-design estimate and do not average the design away."""
 
     params: np.ndarray
     std: np.ndarray
@@ -88,6 +94,8 @@ class BootstrapResult(NamedTuple):
     ci_upper: np.ndarray
     method: str
     n_unique: np.ndarray
+    mean: np.ndarray | None = None
+    mean_std: np.ndarray | None = None
 
 
 class EnergyConfidenceSet(NamedTuple):
@@ -2283,6 +2291,24 @@ class RegressorEnergyGrad(RegressorBase):
                 data_hash_=data_hash(x_obs, y_obs),
                 check=check,
             )
+        return self._sandwich(
+            x_obs, y_obs, params, N=N, n_seeds=n_seeds, scale=scale, ranges=ranges
+        )
+
+    def _sandwich(
+        self,
+        x_obs: ArrayLike,
+        y_obs: ArrayLike,
+        params: ArrayLike,
+        *,
+        N: int,
+        n_seeds: int,
+        scale: ArrayLike | None,
+        ranges: tuple[tuple[float, float], ...],
+    ) -> SandwichCovariance:
+        """The sandwich at ``params`` on the ``n_seeds`` designs the regressor's
+        ``seed`` draws, with no record check (:meth:`covariance` after its
+        checks; :meth:`bootstrap` for the data part of ``mean_std``)."""
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
         losses = self._build_losses(
@@ -2351,8 +2377,22 @@ class RegressorEnergyGrad(RegressorBase):
         minus the simulation offset of the point fit's own synthetic design,
         a shift of about one simulation standard error — so a percentile
         interval read off the replicates directly is shifted by that amount;
-        recentre them first (add ``params - replicates.mean(axis=0)``).
+        recentre them first (add ``params - mean``).
         ``'parametric'`` replicates are centred on ``params`` by construction.
+
+        For ``'pairs'`` the replicate mean is the design-averaged estimate:
+        every replicate drew a fresh design, so the mean averages the
+        ``B * n_seeds`` designs of the refits (each on a resampled dataset),
+        and it is returned as ``mean`` with its standard error against the
+        truth as ``mean_std`` — the sandwich's data part (:meth:`covariance`
+        on the same design, computed here, one loss evaluation) and the
+        replicate std over ``sqrt(B)`` in quadrature, the latter the
+        resampled datasets' scatter. The single-design estimate sits about one
+        simulation standard error from this average, a property of its design,
+        so report ``mean`` when the simulation part dominates the sandwich
+        (`SandwichCovariance.simulation` against `.data`). ``'parametric'``
+        replicates are centred on the single-design estimate and do not
+        average the design away: ``mean`` and ``mean_std`` are None.
 
         The interval is one for the estimator the last ``fit`` defined only
         when every refit is that estimator: the same data, the same ``params``
@@ -2382,7 +2422,7 @@ class RegressorEnergyGrad(RegressorBase):
             estimator's spread, the sandwich's ``data + simulation / K``; the
             std at another ``n_seeds`` has no cheaper route from a ``K = 1``
             bootstrap, whose replicate spread carries the whole simulation
-            part — only the replicate mean averages the designs (below).
+            part — only the replicate mean averages the designs (``mean``).
         alpha : float, optional
             Two-sided level of the interval. Default is 0.05.
         verbose : bool, optional
@@ -2408,9 +2448,13 @@ class RegressorEnergyGrad(RegressorBase):
             ``params`` ``(B, p)``: the refitted parameters; ``std`` ``(p,)``:
             their standard deviation; ``ci_lower``/``ci_upper`` ``(p,)``: the
             normal interval around ``params``; ``n_unique`` ``(B,)``: the
-            number of distinct data points of each replicate. The replicates
-            derive from a child of the regressor's ``seed``, so the same
-            regressor repeats them.
+            number of distinct data points of each replicate; ``mean`` and
+            ``mean_std`` ``(p,)``: for ``'pairs'``, the design-averaged
+            estimate (the replicate mean) and its standard error against the
+            truth — the sandwich's data part and ``std / sqrt(B)`` in
+            quadrature — None for ``'parametric'``. The replicates derive from
+            a child of the regressor's ``seed``, so the same regressor repeats
+            them.
 
         Raises
         ------
@@ -2532,8 +2576,18 @@ class RegressorEnergyGrad(RegressorBase):
             if verbose:
                 print(f"bootstrap {b + 1}/{B}: {replicates[b]}")
         std = replicates.std(axis=0, ddof=1)
+        mean = mean_std = None
+        if method == "pairs":
+            # every replicate drew a fresh design, so the replicate mean
+            # averages B * n_seeds of them; its error against the truth is
+            # the sandwich's data part plus the replicates' scatter over sqrt(B)
+            data_part = self._sandwich(
+                x_obs, y_obs, params, N=N, n_seeds=n_seeds, scale=scale, ranges=ranges
+            ).data
+            mean = replicates.mean(axis=0)
+            mean_std = np.sqrt(np.diag(data_part) + std**2 / B)
         return BootstrapResult(
-            replicates, std, params - z * std, params + z * std, method, n_unique
+            replicates, std, params - z * std, params + z * std, method, n_unique, mean, mean_std
         )
 
 

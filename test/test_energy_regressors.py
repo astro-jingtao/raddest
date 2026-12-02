@@ -993,6 +993,37 @@ class TestEnergyGradBootstrap:
         with pytest.raises(ValueError, match="alpha"):
             regressor_grad.bootstrap(x_obs, y_obs, theta, alpha=1.0, **kw)
 
+    def test_pairs_mean_is_the_design_averaged_estimate(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"B": 4, "N": 100, "n_step": 300, "check": "skip"}
+        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], N=100, n_step=300)
+        res = regressor_grad.bootstrap(x_obs, y_obs, theta, **kw)
+        # the replicate mean, and its standard error: the sandwich's data part
+        # and the replicate std over sqrt(B) in quadrature
+        sandwich = regressor_grad.covariance(x_obs, y_obs, theta, N=100, check="skip")
+        np.testing.assert_allclose(res.mean, res.params.mean(axis=0), rtol=1e-12)
+        np.testing.assert_allclose(
+            res.mean_std, np.sqrt(np.diag(sandwich.data) + res.std**2 / 4), rtol=1e-6
+        )
+        # the data part alone is the B -> infinity limit
+        assert np.all(res.mean_std > np.sqrt(np.diag(sandwich.data)))
+        # last_fit=True is the same bootstrap, mean included
+        from_record = regressor_grad.bootstrap(x_obs, y_obs, last_fit=True, B=4)
+        np.testing.assert_array_equal(from_record.params, res.params)
+        np.testing.assert_allclose(from_record.mean_std, res.mean_std, rtol=1e-12)
+        # at n_seeds=K the replicates are K-design refits and the data part is
+        # the K-design sandwich's
+        res2 = regressor_grad.bootstrap(x_obs, y_obs, theta, n_seeds=2, **kw)
+        sandwich2 = regressor_grad.covariance(x_obs, y_obs, theta, N=100, n_seeds=2, check="skip")
+        np.testing.assert_allclose(res2.mean, res2.params.mean(axis=0), rtol=1e-12)
+        np.testing.assert_allclose(
+            res2.mean_std, np.sqrt(np.diag(sandwich2.data) + res2.std**2 / 4), rtol=1e-6
+        )
+        # the parametric replicates are centred on the estimate: no design average
+        res_par = regressor_grad.bootstrap(x_obs, y_obs, theta, method="parametric", **kw)
+        assert res_par.mean is None
+        assert res_par.mean_std is None
+
 
 class TestEnergyPTConfidenceSet:
     PARAMS_LIST = [np.linspace(0.5, 3.5, 5), np.linspace(-0.5, 1.5, 5), np.linspace(0.02, 0.4, 5)]
