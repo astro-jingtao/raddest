@@ -743,6 +743,42 @@ class TestEnergyGradCovariance:
         )
         np.testing.assert_allclose(sw2.simulation, expected_sim, rtol=1e-5)
 
+    def test_at_n_seeds_rescales_the_simulation_part(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"N": 150, "n_step": 200, "check_per_step": 100}
+        theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        sw = regressor_grad.covariance(x_obs, y_obs, theta, N=150)
+        assert sw.n_seeds == 1
+        # the data part stays, the simulation part divides by the number of designs
+        for n_seeds in (1, 2, 5):
+            at = sw.at_n_seeds(n_seeds)
+            assert at.n_seeds == n_seeds
+            np.testing.assert_array_equal(at.data, sw.data)
+            np.testing.assert_allclose(at.simulation, sw.simulation / n_seeds, rtol=1e-7)
+            np.testing.assert_allclose(at.cov, at.data + at.simulation, rtol=1e-6)
+            np.testing.assert_allclose(
+                at.std, np.sqrt(np.diag(sw.data) + np.diag(sw.simulation) / n_seeds), rtol=1e-6
+            )
+        np.testing.assert_array_equal(sw.at_n_seeds(1).cov, sw.cov)
+        # the count is the base: from a sandwich evaluated on two designs the
+        # method scales relative to those two, and K = 2 returns the sandwich
+        sw2 = regressor_grad.covariance(x_obs, y_obs, theta, N=150, n_seeds=2, check="skip")
+        assert sw2.n_seeds == 2
+        np.testing.assert_allclose(sw2.at_n_seeds(2).cov, sw2.cov, rtol=1e-12)
+        np.testing.assert_allclose(sw2.at_n_seeds(4).simulation, sw2.simulation / 2, rtol=1e-12)
+        # the closed form meets the exact evaluation on K designs at the same
+        # point within the design noise of one evaluation's Hessian and scores
+        # (measured on this mock at N = 150: every standard error within 31%
+        # at K = 2, 4, 8, the sigma direction the worst; within 10% on the
+        # example mock at N = 2000)
+        for n_seeds in (2, 4, 8):
+            exact = regressor_grad.covariance(
+                x_obs, y_obs, theta, N=150, n_seeds=n_seeds, check="skip"
+            )
+            np.testing.assert_allclose(sw.at_n_seeds(n_seeds).std, exact.std, rtol=0.4)
+        with pytest.raises(ValueError, match="n_seeds"):
+            sw.at_n_seeds(0)
+
 
 class TestEnergyGradScale:
     KW = {"N": 150, "n_step": 300, "check_per_step": 100}

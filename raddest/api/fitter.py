@@ -2161,10 +2161,20 @@ class RegressorEnergyGrad(RegressorBase):
         the data-side and the simulation-side noise of the estimate). The
         estimate's variance is the sum of a data part scaling as ``1 / M`` and
         a simulation part scaling as ``1 / (n_seeds * N)``; the two are
-        returned separately. Evaluated at ``params`` — pass the estimate
-        itself, never the truth: along a nearly flat direction of the loss
-        the curvature away from the realized minimum is systematically smaller
-        and the estimate blows up.
+        returned separately, so the sandwich of the estimator averaging
+        another number of designs follows from one evaluation:
+        :meth:`SandwichCovariance.at_n_seeds` keeps the data part and scales
+        the simulation part by ``n_seeds / n_seeds_new``, which gives the
+        uncertainty of a fit at any ``n_seeds`` before that fit is paid for,
+        carrying the design noise of this one evaluation's Hessian and scores.
+        ``covariance(n_seeds=K)`` evaluates on ``K`` designs instead and
+        averages that noise; it is the sandwich of a ``n_seeds=K`` fit when
+        evaluated at that fit's estimate (``last_fit=True`` after it), and a
+        what-if at another estimate when the fit was on another ``n_seeds``
+        (``check`` reports the difference). Evaluated at ``params`` — pass the
+        estimate itself, never the truth: along a nearly flat direction of the
+        loss the curvature away from the realized minimum is systematically
+        smaller and the estimate blows up.
 
         The sandwich is the covariance of the estimator the last ``fit``
         defined only when it is evaluated on that fit's data, at its
@@ -2187,8 +2197,10 @@ class RegressorEnergyGrad(RegressorBase):
         N : int, optional
             Number of synthetic points per design. Default is 1000.
         n_seeds : int, optional
-            Number of synthetic designs averaged, as in :meth:`fit`. Default
-            is 1.
+            Number of synthetic designs averaged, as in :meth:`fit`: the
+            design of the fit whose sandwich is wanted. Default is 1. The
+            result's :meth:`~SandwichCovariance.at_n_seeds` rescales one
+            evaluation to another number instead of rebuilding the designs.
         scale : array_like or None, optional
             The per-feature multiplier of the loss, as in :meth:`fit``;
             None (the default) is no scaling. Not reused from the fit: the
@@ -2209,7 +2221,9 @@ class RegressorEnergyGrad(RegressorBase):
         -------
         SandwichCovariance
             ``cov`` (the covariance matrix), ``data`` and ``simulation`` (its
-            two parts), and ``std`` (the standard errors).
+            two parts), ``std`` (the standard errors), and ``n_seeds`` (the
+            designs evaluated on); ``.at_n_seeds(K)`` gives the sandwich of a
+            fit averaging ``K`` designs.
 
         Raises
         ------
@@ -2363,6 +2377,12 @@ class RegressorEnergyGrad(RegressorBase):
             How the replicate datasets are drawn. Default is 'pairs'.
         N, n_seeds, lr, n_step, atol, rtol, check_per_step, optimizer : optional
             The :meth:`fit` settings of every refit (same defaults).
+            ``n_seeds=K`` refits on ``K`` designs per replicate — ``B * K``
+            fits — and the replicate ``std`` is then the ``K``-design
+            estimator's spread, the sandwich's ``data + simulation / K``; the
+            std at another ``n_seeds`` has no cheaper route from a ``K = 1``
+            bootstrap, whose replicate spread carries the whole simulation
+            part — only the replicate mean averages the designs (below).
         alpha : float, optional
             Two-sided level of the interval. Default is 0.05.
         verbose : bool, optional
@@ -2716,7 +2736,14 @@ class RegressorEnergyPT(RegressorGrid):
         alpha : float, optional
             Coverage level of the set. Default is 0.05.
         N : int, optional
-            Number of synthetic points per grid point. Default is 1000.
+            Number of synthetic points per grid point. The set is exact at
+            every ``N`` and ``N`` sets its width through the test's power: a
+            larger ``N`` narrows the set until the data limit, at
+            ``O((N + M)^2 * permutations)`` per grid point. No ``n_seeds``
+            enters here — the permutation test carries the synthetic sample's
+            noise in its null, so several designs pooled are one larger ``N``
+            (``docs/theory.md`` Section 8 measures the width against ``N``).
+            Default is 1000.
         num_process : int, optional
             Worker processes of the numpy backend; ignored by the jax
             backend. Default is 10.

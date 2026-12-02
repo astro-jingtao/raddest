@@ -2033,17 +2033,59 @@ class SandwichCovariance(NamedTuple):
     of the gradient noise carried by the ``M`` observed points
     (``hessian^-1 Cov(A) hessian^-1 / M``) and ``simulation`` the part carried
     by the ``N`` synthetic points (``hessian^-1 Cov(B) hessian^-1 / N``), all
-    evaluated at the estimate.
+    evaluated at the estimate; ``n_seeds`` is the number of synthetic designs
+    the sandwich was evaluated on, so ``simulation`` is one design's part
+    over ``n_seeds``.
     """
 
     cov: np.ndarray
     data: np.ndarray
     simulation: np.ndarray
+    n_seeds: int = 1
 
     @property
     def std(self) -> np.ndarray:
         """Standard errors, the square roots of the diagonal of ``cov``."""
         return np.sqrt(np.diag(self.cov))
+
+    def at_n_seeds(self, n_seeds: int) -> SandwichCovariance:
+        """The sandwich of the estimator that averages ``n_seeds`` designs
+        instead of this sandwich's ``n_seeds``: the data part as it is (the
+        data are shared by every design) and the simulation part scaled by
+        ``self.n_seeds / n_seeds``.
+
+        Averaging designs shrinks the simulation part of the variance as
+        ``1 / n_seeds`` and leaves the data part alone, so one evaluation
+        gives the uncertainty of a fit at any ``n_seeds`` before that fit is
+        paid for. What it carries of its own is the design noise of one
+        evaluation's Hessian and scores, against
+        ``RegressorEnergyGrad.covariance`` with ``n_seeds=K``, which
+        evaluates on ``K`` designs and averages that noise: on the example
+        mock at ``N = 2000`` the two agree within 10% in every standard error
+        at ``K = 2`` to 20, on the test-suite mock at ``N = 150`` (a rougher
+        loss landscape) within 31% at the same estimate.
+
+        Parameters
+        ----------
+        n_seeds : int
+            The number of designs of the estimator wanted; 1 is this
+            sandwich's own design.
+
+        Returns
+        -------
+        SandwichCovariance
+            ``cov = data + simulation * n_seeds_evaluated / n_seeds``, with
+            ``n_seeds`` set to ``n_seeds``.
+
+        Raises
+        ------
+        ValueError
+            ``n_seeds < 1``.
+        """
+        if n_seeds < 1:
+            raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
+        simulation = self.simulation * self.n_seeds / n_seeds
+        return SandwichCovariance(self.data + simulation, self.data, simulation, n_seeds)
 
 
 def assemble_sandwich(
@@ -2067,7 +2109,7 @@ def assemble_sandwich(
     omega_sim = sum(np.cov(b, rowvar=False, ddof=1) / b.shape[0] for b in scores_sim) / n_designs**2
     data = hessian_inv @ omega_data @ hessian_inv
     simulation = hessian_inv @ omega_sim @ hessian_inv
-    return SandwichCovariance(data + simulation, data, simulation)
+    return SandwichCovariance(data + simulation, data, simulation, n_designs)
 
 
 def construct_energy_loss(
