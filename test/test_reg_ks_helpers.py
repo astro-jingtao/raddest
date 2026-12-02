@@ -1,6 +1,12 @@
+from ndtest.ksnd import ks2d2s
 import numpy as np
 
 from raddest.api.flowvi import FlowVI
+from raddest.reg.constructor import (
+    construct_generator_cond,
+    construct_ks_compare,
+    ks2d2s_permutation,
+)
 import raddest.reg.ks as ks_mod
 from raddest.reg.ks import (
     compare_loglinear,
@@ -313,3 +319,68 @@ class TestMockSeeds:
             seed=3,
         )
         np.testing.assert_array_equal(n[1], b[1])
+
+
+class TestKs2d2sPermutation:
+    @staticmethod
+    def _samples(seed=0) -> tuple[np.ndarray, ...]:
+        rng = np.random.default_rng(seed)
+        x1, y1 = rng.uniform(size=(2, 120))
+        x2, y2 = rng.uniform(size=(2, 200))
+        return x1, y1, x2, y2
+
+    def test_statistic_is_ndtest_s_and_p_is_on_the_permutation_grid(self):
+        x1, y1, x2, y2 = self._samples()
+        D_ref, _ = ks2d2s(x1, y1, x2, y2)
+        D, p = ks2d2s_permutation(x1, y1, x2, y2, permutations=40, rng=np.random.default_rng(1))
+        assert D_ref == D
+        assert np.isclose(p * 41, round(p * 41))
+        assert 1 / 41 <= p <= 1
+
+    def test_identical_samples_give_p_one_and_a_far_shift_the_floor(self):
+        x1, y1, x2, y2 = self._samples()
+        _, p = ks2d2s_permutation(x1, y1, x1, y1, permutations=20, rng=np.random.default_rng(0))
+        assert p == 1.0
+        _, p = ks2d2s_permutation(x1, y1, x2 + 5, y2, permutations=20, rng=np.random.default_rng(0))
+        assert p == 1 / 21
+
+    def test_reproducible_under_the_rng(self):
+        x1, y1, x2, y2 = self._samples()
+        a = ks2d2s_permutation(x1, y1, x2, y2, permutations=30, rng=np.random.default_rng(7))
+        b = ks2d2s_permutation(x1, y1, x2, y2, permutations=30, rng=np.random.default_rng(7))
+        assert a == b
+        _, p = ks2d2s_permutation(x1, y1, x2, y2, permutations=30)
+        assert np.isclose(p * 31, round(p * 31))
+
+    def test_compare_closure_permutation_route_follows_the_seed(self):
+        def scatter(x, params, rng=None):
+            eps = (
+                rng.standard_normal(x.shape) if rng is not None else np.random.normal(size=x.shape)
+            )
+            return params[0] * x + params[1] * eps
+
+        generator_cond = construct_generator_cond(scatter)
+        x_gen = np.linspace(1, 2, 80)
+        y_kdt = np.linspace(0, 5, 200)
+        kw = {"x_obs": np.linspace(1, 2, 60), "y_obs": np.linspace(1, 3, 60)}
+        compare = construct_ks_compare(
+            generator_cond,
+            x_gen,
+            x_gen,
+            y_kdt,
+            np.full(200, 0.1),
+            y_min=0,
+            y_max=5,
+            permutations=25,
+            **kw,
+        )
+        a = compare(1.0, 0.1, seed=3)
+        b = compare(1.0, 0.1, seed=3)
+        assert a == b
+        assert np.isclose(a[1] * 26, round(a[1] * 26))
+        # the default route is the analytic p-value, off that grid
+        analytic = construct_ks_compare(
+            generator_cond, x_gen, x_gen, y_kdt, np.full(200, 0.1), y_min=0, y_max=5, **kw
+        )(1.0, 0.1, seed=3)
+        assert not np.isclose(analytic[1] * 26, round(analytic[1] * 26))
+        assert analytic[0] == a[0]

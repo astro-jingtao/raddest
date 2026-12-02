@@ -4,6 +4,7 @@
 
 ### Added
 
+- Method guide: `LogLinearKS(...).confidence_set(x_obs, y_obs, params_list, alpha=0.05, permutations=200)` — the KS family's confidence set by test inversion, exact through the permutation p-value of the KS statistic (the analytic p-value that weights the grid is not a calibrated test: median 0.27 to 0.36 at the true parameters); `ks_test`'s p-value carries the same caveat and `raddest.reg.constructor.ks2d2s_permutation` is the exact alternative.
 - Method guide: `BootstrapResult.mean` / `.mean_std` carry the design-averaged estimate of a pairs bootstrap (the replicate mean) and its standard error against the truth; None for the parametric bootstrap.
 
 ### Changed

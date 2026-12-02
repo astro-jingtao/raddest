@@ -1060,3 +1060,54 @@ class TestEnergyPTConfidenceSet:
         assert cs.params.shape == (125, 3)
         assert np.array_equal(cs.member, cs.p > 0.05)
         assert not cs.empty
+
+
+@pytest.mark.slow
+class TestKSConfidenceSet:
+    PARAMS_LIST = [np.linspace(0.5, 3.5, 5), np.linspace(-0.5, 1.5, 5), np.linspace(0.02, 0.4, 5)]
+
+    def test_set_projections_and_censoring(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        truth = (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
+        regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0)
+        kw = {"alpha": 0.05, "N": 200, "permutations": 50, "num_process": 2}
+        cs = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        assert cs.params.shape == (125, 3)
+        assert cs.member.shape == cs.stat.shape == cs.p.shape == (125,)
+        assert np.array_equal(cs.member, cs.p > 0.05)
+        assert not cs.empty
+        assert np.all(cs.lower <= cs.upper)
+        assert np.all(cs.stat >= 0)
+        for j in range(3):
+            assert cs.lower[j] >= self.PARAMS_LIST[j][0]
+            assert cs.upper[j] <= self.PARAMS_LIST[j][-1]
+            assert cs.lower[j] <= truth[j] <= cs.upper[j]
+        # the p-values are those of a 50-permutation test: k / 51
+        assert np.allclose(cs.p * 51, np.round(cs.p * 51), atol=1e-9)
+        assert cs.p.min() >= 1 / 51
+        # reproducible under the regressor's seed
+        again = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        np.testing.assert_array_equal(cs.p, again.p)
+        np.testing.assert_array_equal(cs.stat, again.stat)
+        # a grid narrower than the set is censored on every axis
+        narrow = [np.linspace(1.9, 2.1, 3), np.linspace(0.45, 0.55, 3), np.linspace(0.08, 0.12, 3)]
+        cs_narrow = regressor_ks.confidence_set(
+            x_obs, y_obs, narrow, N=200, permutations=50, num_process=2
+        )
+        assert cs_narrow.censored.all()
+        with pytest.raises(ValueError, match="alpha"):
+            regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, alpha=1.0)
+        with pytest.raises(ValueError, match="permutations"):
+            regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, permutations=0)
+        # the set takes no seed: the constructor's is the only entrance
+        with pytest.raises(TypeError, match="seed"):
+            regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, N=50, seed=0)
+
+    def test_the_permutation_count_reaches_every_grid_point(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0)
+        grid = [np.linspace(1.9, 2.1, 2), np.linspace(0.45, 0.55, 2), np.linspace(0.08, 0.12, 2)]
+        cs = regressor_ks.confidence_set(x_obs, y_obs, grid, N=100, permutations=4, num_process=1)
+        assert set(np.round(cs.p, 10)) <= {0.2, 0.4, 0.6, 0.8, 1.0}
+        # the whole KS family carries the inversion
+        assert hasattr(LinearKS(None, None), "confidence_set")

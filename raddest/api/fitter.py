@@ -98,13 +98,15 @@ class BootstrapResult(NamedTuple):
     mean_std: np.ndarray | None = None
 
 
-class EnergyConfidenceSet(NamedTuple):
-    """Result of :meth:`RegressorEnergyPT.confidence_set`: the grid points
-    ``params`` ``(G, p)`` with their energy statistic ``stat`` and one-tailed
-    permutation ``p``, the membership ``member`` (``p > alpha``), the axis
-    projections of the set (``lower``/``upper``, NaN where the set does not
-    reach an axis), ``censored`` per axis (the projection touches the grid
-    boundary), and ``empty`` (no member at all)."""
+class GridConfidenceSet(NamedTuple):
+    """Result of :meth:`RegressorEnergyPT.confidence_set` and
+    :meth:`RegressorKS.confidence_set`: the grid points ``params`` ``(G, p)``
+    with the two-sample statistic ``stat`` (the energy distance or the KS
+    statistic) and its one-tailed permutation ``p``, the membership
+    ``member`` (``p > alpha``), the axis projections of the set
+    (``lower``/``upper``, NaN where the set does not reach an axis),
+    ``censored`` per axis (the projection touches the grid boundary), and
+    ``empty`` (no member at all)."""
 
     params: np.ndarray
     stat: np.ndarray
@@ -235,6 +237,26 @@ def _refuse_explicit(method: str, given: dict[str, tuple[object, object]]) -> No
             f"{method}(last_fit=True) takes the design of the last fit; leave "
             f"these arguments at their defaults: {', '.join(explicit)}"
         )
+
+
+def _grid_confidence_set(res_arr: np.ndarray, params_list: list, alpha: float) -> GridConfidenceSet:
+    """The confidence set read off one evaluated grid: the members are the
+    points with ``p > alpha``; each axis projection is the extent of the
+    members along that axis, ``censored`` where it reaches the grid's end."""
+    n_par = len(params_list)
+    params, stat, p = res_arr[:, :n_par], res_arr[:, n_par], res_arr[:, n_par + 1]
+    member = (p > alpha).reshape([len(axis) for axis in params_list])
+    lower = np.full(n_par, np.nan)
+    upper = np.full(n_par, np.nan)
+    censored = np.zeros(n_par, dtype=bool)
+    empty = not member.any()
+    for j, axis in enumerate(params_list):
+        projection = member.any(axis=tuple(k for k in range(n_par) if k != j))
+        if projection.any():
+            lower[j] = np.min(axis[projection])
+            upper[j] = np.max(axis[projection])
+            censored[j] = bool(projection[0] or projection[-1])
+    return GridConfidenceSet(params, stat, p, member.ravel(), lower, upper, censored, empty)
 
 
 class RegressorBase:
@@ -454,6 +476,7 @@ class RegressorBase:
         Notes
         ------
         If M is larger than the number of data points, M is set to the number of data points, and a warning is issued.
+        The p-value is the analytic approximation of ``ndtest.ksnd.ks2d2s``, which is not calibrated on a regression plane: at the true parameters of the log-linear mock its median is 0.27 to 0.36 and it rejects a true null in 24 to 35% of datasets at level 0.2 (300 null datasets per configuration). Compare p-values between candidate parameter sets rather than reading one as a verdict; an exact p-value of the same statistic is :func:`raddest.reg.constructor.ks2d2s_permutation`, at the cost of one statistic evaluation per permutation.
         """
 
         self._check_generator_cond()
@@ -1505,11 +1528,14 @@ class RegressorGrid(RegressorBase):
         x_err_range: tuple[float, float] | None,
         y_range: tuple[float, float] | None,
         y_err_range: tuple[float, float] | None,
+        compare_constructor: Callable | None = None,
     ) -> tuple[Callable, Callable | None, int, int]:
         """The setup shared by :meth:`fit` and :meth:`confidence_set`: the
         synthetic-side inputs shared by every grid point, the backend's
         compare callables, and the child seeds (of the regressor's ``seed``)
-        of the zoom-in and refinement grid evaluations."""
+        of the zoom-in and refinement grid evaluations. ``compare_constructor``
+        replaces the class's binding for the numpy compare (the KS inversion
+        builds the permutation p-value its test needs); None is the binding."""
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
 
@@ -1538,7 +1564,9 @@ class RegressorGrid(RegressorBase):
         # Build the compare closure here, not as a module-level jax-using function:
         # with the numpy backend each process in zoom_in_grid must not import
         # jax or it will OOM.
-        compare = self.compare_constructor(
+        if compare_constructor is None:
+            compare_constructor = self.compare_constructor
+        compare = compare_constructor(
             self.generator_cond,
             x_gen,
             x_obs_gen,
@@ -1650,7 +1678,10 @@ class RegressorGrid(RegressorBase):
         params_mean : ndarray
             Weighted mean of the fitted parameters.
         params_std : ndarray
-            Weighted standard deviation of the fitted parameters.
+            Weighted standard deviation of the fitted parameters: a width of
+            the final grid under its p-values, not a confidence interval —
+            :meth:`RegressorEnergyPT.confidence_set` and
+            :meth:`RegressorKS.confidence_set` invert a test for that.
         res_arr : ndarray
             Array containing the grid search results. Each row corresponds to one
             grid point, with parameter values and their associated test statistic and p-value.
@@ -1736,11 +1767,120 @@ class RegressorKS(RegressorGrid):
 
     The KS binding of the grid machinery: ``compare_constructor`` is
     :func:`raddest.reg.constructor.construct_ks_compare`, which scores each
-    grid point's synthetic 2D sample against the observed one with
-    ``ndtest.ksnd.ks2d2s``.
+    grid point's synthetic 2D sample against the observed one with the
+    statistic of ``ndtest.ksnd.ks2d2s`` and weights the grid by the test's
+    analytic p-value — a smooth, cheap ranking of the grid that is not a
+    calibrated test (:func:`raddest.reg.constructor.ks2d2s_permutation` has
+    the measured calibration). :meth:`confidence_set` therefore inverts the
+    permutation p-value of the same statistic instead, and is exact under
+    the model as the energy inversion is.
     """
 
     compare_constructor = staticmethod(construct_ks_compare)
+
+    def confidence_set(
+        self,
+        x_obs: ArrayLike,
+        y_obs: ArrayLike,
+        params_list: list,
+        *,
+        alpha: float = 0.05,
+        N: int = 1000,
+        permutations: int = 200,
+        num_process: int = 10,
+        x_range: tuple[float, float] | None = None,
+        x_err_range: tuple[float, float] | None = None,
+        y_range: tuple[float, float] | None = None,
+        y_err_range: tuple[float, float] | None = None,
+    ) -> GridConfidenceSet:
+        """Confidence set by inverting the 2D KS permutation test on a grid.
+
+        Every grid point gets its own synthetic sample and the permutation
+        p-value of the KS statistic against the observed data — the pooled
+        sample relabelled ``permutations`` times,
+        ``p = (1 + #(D_perm >= D)) / (1 + permutations)``
+        (:func:`raddest.reg.constructor.ks2d2s_permutation`) — and the set is
+        ``{theta in the grid : p(theta) > alpha}``. The p-value the grid of
+        :meth:`fit` is weighted by, the analytic approximation of
+        ``ks2d2s``, is not used: it is not a calibrated test on a regression
+        plane (at the true parameters its median is 0.27 to 0.36 on the
+        log-linear mock, and it rejects in 24 to 35% of null datasets at
+        ``alpha = 0.2``), so a set read off it would be too narrow; the
+        permutation p-value is exact — at the true parameters the synthetic
+        sample and the data are same-distributed and independent, so the
+        truth leaves the set with probability at most ``alpha``, with no
+        large-sample approximation and no refitting (its measured rejection
+        rates are within 1.5 standard errors of nominal at every level from
+        0.01 to 0.32, 300 null datasets per configuration). What it is not,
+        it shares with :meth:`RegressorEnergyPT.confidence_set`: a joint set
+        over all parameters whose axis projections are marginal intervals
+        wider than an interval for one parameter alone; covered only where
+        the grid spans (``censored`` marks the axes whose projection reaches
+        the grid boundary); exact only on the grid's resolution; and no
+        p-value below ``1 / (1 + permutations)``. A slice through the
+        estimate is a conditional set, not an interval: use the projections.
+        The grid points share the synthetic-side inputs, so neighbouring
+        p-values are correlated (each exact on its own).
+
+        Parameters
+        ----------
+        x_obs, y_obs : array_like
+            The observed data.
+        params_list : list
+            The grid, one 1-D array of values per parameter (as in
+            :meth:`fit`); span it around the estimate.
+        alpha : float, optional
+            Coverage level of the set. Default is 0.05.
+        N : int, optional
+            Number of synthetic points per grid point. The set is exact at
+            every ``N``; ``N`` sets its width through the test's power, up
+            to the data limit — on the example mock at ``M = 2000`` the axis
+            half-widths stop shrinking between ``N = 1000`` and ``N = 4000``
+            (``docs/energy_theory.md`` Section 8 has them against ``N``
+            next to the energy set's). Default is 1000.
+        permutations : int, optional
+            Relabellings per grid point; each is one evaluation of the KS
+            statistic (about 1 ms at ``N = 1000`` against ``M = 2000``, so a
+            grid point costs about 0.2 s at the default 200, divided by
+            ``num_process``). Default is 200.
+        num_process : int, optional
+            Worker processes of the numpy backend (the KS family has no jax
+            backend). Default is 10.
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
+            As in :meth:`fit`.
+
+        Returns
+        -------
+        GridConfidenceSet
+            ``params`` ``(G, p)`` with the KS statistic ``stat`` and p-value
+            ``p`` of every grid point, the membership ``member`` ``(G,)``,
+            the axis projections ``lower``/``upper`` ``(p,)`` (NaN on an
+            axis the set does not reach), ``censored`` ``(p,)``, and
+            ``empty``.
+
+        Raises
+        ------
+        ValueError
+            ``alpha`` outside (0, 1); ``permutations < 1``.
+        """
+        if not 0 < alpha < 1:
+            raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
+        if permutations < 1:
+            raise ValueError(f"permutations must be at least 1, not {permutations}")
+        compare, _, grid_seed, _ = self._prepare_grid_compare(
+            x_obs,
+            y_obs,
+            N=N,
+            x_range=x_range,
+            x_err_range=x_err_range,
+            y_range=y_range,
+            y_err_range=y_err_range,
+            compare_constructor=partial(construct_ks_compare, permutations=permutations),
+        )
+        res_arr = grid_search(
+            compare, params_list, self.parser, num_process=num_process, seed=grid_seed
+        )
+        return _grid_confidence_set(res_arr, params_list, alpha)
 
 
 class _PositiveSigmaGridMixin:
@@ -2767,7 +2907,7 @@ class RegressorEnergyPT(RegressorGrid):
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
-    ) -> EnergyConfidenceSet:
+    ) -> GridConfidenceSet:
         """Confidence set by inverting the energy permutation test on a grid.
 
         Every grid point gets its own synthetic sample and its one-tailed
@@ -2815,7 +2955,7 @@ class RegressorEnergyPT(RegressorGrid):
 
         Returns
         -------
-        EnergyConfidenceSet
+        GridConfidenceSet
             ``params`` ``(G, p)`` with the statistic ``stat`` and p-value
             ``p`` of every grid point, the membership ``member`` ``(G,)``,
             the axis projections ``lower``/``upper`` ``(p,)`` (NaN on an axis
@@ -2837,7 +2977,6 @@ class RegressorEnergyPT(RegressorGrid):
             y_range=y_range,
             y_err_range=y_err_range,
         )
-        n_par = len(params_list)
         res_arr = grid_search(
             compare,
             params_list,
@@ -2846,19 +2985,7 @@ class RegressorEnergyPT(RegressorGrid):
             batch_func=batch_compare,
             seed=grid_seed,
         )
-        params, stat, p = res_arr[:, :n_par], res_arr[:, n_par], res_arr[:, n_par + 1]
-        member = (p > alpha).reshape([len(axis) for axis in params_list])
-        lower = np.full(n_par, np.nan)
-        upper = np.full(n_par, np.nan)
-        censored = np.zeros(n_par, dtype=bool)
-        empty = not member.any()
-        for j, axis in enumerate(params_list):
-            projection = member.any(axis=tuple(k for k in range(n_par) if k != j))
-            if projection.any():
-                lower[j] = np.min(axis[projection])
-                upper[j] = np.max(axis[projection])
-                censored[j] = bool(projection[0] or projection[-1])
-        return EnergyConfidenceSet(params, stat, p, member.ravel(), lower, upper, censored, empty)
+        return _grid_confidence_set(res_arr, params_list, alpha)
 
 
 class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
