@@ -65,8 +65,8 @@ boot = regressor.bootstrap(x_obs, y_obs, last_fit=True, B=50)  # the replicates,
 ### Documentation
 
 - [docs/regressors.md](docs/regressors.md) — the regressor classes and how the fit-strategy and model-family axes compose.
-- [docs/usage.md](docs/usage.md) — the energy-distance machinery in use: the p-value-weighted grid search with its two backends, the gradient fit's seed, variance and design, the three uncertainty methods, the goodness-of-fit test and the closed-form null.
-- [docs/theory.md](docs/theory.md) — the derivations behind it: the generator, the energy distance with its permutation test and null, the sandwich covariance, the bootstrap and the confidence set, each with its measured validity.
+- [docs/energy_usage.md](docs/energy_usage.md) — the energy-distance machinery in use: the p-value-weighted grid search with its two backends, the gradient fit's seed, variance and design, the three uncertainty methods, the goodness-of-fit test and the closed-form null.
+- [docs/energy_theory.md](docs/energy_theory.md) — the derivations behind it: the generator, the energy distance with its permutation test and null, the sandwich covariance, the bootstrap and the confidence set, each with its measured validity.
 
 ## Development
 

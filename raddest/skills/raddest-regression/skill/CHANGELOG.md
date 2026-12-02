@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Method guide: the theory document it points to is `docs/energy_theory.md` (renamed from `docs/theory.md`; the usage guide is `docs/energy_usage.md`) — both cover the energy-distance machinery only.
 - Method guide: `SandwichCovariance.at_n_seeds(K)` gives the sandwich of a fit at any `n_seeds` from one evaluation (data part unchanged, simulation part over `K`), so the uncertainty of a planned `n_seeds` is known before the fit is paid for.
 - Method guide: when the simulation part dominates the sandwich of a gradient fit, the mean of the pairs-bootstrap replicates is the point estimate to report — it averages the designs at no extra cost (standard error: the sandwich's data part and the replicate std over `sqrt(B)`, in quadrature); `n_seeds` averages the designs inside one fit at `n_seeds`-fold cost per step.
 

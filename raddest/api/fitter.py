@@ -2661,7 +2661,7 @@ class RegressorEnergyPT(RegressorGrid):
         sample (the regression plane) and conservative by factors of 1.3-100
         otherwise; ``'quadratic'`` is calibrated within 5% down to 1e-3 and
         15% down to 1e-4 at the price of an eigendecomposition per grid
-        point (see the table in `docs/theory.md`). Where the inversion's work
+        point (see the table in `docs/energy_theory.md`). Where the inversion's work
         cap binds — on a ridge spectrum at a p-value below about 2e-18 at
         n = 10^4 pooled points, 6e-75 at n = 2400, at n = 400 only beyond
         the double-precision range — a grid point takes the three-moment
@@ -2805,7 +2805,7 @@ class RegressorEnergyPT(RegressorGrid):
             ``O((N + M)^2 * permutations)`` per grid point. No ``n_seeds``
             enters here — the permutation test carries the synthetic sample's
             noise in its null, so several designs pooled are one larger ``N``
-            (``docs/theory.md`` Section 8 measures the width against ``N``).
+            (``docs/energy_theory.md`` Section 8 measures the width against ``N``).
             Default is 1000.
         num_process : int, optional
             Worker processes of the numpy backend; ignored by the jax

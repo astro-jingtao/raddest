@@ -702,7 +702,7 @@ def energy_null(
       result says so (``quadratic_exact=False``). Needs the spectrum: an
       eigendecomposition, ``O(n^3)``.
 
-    The table in ``docs/theory.md`` compares the three with the permutation
+    The table in ``docs/energy_theory.md`` compares the three with the permutation
     test (cost, measured time, direction and size of the deviation).
 
     Parameters
