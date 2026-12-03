@@ -1,12 +1,15 @@
 """Factories building the jit-compiled training pieces: likelihoods, gradient
-steps with parameter clipping, conditional generators, and the KS comparator
-with the permutation p-value of its statistic."""
+steps with parameter clipping, conditional generators, and the KS comparators
+with the permutation p-value of their statistic (numpy loop, or every
+relabelled split at once on the jax device)."""
 
 from __future__ import annotations
 
+from functools import partial
 import inspect
 from typing import Callable
 
+import jax
 from jax import grad, jacrev, jit
 import jax.numpy as jnp
 from jax.scipy.stats import norm
@@ -14,6 +17,9 @@ from ndtest.ksnd import avgmaxdist, ks2d2s
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.spatial import KDTree
+
+from raddest.reg.energy import match_y_err_jax
+from raddest.tools import fresh_seed
 
 
 # TODO: n_check
@@ -376,7 +382,13 @@ def ks2d2s_permutation(
     it rejects a true null in 24 to 35% of them at ``alpha = 0.2`` and 11 to
     17% at ``0.1``, against 5.3 to 7.3% at ``0.05``; the permutation p-value
     rejects in 17 to 22%, 8 to 11% and 3.0 to 5.3%, within 1.5 standard
-    errors of nominal at every level measured.
+    errors of nominal at every level measured. The statistic is the one
+    ``ndtest``'s Fortran kernel computes, with its Numerical-Recipes
+    convention: at a corner the count of the corner's own sample in its
+    lower-left quadrant is taken without the corner, and the largest positive
+    quadrant difference carries ``1 / n`` of the corner's sample.
+    :func:`ks2d2s_permutation_jax` evaluates every relabelling of the pooled
+    sample at once on the jax device, the same statistic and p-value.
     """
     x1, y1, x2, y2 = (np.asarray(a) for a in (x1, y1, x2, y2))
     if rng is None:
@@ -385,13 +397,285 @@ def ks2d2s_permutation(
     n1 = x1.size
     x = np.concatenate([x1, x2])
     y = np.concatenate([y1, y2])
+    # the statistic is a whole number over 2 n1 n2; comparing those numerators
+    # keeps an exact tie with the observed statistic a tie in float64
+    scale = 2 * n1 * x2.size
+    numerator = round(D * scale)
     count = 0
     for _ in range(permutations):
         idx = rng.permutation(x.size)
         first, second = idx[:n1], idx[n1:]
-        if avgmaxdist(x[first], y[first], x[second], y[second]) >= D:
+        if round(avgmaxdist(x[first], y[first], x[second], y[second]) * scale) >= numerator:
             count += 1
     return D, (1 + count) / (1 + permutations)
+
+
+_KS_CORNER_BLOCK = 1024
+
+
+def _ks_dot(a: jax.Array, b: jax.Array) -> jax.Array:
+    """``a @ b`` of two 0/1 matrices as exact integer counts: the precision
+    is pinned so that a device with a reduced-precision default (TF32) does
+    not round the sums."""
+    return jax.lax.dot_general(a, b, (((1,), (0,)), ((), ())), precision=jax.lax.Precision.HIGHEST)
+
+
+@partial(jax.jit, static_argnames=("block",))
+def _ks_numerator(
+    x: jax.Array, y: jax.Array, labels: jax.Array, block: int = _KS_CORNER_BLOCK
+) -> jax.Array:
+    """The ``avgmaxdist`` of every split in ``labels`` as exact numerators
+    over ``n1 * n2``.
+
+    ``x``, ``y`` are the pooled coordinates ``(n,)`` and ``labels`` the
+    splits ``(S, n)`` (1: the first sample). For one corner the counts of a
+    quadrant in both samples are matrix products of the quadrant's 0/1
+    indicator row with the labels; the lower-left quadrant (``x_j <= x_i``
+    and ``y_j <= y_i``) is one product, the two axis marginals one each, and
+    the other three quadrants follow from them. The numerators are integers
+    below ``n1 * n2``, exact in float32 up to ``2**24``, so the comparison
+    ``D_perm >= D_obs`` is the exact one. Corners are walked in blocks of
+    ``block`` rows, which bounds the device memory at three
+    ``(block, n)`` matrices. Returns ``(S,)``: ``(D1 + D2) / 2`` of each
+    split, ``D1`` the maximum over first-sample corners and ``D2`` over
+    second-sample corners."""
+    x = jnp.asarray(x, dtype=jnp.float32)
+    y = jnp.asarray(y, dtype=jnp.float32)
+    L = jnp.asarray(labels, dtype=jnp.float32).T  # (n, S)
+    S, n = L.shape[1], x.shape[0]
+    n1 = jnp.sum(L, axis=0)[0]
+    n2 = n - n1
+    b = min(block, n)
+
+    def corner_block(i: jax.Array) -> jax.Array:
+        start = jnp.minimum(i * b, n - b)
+        xs = jax.lax.dynamic_slice(x, (start,), (b,))
+        ys = jax.lax.dynamic_slice(y, (start,), (b,))
+        Ls = jax.lax.dynamic_slice(L, (start, 0), (b, S))
+        A = (x[None, :] <= xs[:, None]).astype(jnp.float32)
+        B = (y[None, :] <= ys[:, None]).astype(jnp.float32)
+        SW = A * B
+        cSW, cA, cB = _ks_dot(SW, L), _ks_dot(A, L), _ks_dot(B, L)
+        rSW, rA, rB = jnp.sum(SW, axis=1), jnp.sum(A, axis=1), jnp.sum(B, axis=1)
+        c1 = jnp.stack([cSW, cA - cSW, cB - cSW, n1 - cA - cB + cSW], axis=-1)
+        total = jnp.stack([rSW, rA - rSW, rB - rSW, n - rA - rB + rSW], axis=-1)[:, None, :]
+        c2 = total - c1
+        own = Ls[..., None]
+        c_own = own * c1 + (1 - own) * c2
+        c_oth = c1 + c2 - c_own
+        n_own = n1 * Ls + n2 * (1 - Ls)
+        n_oth = n1 + n2 - n_own
+        a_own, a_oth = c_own[..., 0], c_oth[..., 0]
+        terms = [a_own * n_oth - a_oth * n_own, -((a_own - 1) * n_oth - a_oth * n_own)]
+        for q in (1, 2, 3):
+            o, t = c_own[..., q], c_oth[..., q]
+            terms.append((o + 1) * n_oth - t * n_own)
+            terms.append(-(o * n_oth - t * n_own))
+        return jnp.max(jnp.stack(terms), axis=0)
+
+    n_blocks = -(-n // b)
+    nums = jax.lax.map(corner_block, jnp.arange(n_blocks)).reshape(n_blocks * b, S)
+    head = (n_blocks - 1) * b
+    num = jnp.concatenate([nums[:head], nums[n_blocks * b - (n - head) :]], axis=0)
+    D1 = jnp.max(L * num, axis=0)
+    D2 = jnp.max((1.0 - L) * num, axis=0)
+    return (D1 + D2) / 2
+
+
+def _ks_split_labels(n1: int, n: int, permutations: int | None, seed: int) -> jax.Array:
+    """The observed split as the first row of ``(1 + permutations, n)`` labels
+    (1: the first sample), followed by ``permutations`` relabellings drawn
+    with jax's generator seeded by ``seed``; the observed split alone under
+    ``permutations=None``."""
+    observed = jnp.concatenate([jnp.ones(n1, jnp.float32), jnp.zeros(n - n1, jnp.float32)])
+    if permutations is None:
+        return observed[None]
+    keys = jax.random.split(jax.random.PRNGKey(seed), permutations)
+    perms = jax.vmap(lambda k: jax.random.permutation(k, n))(keys)
+    return jnp.concatenate([observed[None], (perms < n1).astype(jnp.float32)], axis=0)
+
+
+def _ks_corr(a: jax.Array, b: jax.Array) -> jax.Array:
+    a0, b0 = a - jnp.mean(a), b - jnp.mean(b)
+    return jnp.sum(a0 * b0) / jnp.sqrt(jnp.sum(a0**2) * jnp.sum(b0**2))
+
+
+def _ks_analytic_p(
+    D: jax.Array, x1: jax.Array, y1: jax.Array, x2: jax.Array, y2: jax.Array
+) -> jax.Array:
+    """The analytic p-value of ``ndtest.ksnd.ks2d2s`` (``nboot=None``: the
+    Numerical Recipes approximation — the statistic scaled by the two
+    samples' linear correlations, read off the one-dimensional Kolmogorov
+    distribution) in jax; the Kolmogorov tail is its alternating series."""
+    n1, n2 = x1.shape[0], x2.shape[0]
+    sqen = jnp.sqrt(n1 * n2 / (n1 + n2))
+    r = jnp.sqrt(1 - 0.5 * (_ks_corr(x1, y1) ** 2 + _ks_corr(x2, y2) ** 2))
+    d = D * sqen / (1 + r * (0.25 - 0.75 / sqen))
+    k = jnp.arange(1, 31, dtype=jnp.float32)
+    sign = 1.0 - 2.0 * ((k - 1) % 2)
+    return jnp.clip(2 * jnp.sum(sign * jnp.exp(-2.0 * k**2 * d**2)), 0.0, 1.0)
+
+
+@partial(jax.jit, static_argnames=("n1", "permutations"))
+def _ks_permutation_kernel(
+    x: jax.Array, y: jax.Array, n1: int, permutations: int, seed: int
+) -> jax.Array:
+    """The observed statistic's numerator over ``n1 * n2`` and the count of
+    relabellings at or above it — :func:`ks2d2s_permutation_jax` in one
+    jitted call, compiled once per sample shape and permutation count; the
+    division is left to the host so that it is float64."""
+    num = _ks_numerator(x, y, _ks_split_labels(n1, x.shape[0], permutations, seed))
+    return jnp.stack([num[0], jnp.sum(num[1:] >= num[0])])
+
+
+def ks2d2s_permutation_jax(
+    x1: ArrayLike,
+    y1: ArrayLike,
+    x2: ArrayLike,
+    y2: ArrayLike,
+    *,
+    permutations: int = 200,
+    seed: int | None = None,
+) -> tuple[float, float]:
+    """Two-sample 2D KS statistic with its permutation p-value, in jax.
+
+    The same statistic, permutation scheme and p-value as
+    :func:`ks2d2s_permutation` (``p = (1 + #(D_perm >= D)) / (1 +
+    permutations)``, exact under the null and floored at ``1 / (1 +
+    permutations)``), with every relabelled split evaluated in one device
+    call instead of a python loop over the Fortran kernel: the quadrant
+    counts of all the splits are matrix products of 0/1 indicator rows with
+    the split labels (:func:`_ks_numerator`). ``seed`` seeds the relabellings
+    (jax's generator); None draws them fresh. A warm call takes a few
+    milliseconds at ``N = 1000`` against ``M = 2000`` (the loop: about 0.2 s),
+    after a compilation of a few seconds per sample shape. Computed in
+    float32, exactly: the counts and the compared numerators are integers
+    below ``2**24``.
+
+    Returns
+    -------
+    D : float
+        The KS statistic (``ndtest.ksnd.avgmaxdist``).
+    p : float
+        The permutation p-value.
+    """
+    x = jnp.concatenate([jnp.asarray(x1, jnp.float32), jnp.asarray(x2, jnp.float32)])
+    y = jnp.concatenate([jnp.asarray(y1, jnp.float32), jnp.asarray(y2, jnp.float32)])
+    if seed is None:
+        seed = fresh_seed()
+    n1 = len(np.asarray(x1))
+    num, count = _ks_permutation_kernel(x, y, n1, permutations, seed)
+    return float(num) / (n1 * (x.shape[0] - n1)), (1 + int(count)) / (1 + permutations)
+
+
+def construct_ks_compare_jax(
+    func_x2y_jax: Callable,
+    x_obs: np.ndarray,
+    y_obs: np.ndarray,
+    x_gen: np.ndarray,
+    x_obs_gen: np.ndarray,
+    *,
+    y_kdt: np.ndarray,
+    y_err_kdt: np.ndarray,
+    y_min: float | None = None,
+    y_max: float | None = None,
+    permutations: int | None = None,
+    seed: int | None = None,
+) -> Callable[[np.ndarray], np.ndarray]:
+    """Build a jax batch compare for the KS grid: ``ks_compare_batch(params_grid)
+    -> (G, 2)`` rows of ``(D, p_value)``, one per grid point.
+
+    The batch counterpart of :func:`construct_ks_compare`: instead of one
+    joblib worker per grid point (numpy, the Fortran kernel once per
+    relabelling), the whole grid is evaluated inside one jax process, as the
+    energy backend is (:func:`raddest.reg.energy.construct_energy_compare_jax`).
+    Each grid point's synthetic sample is generated on the device from
+    fixed reparameterized noise draws (a fresh block per point and per call,
+    reproducible from ``seed``), exactly as the energy grid backend draws
+    it; the statistic and p-value come from :func:`_ks_numerator`.
+    ``permutations=None`` takes the analytic p-value of ``ks2d2s`` (computed
+    in jax, :func:`_ks_analytic_p`) — the grid weights of ``fit``; given, the
+    permutation p-value — the test of ``confidence_set`` — whose
+    relabellings are one set shared across the grid, as the energy backend
+    shares its permutation masks: each grid point's p-value is exact against
+    these shared splits. Running in a single process is what avoids the
+    per-worker GPU-context OOM of the multiprocess numpy backend; the
+    parallelism is the batched ``(block, n) @ (n, 1 + permutations)`` products
+    on the device. Computed in float32.
+
+    Parameters
+    ----------
+    func_x2y_jax : callable
+        Differentiable scatter function, ``func_x2y_jax(x, params, eps) ->
+        y_pred`` with ``eps`` a fixed ``(N,)`` unit-normal draw.
+    x_obs, y_obs : np.ndarray
+        The observed sample.
+    x_gen : np.ndarray
+        Latent x draws used as generator input.
+    x_obs_gen : np.ndarray
+        Observed-side x values paired with the generated y values.
+    y_kdt, y_err_kdt : np.ndarray
+        The yflow sample the generated y's errors are matched to.
+    y_min, y_max : float or None, optional
+        Clip bounds of the predicted y; the range of ``y_kdt`` when None.
+        Default is None.
+    permutations : int or None, optional
+        Relabellings per grid point; None takes the analytic p-value.
+        Default is None.
+    seed : int or None, optional
+        Seed of the noise draws and of the shared relabellings; None draws
+        fresh randomness, fixed for the lifetime of the returned closure.
+        Default is None.
+
+    Returns
+    -------
+    callable
+        ``ks_compare_batch(params_grid) -> (G, 2)`` array of ``(D, p_value)``
+        rows.
+    """
+    if y_min is None:
+        y_min = float(np.min(y_kdt))
+    if y_max is None:
+        y_max = float(np.max(y_kdt))
+    if seed is None:
+        seed = fresh_seed()
+    rng = np.random.default_rng(seed)
+    n_gen, n_obs = len(x_gen), len(x_obs)
+    x = jnp.asarray(np.concatenate([x_obs_gen, x_obs]), dtype=jnp.float32)
+    y_obs_j = jnp.asarray(y_obs, dtype=jnp.float32)
+    x_gen_j = jnp.asarray(x_gen, dtype=jnp.float32)
+    y_kdt_j = jnp.asarray(y_kdt, dtype=jnp.float32)
+    y_err_kdt_j = jnp.asarray(y_err_kdt, dtype=jnp.float32)
+    y_fill = jnp.asarray(np.mean(y_kdt), dtype=jnp.float32)
+    labels = _ks_split_labels(n_gen, n_gen + n_obs, permutations, seed)
+
+    def point(inputs: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        params, eps_scatter, eps_obs = inputs
+        y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
+        y_pred = jnp.clip(y_pred, y_min, y_max)
+        y_pred = jnp.nan_to_num(y_pred, nan=y_fill)
+        y_err_matched = match_y_err_jax(y_pred, y_kdt_j, y_err_kdt_j)
+        y = jnp.concatenate([y_pred + eps_obs * y_err_matched, y_obs_j])
+        num = _ks_numerator(x, y, labels)
+        D = num[0] / (n_gen * n_obs)
+        if permutations is None:
+            p = _ks_analytic_p(D, x[:n_gen], y[:n_gen], x[n_gen:], y[n_gen:])
+        else:
+            p = (1 + jnp.sum(num[1:] >= num[0])) / (1 + permutations)
+        return jnp.stack([D, p])
+
+    # one jitted call evaluates the whole grid: lax.map walks the grid points
+    # sequentially on the device, so peak memory stays at one point's blocks
+    run_grid = jax.jit(lambda params_grid, eps: jax.lax.map(point, (params_grid, eps[0], eps[1])))
+
+    def ks_compare_batch(params_grid: np.ndarray) -> np.ndarray:
+        params_grid = jnp.asarray(params_grid, dtype=jnp.float32)
+        if params_grid.ndim != 2:
+            raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
+        eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
+        return np.array(run_grid(params_grid, eps), dtype=np.float64)
+
+    return ks_compare_batch
 
 
 def construct_ks_compare(

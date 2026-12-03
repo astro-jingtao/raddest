@@ -35,12 +35,14 @@ from raddest.grid_search import (
 from raddest.reg.constructor import (
     construct_generator_cond,
     construct_ks_compare,
+    construct_ks_compare_jax,
     construct_likelihood,
     construct_linear_step,
     construct_linear_student_t_step,
     construct_log_likelihood,
     construct_saturated_linear_step,
     construct_trainer,
+    ks2d2s_permutation,
     parse_piecewise_params as _parse_piecewise_params,
     piecewise_linear_step_factory,
 )
@@ -60,6 +62,7 @@ from raddest.reg.energy import (
 from raddest.reg.func import generate_piecewise_linear, saturated_linear_smooth
 from raddest.reg.func_jax import (
     generate_piecewise_linear_jax,
+    linear_scatter_jax,
     loglinear_scatter_jax,
     saturated_linear_smooth_jax,
 )
@@ -430,6 +433,7 @@ class RegressorBase:
         N: int = 10000,
         M: int | None = None,
         K: int = 1,
+        permutations: int | None = None,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
@@ -453,6 +457,23 @@ class RegressorBase:
             Number of data points to select for the test. If None, M is set to the number of x_obs. Default is None.
         K : int, optional
             Number of iterations for the test. Default is 1.
+        permutations : int or None, optional
+            Which p-value the KS statistic is read with. None (the default)
+            takes the analytic approximation of ``ndtest.ksnd.ks2d2s``, a
+            cheap ranking that is not a calibrated test on a regression
+            plane: at the true parameters of the log-linear mock its median
+            is 0.27 to 0.36 and it rejects a true null in 24 to 35% of
+            datasets at level 0.2 (300 null datasets per configuration) —
+            compare p-values between candidate parameter sets rather than
+            reading one as a verdict. An int takes the exact permutation
+            p-value of the same statistic
+            (:func:`raddest.reg.constructor.ks2d2s_permutation`): the pooled
+            sample relabelled ``permutations`` times,
+            ``p = (1 + #(D_perm >= D)) / (1 + permutations)``, exact under the
+            null and floored at ``1 / (1 + permutations)``, at the cost of one
+            statistic evaluation per relabelling (about 1 ms at ``N = 1000``
+            against ``M = 2000``); for a verdict pass ``permutations=200``.
+            Default is None.
         x_range : tuple of (float, float), optional
             Range (min, max) for generating x values. Default is None.
         x_err_range : tuple of (float, float), optional
@@ -462,10 +483,10 @@ class RegressorBase:
         y_err_range : tuple of (float, float), optional
             Range (min, max) for generating y errors. Default is None.
         seed : int, numpy.random.Generator or None, optional
-            Seeds each iteration's synthetic sample and observed-subset
-            selection; None (the default) uses the regressor's seed, so the
-            same call on the same regressor repeats its result. Default is
-            None.
+            Seeds each iteration's synthetic sample, observed-subset
+            selection, and relabellings; None (the default) uses the
+            regressor's seed, so the same call on the same regressor repeats
+            its result. Default is None.
 
         Returns
         --------
@@ -476,7 +497,6 @@ class RegressorBase:
         Notes
         ------
         If M is larger than the number of data points, M is set to the number of data points, and a warning is issued.
-        The p-value is the analytic approximation of ``ndtest.ksnd.ks2d2s``, which is not calibrated on a regression plane: at the true parameters of the log-linear mock its median is 0.27 to 0.36 and it rejects a true null in 24 to 35% of datasets at level 0.2 (300 null datasets per configuration). Compare p-values between candidate parameter sets rather than reading one as a verdict; an exact p-value of the same statistic is :func:`raddest.reg.constructor.ks2d2s_permutation`, at the cost of one statistic evaluation per permutation.
         """
 
         self._check_generator_cond()
@@ -509,7 +529,17 @@ class RegressorBase:
             )
 
             selected = rng.choice(N_data, M, replace=False)
-            D, p = ks2d2s(x_obs[selected], y_obs[selected], x_obs_gen, y_obs_gen)
+            if permutations is None:
+                D, p = ks2d2s(x_obs[selected], y_obs[selected], x_obs_gen, y_obs_gen)
+            else:
+                D, p = ks2d2s_permutation(
+                    x_obs_gen,
+                    y_obs_gen,
+                    x_obs[selected],
+                    y_obs[selected],
+                    permutations=permutations,
+                    rng=rng,
+                )
 
             D_lst.append(D)
             p_lst.append(p)
@@ -1529,13 +1559,16 @@ class RegressorGrid(RegressorBase):
         y_range: tuple[float, float] | None,
         y_err_range: tuple[float, float] | None,
         compare_constructor: Callable | None = None,
+        batch_kwargs: dict | None = None,
     ) -> tuple[Callable, Callable | None, int, int]:
         """The setup shared by :meth:`fit` and :meth:`confidence_set`: the
         synthetic-side inputs shared by every grid point, the backend's
         compare callables, and the child seeds (of the regressor's ``seed``)
         of the zoom-in and refinement grid evaluations. ``compare_constructor``
         replaces the class's binding for the numpy compare (the KS inversion
-        builds the permutation p-value its test needs); None is the binding."""
+        builds the permutation p-value its test needs); None is the binding.
+        ``batch_kwargs`` are extra keyword arguments of the jax batch
+        constructor (the KS inversion passes its permutation count)."""
         x_obs = np.asarray(x_obs)
         y_obs = np.asarray(y_obs)
 
@@ -1590,6 +1623,7 @@ class RegressorGrid(RegressorBase):
                 y_err_kdt=y_err_kdt,
                 y_min=y_range[0],
                 y_max=y_range[1],
+                **(batch_kwargs or {}),
             )
         return compare, batch_compare, grid_seed, refine_seed
 
@@ -1774,9 +1808,72 @@ class RegressorKS(RegressorGrid):
     the measured calibration). :meth:`confidence_set` therefore inverts the
     permutation p-value of the same statistic instead, and is exact under
     the model as the energy inversion is.
+
+    Parameters
+    ----------
+    xflow, yflow : FlowVI
+        Fitted x and y flows.
+    func_x2y : callable
+        Numpy scatter function converting latent x to y.
+    parser, print_mean_std : callable
+        Grid-result parser and progress printer, as in `RegressorGrid`.
+    func_x2y_jax : callable or None, optional
+        Differentiable scatter function; required by the jax backend.
+        Default is None.
+    backend : {'numpy', 'jax'}, optional
+        Grid evaluation engine. ``'numpy'`` (default) evaluates the grid with
+        one joblib worker per point, the Fortran kernel of ``ndtest`` once
+        per relabelling; ``'jax'`` evaluates the whole grid in this process,
+        every relabelled split of a point at once as matrix products on the
+        jax device
+        (:func:`raddest.reg.constructor.construct_ks_compare_jax`) — a few
+        milliseconds per grid point at ``N = 1000`` against ``M = 2000``
+        against about 0.2 s on one worker, and no worker processes.
+        Default is 'numpy'.
+    gen_new_grid : str, optional
+        Zoom-in grid regeneration scheme. Default is 'mean_std'.
+    seed : int or None, optional
+        The regressor's seed (`RegressorBase`): the jax backend's noise draws
+        and shared relabellings, and on the numpy backend every grid point's
+        own draws and the shared synthetic inputs, all derive from it, so
+        two runs on one regressor are identical; None draws a fresh seed at
+        construction. Default is None.
     """
 
     compare_constructor = staticmethod(construct_ks_compare)
+
+    def __init__(
+        self,
+        xflow: FlowVI,
+        yflow: FlowVI,
+        func_x2y: Callable,
+        *,
+        parser: Callable,
+        print_mean_std: Callable,
+        func_x2y_jax: Callable | None = None,
+        backend: str = "numpy",
+        gen_new_grid: str | Callable = "mean_std",
+        seed: int | np.random.Generator | None = None,
+    ) -> None:
+        """See the class docstring for the parameter meanings."""
+
+        if backend not in ("numpy", "jax"):
+            raise ValueError(f"backend must be 'numpy' or 'jax', not {backend}")
+        if backend == "jax" and func_x2y_jax is None:
+            raise ValueError("backend='jax' needs a func_x2y_jax scatter function")
+        super().__init__(
+            xflow,
+            yflow,
+            func_x2y=func_x2y,
+            parser=parser,
+            print_mean_std=print_mean_std,
+            gen_new_grid=gen_new_grid,
+            seed=seed,
+        )
+        self.func_x2y_jax = func_x2y_jax
+        self.backend = backend
+        if backend == "jax":
+            self.compare_batch_constructor = partial(construct_ks_compare_jax, seed=self.seed)
 
     def confidence_set(
         self,
@@ -1799,28 +1896,30 @@ class RegressorKS(RegressorGrid):
         p-value of the KS statistic against the observed data — the pooled
         sample relabelled ``permutations`` times,
         ``p = (1 + #(D_perm >= D)) / (1 + permutations)``
-        (:func:`raddest.reg.constructor.ks2d2s_permutation`) — and the set is
-        ``{theta in the grid : p(theta) > alpha}``. The p-value the grid of
-        :meth:`fit` is weighted by, the analytic approximation of
-        ``ks2d2s``, is not used: it is not a calibrated test on a regression
-        plane (at the true parameters its median is 0.27 to 0.36 on the
-        log-linear mock, and it rejects in 24 to 35% of null datasets at
-        ``alpha = 0.2``), so a set read off it would be too narrow; the
-        permutation p-value is exact — at the true parameters the synthetic
-        sample and the data are same-distributed and independent, so the
-        truth leaves the set with probability at most ``alpha``, with no
-        large-sample approximation and no refitting (its measured rejection
-        rates are within 1.5 standard errors of nominal at every level from
-        0.01 to 0.32, 300 null datasets per configuration). What it is not,
-        it shares with :meth:`RegressorEnergyPT.confidence_set`: a joint set
-        over all parameters whose axis projections are marginal intervals
-        wider than an interval for one parameter alone; covered only where
-        the grid spans (``censored`` marks the axes whose projection reaches
-        the grid boundary); exact only on the grid's resolution; and no
-        p-value below ``1 / (1 + permutations)``. A slice through the
-        estimate is a conditional set, not an interval: use the projections.
-        The grid points share the synthetic-side inputs, so neighbouring
-        p-values are correlated (each exact on its own).
+        (:func:`raddest.reg.constructor.ks2d2s_permutation`, or
+        :func:`raddest.reg.constructor.ks2d2s_permutation_jax` on the jax
+        backend) — and the set is ``{theta in the grid : p(theta) > alpha}``.
+        The p-value the grid of :meth:`fit` is weighted by, the analytic
+        approximation of ``ks2d2s``, is not used: it is not a calibrated
+        test on a regression plane (at the true parameters its median is 0.27
+        to 0.36 on the log-linear mock, and it rejects in 24 to 35% of null
+        datasets at ``alpha = 0.2``), so a set read off it would be too
+        narrow; the permutation p-value is exact — at the true parameters the
+        synthetic sample and the data are same-distributed and independent,
+        so the truth leaves the set with probability at most ``alpha``, with
+        no large-sample approximation and no refitting (its measured
+        rejection rates are within 1.5 standard errors of nominal at every
+        level from 0.01 to 0.32, 300 null datasets per configuration). What
+        it is not, it shares with :meth:`RegressorEnergyPT.confidence_set`:
+        a joint set over all parameters whose axis projections are marginal
+        intervals wider than an interval for one parameter alone; covered
+        only where the grid spans (``censored`` marks the axes whose
+        projection reaches the grid boundary); exact only on the grid's
+        resolution; and no p-value below ``1 / (1 + permutations)``. A slice
+        through the estimate is a conditional set, not an interval: use the
+        projections. The grid points share the synthetic-side inputs, and on
+        the jax backend the relabellings too, so neighbouring p-values are
+        correlated (each exact on its own).
 
         Parameters
         ----------
@@ -1839,13 +1938,14 @@ class RegressorKS(RegressorGrid):
             (``docs/energy_theory.md`` Section 8 has them against ``N``
             next to the energy set's). Default is 1000.
         permutations : int, optional
-            Relabellings per grid point; each is one evaluation of the KS
-            statistic (about 1 ms at ``N = 1000`` against ``M = 2000``, so a
-            grid point costs about 0.2 s at the default 200, divided by
-            ``num_process``). Default is 200.
+            Relabellings per grid point. Each is one evaluation of the KS
+            statistic: about 1 ms at ``N = 1000`` against ``M = 2000`` on
+            the numpy backend, so a grid point costs about 0.2 s at the
+            default 200, divided by ``num_process``; a few milliseconds on
+            the jax backend. Default is 200.
         num_process : int, optional
-            Worker processes of the numpy backend (the KS family has no jax
-            backend). Default is 10.
+            Worker processes of the numpy backend; ignored by the jax
+            backend. Default is 10.
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
             As in :meth:`fit`.
 
@@ -1867,7 +1967,7 @@ class RegressorKS(RegressorGrid):
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
         if permutations < 1:
             raise ValueError(f"permutations must be at least 1, not {permutations}")
-        compare, _, grid_seed, _ = self._prepare_grid_compare(
+        compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
             x_obs,
             y_obs,
             N=N,
@@ -1876,9 +1976,15 @@ class RegressorKS(RegressorGrid):
             y_range=y_range,
             y_err_range=y_err_range,
             compare_constructor=partial(construct_ks_compare, permutations=permutations),
+            batch_kwargs={"permutations": permutations},
         )
         res_arr = grid_search(
-            compare, params_list, self.parser, num_process=num_process, seed=grid_seed
+            compare,
+            params_list,
+            self.parser,
+            num_process=num_process,
+            batch_func=batch_compare,
+            seed=grid_seed,
         )
         return _grid_confidence_set(res_arr, params_list, alpha)
 
@@ -1909,10 +2015,11 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
         yflow: FlowVI,
         gen_new_grid: str | Callable = "mean_std",
         *,
+        backend: str = "numpy",
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """KS grid search on the (k, b, sig) log-linear family; ``seed``: the
-        regressor's seed."""
+        """KS grid search on the (k, b, sig) log-linear family (``backend``
+        as in `RegressorKS`); ``seed``: the regressor's seed."""
 
         super().__init__(
             xflow,
@@ -1920,6 +2027,8 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
             func_x2y=loglinear_scatter,
             parser=parser_anylinear,
             print_mean_std=print_mean_std_loglinear,
+            func_x2y_jax=loglinear_scatter_jax,
+            backend=backend,
             gen_new_grid=gen_new_grid,
             seed=seed,
         )
@@ -1934,10 +2043,11 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
         yflow: FlowVI,
         gen_new_grid: str | Callable = "mean_std",
         *,
+        backend: str = "numpy",
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """KS grid search on the (k, b, sig) linear family; ``seed``: the
-        regressor's seed."""
+        """KS grid search on the (k, b, sig) linear family (``backend`` as in
+        `RegressorKS`); ``seed``: the regressor's seed."""
 
         super().__init__(
             xflow,
@@ -1945,6 +2055,8 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
             func_x2y=linear_scatter,
             parser=parser_anylinear,
             print_mean_std=print_mean_std_loglinear,
+            func_x2y_jax=linear_scatter_jax,
+            backend=backend,
             gen_new_grid=gen_new_grid,
             seed=seed,
         )

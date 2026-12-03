@@ -1,12 +1,19 @@
-from ndtest.ksnd import ks2d2s
+import jax.numpy as jnp
+from ndtest.ksnd import avgmaxdist, ks2d2s
 import numpy as np
+import pytest
 
 from raddest.api.flowvi import FlowVI
 from raddest.reg.constructor import (
+    _ks_analytic_p,
+    _ks_numerator,
     construct_generator_cond,
     construct_ks_compare,
+    construct_ks_compare_jax,
     ks2d2s_permutation,
+    ks2d2s_permutation_jax,
 )
+from raddest.reg.func_jax import linear_scatter_jax
 import raddest.reg.ks as ks_mod
 from raddest.reg.ks import (
     compare_loglinear,
@@ -384,3 +391,126 @@ class TestKs2d2sPermutation:
         )(1.0, 0.1, seed=3)
         assert not np.isclose(analytic[1] * 26, round(analytic[1] * 26))
         assert analytic[0] == a[0]
+
+
+class TestKs2d2sPermutationJax:
+    @staticmethod
+    def _samples(seed=0, tie=False) -> tuple[np.ndarray, ...]:
+        rng = np.random.default_rng(seed)
+        x1, y1 = rng.uniform(size=(2, 120))
+        x2, y2 = rng.uniform(size=(2, 200))
+        if tie:
+            y1, y2 = np.round(y1, 1), np.round(y2, 1)
+            x1, x2 = np.clip(x1, 0.05, 0.95), np.clip(x2, 0.05, 0.95)
+        return x1, y1, x2, y2
+
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_statistic_is_ndtest_s(self, tie):
+        x1, y1, x2, y2 = self._samples(tie=tie)
+        D_ref, _ = ks2d2s(x1, y1, x2, y2)
+        D, p = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=40, seed=1)
+        assert pytest.approx(D_ref, rel=1e-6) == D
+        assert np.isclose(p * 41, round(p * 41))
+        assert 1 / 41 <= p <= 1
+
+    def test_same_relabellings_count_the_same_as_the_numpy_route(self):
+        x1, y1, x2, y2 = self._samples(tie=True)
+        x, y = np.concatenate([x1, x2]), np.concatenate([y1, y2])
+        n, n1 = x.size, x1.size
+        P = 60
+        perms = np.stack([np.random.default_rng(3).permutation(n) for _ in range(P)])
+        # the first n1 entries of each permutation are the first sample
+        masks = np.zeros((P, n))
+        masks[np.arange(P)[:, None], perms[:, :n1]] = 1.0
+        labels = np.concatenate([np.concatenate([np.ones(n1), np.zeros(n - n1)])[None], masks])
+        num = np.asarray(_ks_numerator(x, y, labels)).astype(float)
+        D_ref = avgmaxdist(x1, y1, x2, y2)
+        D_perm = np.array([avgmaxdist(x[p[:n1]], y[p[:n1]], x[p[n1:]], y[p[n1:]]) for p in perms])
+        # the numerators are whole numbers and the statistic is ndtest's
+        assert np.all(num == np.round(num))
+        np.testing.assert_allclose(
+            num / (n1 * (n - n1)), np.concatenate([[D_ref], D_perm]), rtol=1e-12
+        )
+        # both routes compare whole numerators, so an exact tie with the
+        # observed statistic (which tied coordinates produce) counts in both
+        assert np.sum(num[1:] >= num[0]) == np.sum(
+            np.round(D_perm * 2 * n1 * (n - n1)) >= round(D_ref * 2 * n1 * (n - n1))
+        )
+
+        class Perm:
+            def __init__(self, perms) -> None:
+                self.perms, self.i = perms, 0
+
+            def permutation(self, n) -> np.ndarray:
+                self.i += 1
+                return self.perms[self.i - 1]
+
+        _, p = ks2d2s_permutation(x1, y1, x2, y2, permutations=P, rng=Perm(perms))
+        assert p == (1 + np.sum(num[1:] >= num[0])) / (1 + P)
+
+    def test_identical_samples_give_p_one_and_a_far_shift_the_floor(self):
+        x1, y1, x2, y2 = self._samples()
+        _, p = ks2d2s_permutation_jax(x1, y1, x1, y1, permutations=20, seed=0)
+        assert p == 1.0
+        _, p = ks2d2s_permutation_jax(x1 + 5, y1, x2, y2, permutations=20, seed=0)
+        assert p == 1 / 21
+
+    def test_reproducible_under_the_seed(self):
+        x1, y1, x2, y2 = self._samples()
+        a = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30, seed=7)
+        b = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30, seed=7)
+        assert a == b
+        other = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30, seed=8)
+        assert other[0] == a[0]
+        assert other[1] != a[1] or a[1] == 1.0
+        _, p = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30)
+        assert np.isclose(p * 31, round(p * 31))
+
+    def test_analytic_p_matches_ndtest(self):
+        for seed in range(3):
+            x1, y1, x2, y2 = self._samples(seed=seed)
+            D_ref, p_ref = ks2d2s(x1, y1, x2, y2)
+            p = _ks_analytic_p(
+                jnp.asarray(D_ref),
+                jnp.asarray(x1, jnp.float32),
+                jnp.asarray(y1, jnp.float32),
+                jnp.asarray(x2, jnp.float32),
+                jnp.asarray(y2, jnp.float32),
+            )
+            assert float(p) == pytest.approx(p_ref, rel=1e-5)
+
+
+class TestConstructKsCompareJax:
+    def _batch(self, **kw):
+        x_gen = np.linspace(1, 2, 80)
+        y_kdt = np.linspace(0, 5, 200)
+        return construct_ks_compare_jax(
+            linear_scatter_jax,
+            np.linspace(1, 2, 60),
+            np.linspace(1, 3, 60),
+            x_gen,
+            x_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=np.full(200, 0.1),
+            y_min=0,
+            y_max=5,
+            seed=3,
+            **kw,
+        )
+
+    def test_permutation_route(self):
+        out = self._batch(permutations=20)(np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]]))
+        assert out.shape == (2, 2)
+        assert np.all(out[:, 0] >= 0)
+        assert np.allclose(out[:, 1] * 21, np.round(out[:, 1] * 21))
+        assert np.all(out[:, 1] >= 1 / 21)
+        np.testing.assert_array_equal(
+            out, self._batch(permutations=20)(np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]]))
+        )
+
+    def test_analytic_route_is_the_default(self):
+        out = self._batch()(np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]]))
+        assert out.shape == (2, 2)
+        assert np.all((out[:, 1] >= 0) & (out[:, 1] <= 1))
+        with pytest.raises(ValueError, match="2D"):
+            self._batch()(np.array([1.0, 0.1, 0.3]))

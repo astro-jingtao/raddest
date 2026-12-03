@@ -72,6 +72,16 @@ def loglinear_scatter_jax(
     return jnp.power(10, params[0] * jnp.log10(jnp.abs(x)) + params[1] + params[2] * eps)
 
 
+@jit
+def linear_scatter_jax(x: ArrayLike, params: jax.Array, eps: ArrayLike) -> jax.Array:
+    """Jax twin of ``raddest.reg.mock.linear_scatter`` with the intrinsic
+    scatter injected as a fixed unit-normal draw ``eps`` (reparameterization).
+
+    ``params = (k, b, sig)``: ``y = k x + b + sig * eps``.
+    """
+    return params[0] * x + params[1] + params[2] * eps
+
+
 def generate_piecewise_linear_jax(n: int) -> Callable:
     """Jax twin of ``raddest.reg.func.generate_piecewise_linear``; the returned
     callable is ``piecewise_linear(x, *, b0, x0, k_lst, dx_lst, width=0.01)``."""

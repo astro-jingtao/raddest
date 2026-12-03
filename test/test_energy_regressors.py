@@ -14,10 +14,13 @@ from raddest.api.fitter import (
     RegressorEnergyGrad,
     RegressorEnergyPT,
     RegressorGrid,
+    RegressorKS,
 )
 from raddest.api.flowvi import FlowVI
+from raddest.grid_search import parser_anylinear, print_mean_std_loglinear
 from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond, construct_ks_compare
+from raddest.reg.mock import loglinear_scatter
 from raddest.tools import data_hash
 from raddest.transfer import NegLogPlus
 
@@ -1111,3 +1114,64 @@ class TestKSConfidenceSet:
         assert set(np.round(cs.p, 10)) <= {0.2, 0.4, 0.6, 0.8, 1.0}
         # the whole KS family carries the inversion
         assert hasattr(LinearKS(None, None), "confidence_set")
+
+    def test_ks_test_permutation_route(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        params = (2.0, 0.5, 0.1)
+        kw = {"N": 100, "M": 100}
+        D_ana, p_ana = regressor_pt.ks_test(params, x_obs, y_obs, **kw)
+        D_perm, p_perm = regressor_pt.ks_test(params, x_obs, y_obs, permutations=20, **kw)
+        assert D_perm == D_ana
+        assert np.isclose(p_perm * 21, round(p_perm * 21), atol=1e-9)
+        assert p_perm >= 1 / 21
+        assert (D_perm, p_perm) == regressor_pt.ks_test(params, x_obs, y_obs, permutations=20, **kw)
+        # the default stays the analytic approximation, off that grid
+        assert not np.isclose(p_ana * 21, round(p_ana * 21), atol=1e-9)
+
+    def test_jax_backend(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0, backend="jax")
+        kw = {"alpha": 0.05, "N": 200, "permutations": 50}
+        cs = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        assert cs.params.shape == (125, 3)
+        assert np.array_equal(cs.member, cs.p > 0.05)
+        assert not cs.empty
+        assert np.all(cs.stat >= 0)
+        assert np.allclose(cs.p * 51, np.round(cs.p * 51), atol=1e-9)
+        assert cs.p.min() >= 1 / 51
+        again = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        np.testing.assert_array_equal(cs.p, again.p)
+        np.testing.assert_array_equal(cs.stat, again.stat)
+        # both backends invert the same test on their own synthetic samples:
+        # the members agree except near the boundary
+        cs_np = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0).confidence_set(
+            x_obs, y_obs, self.PARAMS_LIST, **kw, num_process=2
+        )
+        assert np.mean(cs.member == cs_np.member) >= 0.85
+        # fit's zoom-in runs on the same backend, weighted by the analytic p
+        params_mean, params_std, res_arr = regressor_ks.fit(
+            x_obs,
+            y_obs,
+            params_list=[
+                np.linspace(1.0, 3.0, 4),
+                np.linspace(-0.5, 1.5, 4),
+                np.linspace(0.05, 0.2, 3),
+            ],
+            N=200,
+            max_i=1,
+            refine=False,
+        )
+        assert res_arr.shape == (1000, 5)  # the one regenerated 10^3 grid of max_i=1
+        assert np.all((res_arr[:, 4] >= 0) & (res_arr[:, 4] <= 1))
+        assert params_mean.shape == params_std.shape == (3,)
+        with pytest.raises(ValueError, match="func_x2y_jax"):
+            RegressorKS(
+                None,
+                None,
+                loglinear_scatter,
+                parser=parser_anylinear,
+                print_mean_std=print_mean_std_loglinear,
+                backend="jax",
+            )
+        with pytest.raises(ValueError, match="backend"):
+            LogLinearKS(None, None, backend="torch")

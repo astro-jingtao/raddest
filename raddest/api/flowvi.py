@@ -16,6 +16,7 @@ from numpy.typing import ArrayLike
 import optax
 from pzflow import Flow
 
+from raddest.reg.constructor import ks2d2s_permutation
 from raddest.reg.energy import energy_test
 from raddest.tools import spawn_rngs
 from raddest.transfer import Transfer
@@ -391,6 +392,7 @@ class FlowVI:
         N: int = 10000,
         M: int | None = None,
         K: int = 1,
+        permutations: int | None = None,
         x_min: float | None = None,
         x_max: float | None = None,
         x_err_min: float | None = None,
@@ -412,6 +414,15 @@ class FlowVI:
             Number of data points to select for the test. If None, M is set to the number of x_obs. Default is None.
         K : int, optional
             Number of iterations for the test. Default is 1.
+        permutations : int or None, optional
+            Which p-value the KS statistic is read with. None (the default)
+            takes the analytic approximation of ``ndtest.ksnd.ks2d2s``; an int
+            takes the exact permutation p-value of the same statistic
+            (:func:`raddest.reg.constructor.ks2d2s_permutation`): the pooled
+            sample relabelled ``permutations`` times,
+            ``p = (1 + #(D_perm >= D)) / (1 + permutations)``, floored at
+            ``1 / (1 + permutations)``, one statistic evaluation per
+            relabelling. Default is None.
         x_min : float, optional
             Minimum x value for the generated data. Default is None.
         x_max : float, optional
@@ -421,8 +432,9 @@ class FlowVI:
         x_err_max : float, optional
             Maximum x error value for the generated data. Default is None.
         seed : int, numpy.random.Generator or None, optional
-            Seeds each iteration's generated sample and observed-subset
-            selection; None draws fresh randomness. Default is None.
+            Seeds each iteration's generated sample, observed-subset
+            selection, and relabellings; None draws fresh randomness.
+            Default is None.
 
         Returns
         --------
@@ -465,7 +477,17 @@ class FlowVI:
                 if rng is not None
                 else np.random.choice(N_data, M, replace=False)
             )
-            D, p = ks2d2s(x_obs[selected], x_err[selected], x_obs_gen, x_err_gen)
+            if permutations is None:
+                D, p = ks2d2s(x_obs[selected], x_err[selected], x_obs_gen, x_err_gen)
+            else:
+                D, p = ks2d2s_permutation(
+                    x_obs_gen,
+                    x_err_gen,
+                    x_obs[selected],
+                    x_err[selected],
+                    permutations=permutations,
+                    rng=rng,
+                )
 
             D_lst.append(D)
             p_lst.append(p)
