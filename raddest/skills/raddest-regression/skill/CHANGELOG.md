@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-03
+
+### Added
+
+- Method guide and Hard Rule 6: `ks_test(..., permutations=200)` — the exact permutation p-value of the KS statistic on the regressors and on `FlowVI` (the default stays `ndtest`'s analytic approximation, a ranking); `raddest.reg.constructor.ks2d2s_permutation_jax` is the single-pair test on the jax device.
+
+### Changed
+
+- Method guide: the KS grid regressors take `backend="jax"` for `fit` and `confidence_set` (a few milliseconds per grid point); the confidence sets of both grid families are documented in `docs/test_inversion.md`, which the guide points to; the flow-check before reading a set.
+
 ## 2026-12-02
 
 ### Added

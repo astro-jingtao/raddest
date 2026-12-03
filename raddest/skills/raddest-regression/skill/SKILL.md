@@ -28,7 +28,7 @@ Four equal-length 1D arrays per dataset: `x_obs`, `x_err`, `y_obs`, `y_err` (obs
 3. Fit the two flows — one FlowVI per variable (recipe in `references/method-guide.md` §1).
 4. Choose the fitting family with the decision table.
 5. Fit; for likelihood fits also obtain the covariance (`fit` returns it); for grid families read the weighted mean and std it returns.
-6. Evaluate: run `ks_test` or `energy_test` on the fitted model at the fitted parameters; a good fit gives a non-small p-value, and comparing p-values between candidate parameter sets is more informative than one absolute number.
+6. Evaluate: run `ks_test` or `energy_test` on the fitted model at the fitted parameters; a good fit gives a non-small p-value, and comparing p-values between candidate parameter sets is more informative than one absolute number. For a verdict rather than a comparison, `ks_test(..., permutations=200)` gives the exact permutation p-value (the default is `ndtest`'s analytic approximation, a ranking).
 7. Report parameters with their standard deviations, the method used, and the evaluation p-value.
 
 ## Decision Table — choosing the fitting family

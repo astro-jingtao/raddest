@@ -95,7 +95,8 @@ cs = regressor.confidence_set(
 
 - [docs/regressors.md](docs/regressors.md) — the regressor classes and how the fit-strategy and model-family axes compose.
 - [docs/energy_usage.md](docs/energy_usage.md) — the energy-distance machinery in use: the p-value-weighted grid search with its two backends, the gradient fit's seed, variance and design, the three uncertainty methods, the goodness-of-fit test and the closed-form null.
-- [docs/energy_theory.md](docs/energy_theory.md) — the derivations behind it: the generator, the energy distance with its permutation test and null, the sandwich covariance, the bootstrap and the confidence set, each with its measured validity.
+- [docs/test_inversion.md](docs/test_inversion.md) — the confidence sets both grid families produce by inverting their two-sample test: the principle, the energy and KS implementations and their backends, what the set does and does not mean, the power of the two statistics against the three parameter shifts, and the width against `N`.
+- [docs/energy_theory.md](docs/energy_theory.md) — the derivations behind the energy machinery: the generator, the energy distance with its permutation test and null, the sandwich covariance and the bootstrap, each with its measured validity.
 
 ## Development
 
