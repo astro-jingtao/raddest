@@ -139,28 +139,28 @@ class TestGenXobsTransOnShort:
         x_gen = xflow.sample(20000, return_numpy=True)[0]
         return float(np.quantile(x_gen, q))
 
-    def test_truncate_is_the_default(self, tiny_flows):
-        xflow, _ = tiny_flows
+    def test_truncate_is_the_default(self, session_flows):
+        xflow, _ = session_flows
         x_max = self._narrow_x_max(xflow)
         x, x_err, x_obs = xflow.sample(200, x_max=x_max, return_numpy=True)
         assert 0 < len(x) < 200
         assert len(x) == len(x_err) == len(x_obs)
 
-    def test_raise_mode(self, tiny_flows):
-        xflow, _ = tiny_flows
+    def test_raise_mode(self, session_flows):
+        xflow, _ = session_flows
         x_max = self._narrow_x_max(xflow)
         with pytest.raises(ValueError, match="lie inside the range"):
             xflow.sample(200, x_max=x_max, return_numpy=True, on_short="raise")
         x, _, _ = xflow.sample(200, return_numpy=True, on_short="raise")
         assert len(x) == 200
 
-    def test_invalid_mode(self, tiny_flows):
-        xflow, _ = tiny_flows
+    def test_invalid_mode(self, session_flows):
+        xflow, _ = session_flows
         with pytest.raises(ValueError, match="on_short"):
             xflow.sample(50, on_short="warn")
 
-    def test_wrappers_and_prepare_forward_the_mode(self, tiny_flows):
-        xflow, yflow = tiny_flows
+    def test_wrappers_and_prepare_forward_the_mode(self, session_flows):
+        xflow, yflow = session_flows
         x_max = self._narrow_x_max(xflow)
         with pytest.raises(ValueError, match="lie inside the range"):
             gen_xobs_trans_neglogplus(

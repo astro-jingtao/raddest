@@ -26,8 +26,8 @@ TRUE_PARAMS = {"k": 2.0, "b": 0.5, "sig": 0.1}
 
 
 @pytest.fixture(scope="module")
-def ml_regressor(tiny_flows):
-    xflow, yflow = tiny_flows
+def ml_regressor(session_flows):
+    xflow, yflow = session_flows
     return LogLinearML(xflow, yflow)
 
 
@@ -199,8 +199,8 @@ class TestLogLinearMLFit:
 
 @pytest.mark.slow
 class TestOtherMLRegressors:
-    def test_linear_ml_moves_and_stays_finite(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_linear_ml_moves_and_stays_finite(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         x_obs, x_err, y_obs, y_err = obs_data
         regressor = LinearML(xflow, yflow)
         params_ml, _std, _cov = regressor.fit(
@@ -209,8 +209,8 @@ class TestOtherMLRegressors:
         assert jnp.all(jnp.isfinite(params_ml))
         assert float(jnp.max(jnp.abs(params_ml - jnp.asarray([1.5, 0.5, 0.2])))) > 0
 
-    def test_saturated_log_linear_ml(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_saturated_log_linear_ml(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         x_obs, x_err, y_obs, y_err = obs_data
         regressor = SaturatedLogLinearML(xflow, yflow, width=0.1)
         params_ml, _std, _cov = regressor.fit(
@@ -223,8 +223,8 @@ class TestOtherMLRegressors:
         )
         assert jnp.all(jnp.isfinite(params_ml))
 
-    def test_piecewise_log_linear_ml(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_piecewise_log_linear_ml(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         x_obs, x_err, y_obs, y_err = obs_data
         regressor = PiecewiseLogLinearML(xflow, yflow, n_piece=2, width=0.05)
         params_ml, _std, _cov = regressor.fit(
@@ -241,8 +241,8 @@ class TestOtherMLRegressors:
         k_lst, _b_lst, _x_lst, _sig = regressor.to_each_piece_params(np.asarray(params_ml))
         assert len(k_lst) == 2
 
-    def test_piecewise_log_linear_ml_with_constraint(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_piecewise_log_linear_ml_with_constraint(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         x_obs, x_err, y_obs, y_err = obs_data
         A_eq = jnp.asarray([[0.0, 0.0, 1.0, 1.0, 0.0, 0.0]])
         b_eq = jnp.asarray([4.0])
@@ -259,8 +259,8 @@ class TestOtherMLRegressors:
             np.asarray(params_ml)[2] + np.asarray(params_ml)[3], 4.0, rtol=1e-4
         )
 
-    def test_loglinear_student_t_ml(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_loglinear_student_t_ml(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         x_obs, x_err, y_obs, y_err = obs_data
         regressor = LogLinearStudentTML(xflow, yflow)
         params_ml, _std, _cov = regressor.fit(
@@ -268,18 +268,18 @@ class TestOtherMLRegressors:
         )
         assert jnp.all(jnp.isfinite(params_ml))
 
-    def test_piecewise_student_t_ml_is_broken(self, tiny_flows):
+    def test_piecewise_student_t_ml_is_broken(self, session_flows):
         # The class references a step factory that does not exist (see
         # TODO.md); instantiating it raises NameError as shipped.
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         with pytest.raises(NameError):
             PiecewiseLogLinearStudentTML(xflow, yflow, n_piece=2)
 
 
 @pytest.mark.slow
 class TestLogLinearKSFit:
-    def test_fit_with_refine(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_fit_with_refine(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         x_obs, _, y_obs, _ = obs_data
         regressor = LogLinearKS(xflow, yflow)
 
@@ -302,8 +302,8 @@ class TestLogLinearKSFit:
         assert res_arr.shape[1] == 5
         assert abs(params_mean[0] - TRUE_PARAMS["k"]) < 0.8
 
-    def test_unknown_gen_new_grid_rejected(self, tiny_flows):
-        xflow, yflow = tiny_flows
+    def test_unknown_gen_new_grid_rejected(self, session_flows):
+        xflow, yflow = session_flows
         with pytest.raises(ValueError, match="Unknown gen_new_grid"):
             RegressorGrid(
                 xflow,
@@ -316,8 +316,8 @@ class TestLogLinearKSFit:
 
 
 class TestRegressorBaseBranches:
-    def test_no_generator_cond_raises(self, tiny_flows):
-        xflow, yflow = tiny_flows
+    def test_no_generator_cond_raises(self, session_flows):
+        xflow, yflow = session_flows
         base = RegressorBase(xflow, yflow)
         with pytest.raises(ValueError, match="No conditional generator"):
             base.sample((1.0, 0.0, 0.1), N=10)
@@ -339,15 +339,15 @@ class TestRegressorBaseBranches:
 
 
 class TestRegressorGridInit:
-    def test_func_none_raises(self, tiny_flows):
-        xflow, yflow = tiny_flows
+    def test_func_none_raises(self, session_flows):
+        xflow, yflow = session_flows
         with pytest.raises(ValueError, match="No function"):
             RegressorGrid(
                 xflow, yflow, None, parser=lambda r, i: r, print_mean_std=lambda a, b: None
             )
 
-    def test_quantile_gen_new_grid(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_quantile_gen_new_grid(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         regressor = RegressorGrid(
             xflow,
             yflow,
@@ -375,11 +375,11 @@ class TestRegressorGridInit:
         )
         assert len(res) == 3
 
-    def test_custom_gen_new_grid(self, tiny_flows):
+    def test_custom_gen_new_grid(self, session_flows):
         def custom_grid(res_arr, *, n_par, w_index, **kwargs):
             return [np.linspace(0, 1, 3) for _ in range(n_par)]
 
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         regressor = RegressorGrid(
             xflow,
             yflow,
@@ -392,8 +392,8 @@ class TestRegressorGridInit:
 
 
 class TestScatterAndPriorBodies:
-    def test_sample_calls_scatters(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_sample_calls_scatters(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         _x_obs, _, _y_obs, _ = obs_data
         np.random.seed(5)
         out = SaturatedLogLinearML(xflow, yflow, width=0.1).sample(
@@ -415,8 +415,8 @@ class TestScatterAndPriorBodies:
         out = LinearML(xflow, yflow).sample((2.0, 1.0, 0.1), N=50)
         assert np.asarray(out[1]).shape == (50,)
 
-    def test_log_priors_evaluate(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_log_priors_evaluate(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         x_obs, x_err, y_obs, y_err = obs_data
 
         lp = SaturatedLogLinearML(xflow, yflow, width=0.1).log_posterior(
@@ -448,8 +448,8 @@ class TestScatterAndPriorBodies:
 
 @pytest.mark.slow
 class TestLinearKS:
-    def test_init_and_ranges(self, tiny_flows, obs_data):
-        xflow, yflow = tiny_flows
+    def test_init_and_ranges(self, session_flows, obs_data):
+        xflow, yflow = session_flows
         regressor = LinearKS(xflow, yflow)
         kwargs = regressor._set_gen_new_grid_kwargs(None)
         assert len(kwargs["range_par"]) == 3
@@ -460,8 +460,8 @@ class TestLinearKS:
 
 @pytest.mark.slow
 class TestEnergyGradVerbose:
-    def test_verbose_and_converged(self, tiny_flows, obs_data, capsys):
-        xflow, yflow = tiny_flows
+    def test_verbose_and_converged(self, session_flows, obs_data, capsys):
+        xflow, yflow = session_flows
         x_obs, _, y_obs, _ = obs_data
         regressor = LogLinearEnergyGrad(xflow, yflow)
 
@@ -484,8 +484,8 @@ class TestEnergyGradVerbose:
 class TestRegressorGridLayering:
     """The grid machinery is statistic-agnostic; KS is one binding of it."""
 
-    def test_base_binds_no_compare_and_fit_raises(self, tiny_flows):
-        xflow, yflow = tiny_flows
+    def test_base_binds_no_compare_and_fit_raises(self, session_flows):
+        xflow, yflow = session_flows
         regressor = RegressorGrid(
             xflow,
             yflow,
@@ -497,8 +497,8 @@ class TestRegressorGridLayering:
         with pytest.raises(ValueError, match="binds no compare_constructor"):
             regressor.fit(None, None, params_list=[[1.0]], N=10)
 
-    def test_ks_layer_binds_the_ks_compare(self, tiny_flows):
-        xflow, yflow = tiny_flows
+    def test_ks_layer_binds_the_ks_compare(self, session_flows):
+        xflow, yflow = session_flows
         regressor = RegressorKS(
             xflow,
             yflow,

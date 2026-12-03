@@ -12,7 +12,7 @@ from raddest.x_xerr import flow_params_init
 pytestmark = pytest.mark.slow
 
 
-def fit_tiny_flowvi():
+def fit_session_flowvi():
     x = np.random.uniform(1, 3, size=200)
     x_err = np.random.uniform(0.1, 0.5, size=200) + x * 0.1
     x_obs = np.random.normal(x, x_err)
@@ -50,19 +50,19 @@ class TestFlowVILogLikelihood:
     """
 
     def test_default(self):
-        flow_vi, x_obs, x_err = fit_tiny_flowvi()
+        flow_vi, x_obs, x_err = fit_session_flowvi()
         res = flow_vi.log_likelihood(x_obs, x_err)
         assert jnp.isfinite(res)
 
     def test_qmc_true(self):
-        flow_vi, x_obs, x_err = fit_tiny_flowvi()
+        flow_vi, x_obs, x_err = fit_session_flowvi()
         res = flow_vi.log_likelihood(x_obs, x_err, qmc=True)
         assert jnp.isfinite(res)
 
 
 class TestFlowVIEnergyTest:
-    def test_two_tailed_default_and_one_tailed(self, tiny_flows, obs_data):
-        xflow, _ = tiny_flows
+    def test_two_tailed_default_and_one_tailed(self, session_flows, obs_data):
+        xflow, _ = session_flows
         x_obs, x_err, _, _ = obs_data
 
         E, p, overfit = xflow.energy_test(x_obs, x_err, N=200, M=150, permutations=50)
@@ -79,8 +79,8 @@ class TestFlowVIEnergyTest:
         )
         assert len(E_lst) == len(p_lst) == len(overfit_lst) == 2
 
-    def test_scale_reaches_the_test(self, tiny_flows, obs_data):
-        xflow, _ = tiny_flows
+    def test_scale_reaches_the_test(self, session_flows, obs_data):
+        xflow, _ = session_flows
         x_obs, x_err, _, _ = obs_data
         kw = {"N": 200, "M": 150, "permutations": 50, "seed": 3}
         E, p, _ = xflow.energy_test(x_obs, x_err, **kw)
@@ -91,10 +91,10 @@ class TestFlowVIEnergyTest:
         assert E_scaled != pytest.approx(E, rel=1e-3)
         assert 0 < p_scaled <= 1
 
-    def test_overfit_flag_when_the_sample_is_the_data(self, tiny_flows, obs_data, monkeypatch):
+    def test_overfit_flag_when_the_sample_is_the_data(self, session_flows, obs_data, monkeypatch):
         # a generator that returns the data themselves is maximally
         # "overfitted": zero distance, deep in the lower tail
-        xflow, _ = tiny_flows
+        xflow, _ = session_flows
         x_obs, x_err, _, _ = obs_data
         monkeypatch.setattr(FlowVI, "sample", lambda self, N, **kwargs: (x_obs, x_err, x_obs))
 
@@ -106,8 +106,8 @@ class TestFlowVIEnergyTest:
 
 
 class TestFlowVITestsSeeded:
-    def test_sample_and_tests_reproducible_under_seed(self, tiny_flows, obs_data):
-        xflow, _ = tiny_flows
+    def test_sample_and_tests_reproducible_under_seed(self, session_flows, obs_data):
+        xflow, _ = session_flows
         x_obs, x_err, _, _ = obs_data
 
         a = xflow.sample(100, seed=4, return_numpy=True)
@@ -119,6 +119,15 @@ class TestFlowVITestsSeeded:
 
         assert xflow.ks_test(x_obs, x_err, N=150, M=100, K=2, seed=5) == xflow.ks_test(
             x_obs, x_err, N=150, M=100, K=2, seed=5
+        )
+        # permutations= reads the same statistic with the exact p-value
+        D_ana, _p_ana = xflow.ks_test(x_obs, x_err, N=150, M=100, seed=5)
+        D_perm, p_perm = xflow.ks_test(x_obs, x_err, N=150, M=100, permutations=20, seed=5)
+        assert D_perm == D_ana
+        assert np.isclose(p_perm * 21, round(p_perm * 21), atol=1e-9)
+        assert p_perm >= 1 / 21
+        assert (D_perm, p_perm) == xflow.ks_test(
+            x_obs, x_err, N=150, M=100, permutations=20, seed=5
         )
         assert xflow.energy_test(
             x_obs, x_err, N=150, M=100, K=2, permutations=50, seed=5
@@ -153,7 +162,7 @@ class TestFlowVILatent:
     """A flow raddest builds pins its latent distribution instead of inheriting pzflow's default."""
 
     def test_fit_pins_latent_and_save_load_keeps_it(self, tmp_path):
-        flow_vi, _, _ = fit_tiny_flowvi()
+        flow_vi, _, _ = fit_session_flowvi()
         assert flow_vi.flow.latent.info == ("CentBeta13", (2, 5))
 
         folder = str(tmp_path / "flowvi")

@@ -44,7 +44,7 @@ def make_obs_data(n=400, seed=42):
     return x_obs, x_err, y_obs, y_err
 
 
-def fit_tiny_flow(x_obs, x_err):
+def fit_session_flow(x_obs, x_err):
     flow_vi = FlowVI(
         x_min=float(x_obs.min()) * 0.5,
         x_max=float(x_obs.max()) * 1.1,
@@ -75,8 +75,8 @@ def fitted_regressors():
     np.random.seed(0)
     x_obs, x_err, y_obs, y_err = make_obs_data()
 
-    xflow = fit_tiny_flow(x_obs, x_err)
-    yflow = fit_tiny_flow(y_obs, y_err)
+    xflow = fit_session_flow(x_obs, x_err)
+    yflow = fit_session_flow(y_obs, y_err)
 
     regressor_pt = LogLinearEnergyPT(xflow, yflow, permutations=50, seed=0, weight="permutation")
     regressor_pt_jax = LogLinearEnergyPT(

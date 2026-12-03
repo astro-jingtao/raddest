@@ -95,15 +95,15 @@ class TestFlowVIBranches:
         assert loaded.flow is not None
         shutil.rmtree("test_flowvi_notransfer")
 
-    def test_ks_test_m_warning(self, tiny_flows, obs_data, capsys):
-        xflow, _ = tiny_flows
+    def test_ks_test_m_warning(self, session_flows, obs_data, capsys):
+        xflow, _ = session_flows
         x_obs, _, _, _ = obs_data
         np.random.seed(0)
         _D, _p = xflow.ks_test(x_obs, x_obs, N=100, M=10**6)
         assert "Warning" in capsys.readouterr().out
 
-    def test_sample_with_explicit_ranges(self, tiny_flows):
-        xflow, _ = tiny_flows
+    def test_sample_with_explicit_ranges(self, session_flows):
+        xflow, _ = session_flows
         out = xflow.sample(
             100,
             x_min=xflow.x_min,

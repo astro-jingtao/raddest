@@ -43,9 +43,9 @@ class CallCountingKernel(FakeKernel):
 
 
 class TestGetXYWTrans:
-    def test_int_methods_all_shapes(self, obs_data, tiny_flows):
+    def test_int_methods_all_shapes(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
         for method in ["ghq", "qmc", "inter_grid", "grid", "qgrid"]:
             x_ext, y_ext, w = get_xyw_trans(
@@ -63,9 +63,9 @@ class TestGetXYWTrans:
             assert x_ext.shape == y_ext.shape == w.shape
             assert float(jnp.nan_to_num(w).sum()) > 0
 
-    def test_int_method_auto_selects(self, obs_data, tiny_flows):
+    def test_int_method_auto_selects(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
 
         # large errors -> qgrid branch
         big_err = np.full_like(x_err, 5.0)
@@ -102,9 +102,9 @@ class TestGetXYWTrans:
         )
         assert x_ext.shape == w.shape
 
-    def test_invalid_int_method_raises(self, obs_data, tiny_flows):
+    def test_invalid_int_method_raises(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         with pytest.raises(ValueError, match="Invalid integration method"):
             get_xyw_trans(
                 x_obs,
@@ -118,9 +118,9 @@ class TestGetXYWTrans:
                 n=4,
             )
 
-    def test_with_transfer(self, obs_data, tiny_flows):
+    def test_with_transfer(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         transfer = NegLogPlus()
         transfer_params = [float(np.median(x_obs)), float(np.median(x_err))]
         y_transfer = NegLogPlus()
@@ -143,9 +143,9 @@ class TestGetXYWTrans:
         )
         assert x_ext.shape == w.shape
 
-    def test_ignore_y_err_and_w_add(self, obs_data, tiny_flows):
+    def test_ignore_y_err_and_w_add(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
         x_ext, _y_ext, w = get_xyw_trans(
             x_obs,
@@ -164,9 +164,9 @@ class TestGetXYWTrans:
         assert x_ext.shape == w.shape
         assert float(jnp.nan_to_num(w).sum()) >= 0
 
-    def test_batch_sizes(self, obs_data, tiny_flows):
+    def test_batch_sizes(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
         x_ext, _y_ext, w = get_xyw_trans(
             x_obs,
@@ -184,9 +184,9 @@ class TestGetXYWTrans:
         )
         assert x_ext.shape == w.shape
 
-    def test_kde_batch_size_none_matches_batched(self, obs_data, tiny_flows):
+    def test_kde_batch_size_none_matches_batched(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
         common = dict(
             flowx=xflow.flow,
@@ -201,12 +201,12 @@ class TestGetXYWTrans:
         _, _, w_unbatched = get_xyw_trans(x_obs, y_obs, x_err, y_err, kde_batch_size=None, **common)
         np.testing.assert_allclose(w_batched, w_unbatched, rtol=1e-6, atol=0)
 
-    def test_seed_fixes_the_kde_sample(self, obs_data, tiny_flows):
+    def test_seed_fixes_the_kde_sample(self, obs_data, session_flows):
         # the p(y) KDE rests on a fresh flowy sample per call: two default
         # calls differ by its Monte Carlo noise, the same seed gives the same
         # design, for both integration methods
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
         common = dict(flowx=xflow.flow, flowy=yflow.flow, **RANGES_KW, n=4, **tkw)
         for int_method in ("ghq", "qmc"):
@@ -257,9 +257,9 @@ def test_transform_data_none_passthrough():
 
 
 class TestGetXYWTransMixed:
-    def test_mixed_methods(self, obs_data, tiny_flows):
+    def test_mixed_methods(self, obs_data, session_flows):
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
         # mixed-error data: half the points have big errors
         x_err_mixed = np.where(np.arange(len(x_err)) % 2 == 0, x_err, x_err * 50)
@@ -279,7 +279,7 @@ class TestGetXYWTransMixed:
             assert x_ext.shape[0] == len(x_obs)
             assert float(jnp.nan_to_num(w).sum()) > 0
 
-    def test_no_transfer_branches(self, obs_data, tiny_flows):
+    def test_no_transfer_branches(self, obs_data, session_flows):
         # a flow trained without a transfer exercises the transfer-None
         # branches for x, while y keeps its transfer
         rng = np.random.default_rng(9)
@@ -307,7 +307,7 @@ class TestGetXYWTransMixed:
         )
 
         _x_obs, x_err, y_obs, y_err = obs_data
-        _, yflow = tiny_flows
+        _, yflow = session_flows
         # paired arrays must have equal length
         n = len(x_obs_plain)
         x_ext, _y_ext, w = get_xyw_trans(
@@ -378,12 +378,12 @@ class TestGetXYWTransNoYTransfer:
 
 
 class TestGetXYWTransRangeBoundary:
-    def test_nodes_on_the_bounds_keep_their_weight(self, obs_data, tiny_flows):
+    def test_nodes_on_the_bounds_keep_their_weight(self, obs_data, session_flows):
         # a one-node quadrature puts the node of every point on the point
         # itself; ranges whose lower bounds are exactly point 0 keep it (closed
         # range) and give it the same weight as ranges widened past it
         x_obs, x_err, y_obs, y_err = obs_data
-        xflow, yflow = tiny_flows
+        xflow, yflow = session_flows
         tkw = transfer_kwargs(xflow, yflow, x_obs, x_err, y_obs, y_err)
         wide = {
             "x_range": (float(x_obs[0]) - 1e-6, 1e3),

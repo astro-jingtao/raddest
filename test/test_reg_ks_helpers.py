@@ -285,8 +285,8 @@ class TestMockSeeds:
         )
         assert ca == da
 
-    def test_gen_xy_obs_loglinear_reproducible_under_seed(self, tiny_flows):
-        xflow, yflow = tiny_flows
+    def test_gen_xy_obs_loglinear_reproducible_under_seed(self, session_flows):
+        xflow, yflow = session_flows
         kw = {
             "x_range": (0.5, 3.5),
             "x_err_range": (0.0, 0.4),

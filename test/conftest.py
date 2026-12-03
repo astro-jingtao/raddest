@@ -72,7 +72,15 @@ def make_obs_data(n=400, seed=42):
     return x_obs, x_err, y_obs, y_err
 
 
-def fit_tiny_flow(x_obs, x_err):
+def fit_session_flow(x_obs, x_err):
+    """A flow fitted with FlowVI's default training on the fixture data.
+
+    The training is the default because the fixture flows have to reproduce
+    the mock's generator at the suite's scale: a few training steps give
+    flows whose generator-level goodness of fit fails (the truth rejected in
+    a quarter to two fifths of fresh truth samples at N = 150 against
+    M = 400), which is what `test_fixture_flows_pass_goodness_of_fit` gates.
+    """
     flow_vi = FlowVI(
         x_min=float(x_obs.min()) * 0.5,
         x_max=float(x_obs.max()) * 1.1,
@@ -84,15 +92,11 @@ def fit_tiny_flow(x_obs, x_err):
     flow_vi.fit(
         x_obs,
         x_err,
-        n_pre=10,
-        n_train=20,
-        n_node=5,
         verbose=False,
         x_min=float(x_obs.min()) * 0.5,
         x_max=float(x_obs.max()) * 1.1,
         x_err_min=0,
         x_err_max=float(x_err.max()) * 1.2,
-        early_stop=False,
         seed=0,
     )
     return flow_vi
@@ -104,9 +108,9 @@ def obs_data():
 
 
 @pytest.fixture(scope="session")
-def tiny_flows(obs_data):
+def session_flows(obs_data):
     x_obs, x_err, y_obs, y_err = obs_data
-    return fit_tiny_flow(x_obs, x_err), fit_tiny_flow(y_obs, y_err)
+    return fit_session_flow(x_obs, x_err), fit_session_flow(y_obs, y_err)
 
 
 @pytest.fixture
