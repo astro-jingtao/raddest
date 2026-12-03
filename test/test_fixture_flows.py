@@ -7,7 +7,10 @@ import pytest
 
 from raddest.api.fitter import LogLinearEnergyPT, LogLinearKS
 
-R_FRESH = 100
+# 50 fresh samples: the gate's bound is then alpha + 3 * sqrt(alpha (1 - alpha) / 50)
+# = 0.05 + 0.092, still far below the 26-40% rejection rate of the few-step
+# flows it has to catch, at half the suite time of 100.
+R_FRESH = 50
 ALPHA = 0.05
 
 
