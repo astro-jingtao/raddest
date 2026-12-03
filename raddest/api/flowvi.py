@@ -16,6 +16,7 @@ from numpy.typing import ArrayLike
 import optax
 from pzflow import Flow
 
+from raddest.precheck import run_precheck
 from raddest.reg.constructor import ks2d2s_permutation
 from raddest.reg.energy import energy_test
 from raddest.tools import spawn_rngs
@@ -150,6 +151,8 @@ class FlowVI:
         max_stuck: int = 5,
         stuck_frac: float = 0.05,
         re_estimate_transer_params: bool = False,
+        precheck: bool = True,
+        precheck_action: Literal["warn", "raise"] = "warn",
         verbose: bool = False,
         seed: int | np.random.Generator | None = None,
     ) -> None:
@@ -211,6 +214,19 @@ class FlowVI:
         re_estimate_transer_params : bool, default=False
             If True, re-estimate the parameters of the transfer function after
             training, if a transfer function is used.
+        precheck : bool, default=True
+            Check the data before fitting (:func:`raddest.precheck.check_obs_err`):
+            structural conditions (finite values, positive errors, enough
+            points, a non-degenerate error column, the declared ranges,
+            duplicate rows) and the one condition no fitted flow can make up
+            for — within an x_err bin the scatter of x_obs must be at least
+            the size of the errors, ``Var(x_obs | x_err) >= E[x_err^2]``,
+            which the observation noise alone contributes; where it is
+            violated the errors are overestimated (or mislabeled) and the
+            flow will fail its goodness-of-fit test however it is trained.
+        precheck_action : {'warn', 'raise'}, default='warn'
+            What a finding does: ``'warn'`` emits the report as a UserWarning
+            and fits anyway; ``'raise'`` raises it as ValueError.
         verbose : bool, default=False
             If True, print progress information during training.
         seed : int, numpy.random.Generator or None, optional
@@ -247,6 +263,17 @@ class FlowVI:
             x_err_min = self.x_err_min
         if x_err_max is None:
             x_err_max = self.x_err_max
+
+        if precheck:
+            run_precheck(
+                x_obs,
+                x_err,
+                action=precheck_action,
+                x_min=x_min,
+                x_max=x_max,
+                x_err_min=x_err_min,
+                x_err_max=x_err_max,
+            )
 
         if self.transfer is not None and (
             re_estimate_transer_params or self.transfer_params is None
