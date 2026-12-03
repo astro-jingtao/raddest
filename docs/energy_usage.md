@@ -37,6 +37,7 @@ The numpy backend runs one grid point per joblib worker (`num_process`, 10 by de
 
 ```python
 import os
+
 os.environ["MKL_NUM_THREADS"] = str(os.cpu_count() // 10)  # before the first numpy import
 import joblib
 

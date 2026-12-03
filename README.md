@@ -39,9 +39,13 @@ from raddest.api.flowvi import FlowVI
 from raddest.api.fitter import LogLinearML
 from raddest.transfer import NegLogPlus
 
-xflow = FlowVI(x_min=0, x_max=x_obs.max(), x_err_min=0, x_err_max=x_err.max() * 1.2, transfer=NegLogPlus())
+xflow = FlowVI(
+    x_min=0, x_max=x_obs.max(), x_err_min=0, x_err_max=x_err.max() * 1.2, transfer=NegLogPlus()
+)
 xflow.fit(x_obs, x_err, seed=0)
-yflow = FlowVI(x_min=0, x_max=y_obs.max(), x_err_min=0, x_err_max=y_err.max() * 1.2, transfer=NegLogPlus())
+yflow = FlowVI(
+    x_min=0, x_max=y_obs.max(), x_err_min=0, x_err_max=y_err.max() * 1.2, transfer=NegLogPlus()
+)
 yflow.fit(y_obs, y_err, seed=0)
 
 regressor = LogLinearML(xflow, yflow, seed=0)
@@ -56,8 +60,12 @@ from raddest.api.fitter import LogLinearEnergyGrad
 
 regressor = LogLinearEnergyGrad(xflow, yflow, seed=0)
 params_hat, loss_history = regressor.fit(x_obs, y_obs, np.array([1.0, 0.0, 0.1]), N=1000)
-sandwich = regressor.covariance(x_obs, y_obs, last_fit=True)  # the covariance, in a data and a simulation part
-boot = regressor.bootstrap(x_obs, y_obs, last_fit=True, B=50)  # the replicates, the normal interval, boot.mean and boot.mean_std
+sandwich = regressor.covariance(
+    x_obs, y_obs, last_fit=True
+)  # the covariance, in a data and a simulation part
+boot = regressor.bootstrap(
+    x_obs, y_obs, last_fit=True, B=50
+)  # the replicates, the normal interval, boot.mean and boot.mean_std
 ```
 
 The KS grid search estimates it by zooming a grid of synthetic samples weighted by the p-value of a two-sample KS test against the data, and inverts that test for a joint confidence set:
@@ -67,13 +75,18 @@ from raddest.api.fitter import LogLinearKS
 
 regressor = LogLinearKS(xflow, yflow, seed=0)
 params_mean, params_std, res_arr = regressor.fit(
-    x_obs, y_obs,
+    x_obs,
+    y_obs,
     params_list=[np.linspace(0.5, 1.5, 7), np.linspace(-0.1, 0.3, 7), np.linspace(0.1, 0.3, 5)],
 )  # the p-weighted mean of the final grid, its p-weighted width (not a confidence interval), and every point's (k, b, sig, D, p)
-params_list = [np.linspace(params_mean[0] - 0.5, params_mean[0] + 0.5, 11),
-               np.linspace(params_mean[1] - 0.4, params_mean[1] + 0.4, 11),
-               np.linspace(params_mean[2] - 0.1, params_mean[2] + 0.1, 6)]
-cs = regressor.confidence_set(x_obs, y_obs, params_list, permutations=200)  # the exact 95% set {theta : p(theta) > 0.05}; cs.lower / cs.upper are its axis projections, cs.censored the axes where the grid was too narrow
+params_list = [
+    np.linspace(params_mean[0] - 0.5, params_mean[0] + 0.5, 11),
+    np.linspace(params_mean[1] - 0.4, params_mean[1] + 0.4, 11),
+    np.linspace(params_mean[2] - 0.1, params_mean[2] + 0.1, 6),
+]
+cs = regressor.confidence_set(
+    x_obs, y_obs, params_list, permutations=200
+)  # the exact 95% set {theta : p(theta) > 0.05}; cs.lower / cs.upper are its axis projections, cs.censored the axes where the grid was too narrow
 ```
 
 `example/` has a notebook for every method; `fit_loglinear.ipynb` and `fit_loglinear_energy.ipynb` run the three above end to end (they need `corner`, `pip install corner`).
