@@ -109,6 +109,26 @@ def grid_search(
     return parser(res, iargs)
 
 
+def _settled(
+    mean: np.ndarray,
+    mean_old: np.ndarray,
+    se: np.ndarray,
+    *,
+    sigma: float,
+    rtol: float,
+    atol: float,
+) -> bool:
+    """Whether the weighted center moved by less than ``sigma`` standard
+    errors (the Kish standard error ``se`` of the weighted mean under the
+    grid's weights), or by less than ``atol + rtol * |mean|`` where that is
+    larger, in every parameter. A NaN center (no weight at all) never
+    settles."""
+    if not np.all(np.isfinite(mean)) or not np.all(np.isfinite(mean_old)):
+        return False
+    floor = atol + rtol * np.abs(mean)
+    return bool(np.all(np.abs(mean - mean_old) < np.maximum(sigma * se, floor)))
+
+
 def zoom_in_grid(
     func: Callable,
     params: list,
@@ -124,11 +144,25 @@ def zoom_in_grid(
     verbose: bool = False,
     batch_func: Callable | None = None,
     seed: int | None = None,
+    early_stop: bool = True,
+    stop_sigma: float = 2.0,
+    stop_patience: int = 2,
 ) -> np.ndarray:
     """Iterate grid_search with grids regenerated from the weighted fit,
-    stopping when the first three weighted means converge (rtol/atol) or
-    after max_i rounds. ``seed`` gives each round its own child seed for the
-    per-point draws (see :func:`grid_search`)."""
+    stopping when the zoom has settled or after max_i rounds. ``seed`` gives
+    each round its own child seed for the per-point draws (see
+    :func:`grid_search`).
+
+    Settled (:func:`_settled`): for ``stop_patience`` consecutive rounds, the
+    weighted center of every parameter moved by less than ``stop_sigma`` times
+    its standard error under the grid's weights — the weighted std over the
+    square root of the effective number of grid points, ``(sum w)^2 / sum
+    w^2`` — or by less than ``atol + rtol * |center|`` where that is larger.
+    Every round draws fresh synthetic noise, so the center wanders round to
+    round at that scale even when the grid has stopped moving; a plain
+    relative tolerance on the center does not fire at that noise, and a
+    relative tolerance is meaningless for a parameter whose center sits near
+    zero. ``early_stop=False`` always runs the ``max_i`` rounds."""
     n_par = len(params)
     round_seeds = child_seeds(seed, 1 + max_i)
     res_arr = grid_search(
@@ -138,6 +172,8 @@ def zoom_in_grid(
 
     if verbose:
         print_mean_std(res_mean, res_std)
+
+    settled_rounds = 0
 
     for i in range(max_i):
         params = gen_new_grid(res_arr, n_par=n_par, w_index=w_index)
@@ -153,11 +189,21 @@ def zoom_in_grid(
         if verbose:
             print_mean_std(res_mean_new, res_std_new)
 
-        # 收敛判断
-        if np.allclose((res_mean_new - res_mean)[:3] / res_mean[:3], 0, rtol=rtol, atol=atol):
-            if verbose:
-                print("converge")
-            return res_arr
+        if early_stop:
+            w = res_arr[:, w_index]
+            n_eff = np.sum(w) ** 2 / np.sum(w**2) if np.any(w) else np.nan
+            se = res_std_new / np.sqrt(n_eff)
+            if _settled(res_mean_new, res_mean, se, sigma=stop_sigma, rtol=rtol, atol=atol):
+                settled_rounds += 1
+                if settled_rounds >= stop_patience:
+                    if verbose:
+                        print(
+                            f"settled: the center moved within {stop_sigma} se for "
+                            f"{stop_patience} rounds"
+                        )
+                    return res_arr
+            else:
+                settled_rounds = 0
         res_mean = res_mean_new
         res_std = res_std_new
 

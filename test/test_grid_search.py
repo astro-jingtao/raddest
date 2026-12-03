@@ -7,6 +7,7 @@ import pytest
 
 import raddest.grid_search as grid_search_module
 from raddest.grid_search import (
+    _settled,
     flag_bad,
     gen_grid,
     gen_new_grid_mean_std,
@@ -121,6 +122,116 @@ class TestGridSearch:
         )
         assert res_arr.shape[1] == 5
         assert "max iteration reached" in capsys.readouterr().out
+
+
+class TestZoomInEarlyStop:
+    """The noise-aware settled rule of zoom_in_grid."""
+
+    @staticmethod
+    def _rounds(**kw) -> tuple[np.ndarray, int]:
+        params = [np.linspace(1, 3, 3), np.linspace(0, 2, 3), np.linspace(0, 1, 2)]
+        calls = {"n": 0}
+
+        def counting_gen_new_grid(res_arr, **kwargs):
+            calls["n"] += 1
+            return gen_new_grid_mean_std(res_arr, **kwargs)
+
+        res_arr = zoom_in_grid(
+            quad_compare,
+            params,
+            4,
+            parser,
+            counting_gen_new_grid,
+            print_mean_std=lambda m, s: None,
+            num_process=2,
+            **kw,
+        )
+        # one regeneration per round the loop ran
+        return res_arr, calls["n"]
+
+    def test_noiseless_zoom_settles_before_max_i(self, capsys):
+        res_arr, rounds = self._rounds(max_i=20, verbose=True)
+        assert rounds < 20
+        assert "settled" in capsys.readouterr().out
+        best = res_arr[np.argmax(res_arr[:, 4])]
+        assert best[0] == pytest.approx(2.0, abs=0.1)
+        assert best[1] == pytest.approx(1.0, abs=0.1)
+
+    def test_early_stop_off_runs_every_round(self, capsys):
+        rounds = self._rounds(max_i=4, early_stop=False, verbose=True)[1]
+        assert rounds == 4
+        assert "max iteration reached" in capsys.readouterr().out
+
+    def test_patience_is_honoured(self):
+        rounds_1 = self._rounds(max_i=20, stop_patience=1)[1]
+        rounds_3 = self._rounds(max_i=20, stop_patience=3)[1]
+        assert rounds_3 - rounds_1 == 2
+
+    def test_noisy_zoom_with_a_center_at_zero_settles(self, capsys):
+        # a noisy compare whose optimum sits at b = 0: the center's relative
+        # change is meaningless there, the standard-error rule still settles
+        calls = {"n": 0}
+
+        def noisy_zero_compare(k, b, c):
+            calls["n"] += 1
+            rng = np.random.default_rng(calls["n"])
+            r = (k - 2) ** 2 + b**2 + (c - 0.5) ** 2
+            return r, np.clip(np.exp(-10 * r) + rng.normal(0, 0.05), 1e-6, None)
+
+        params = [np.linspace(1, 3, 3), np.linspace(-1, 1, 3), np.linspace(0, 1, 2)]
+        res_arr = zoom_in_grid(
+            noisy_zero_compare,
+            params,
+            4,
+            parser,
+            gen_new_grid_mean_std,
+            print_mean_std=lambda m, s: None,
+            num_process=2,
+            max_i=30,
+            stop_patience=3,
+            verbose=True,
+        )
+        out = capsys.readouterr().out
+        assert "settled" in out
+        best = res_arr[np.argmax(res_arr[:, 4])]
+        assert abs(best[1]) < 0.3
+
+    def test_drifting_grid_never_settles(self, capsys):
+        params = [np.linspace(1, 3, 2), np.linspace(0, 2, 2), np.linspace(0, 1, 2)]
+
+        def drifting_grid(res_arr, *, n_par, w_index, **kwargs):
+            drifting_grid.i = getattr(drifting_grid, "i", 0) + 1
+            off = 0.3 * drifting_grid.i
+            return [np.linspace(1 + off, 3 + off, 3) for _ in range(n_par)]
+
+        zoom_in_grid(
+            quad_compare,
+            params,
+            4,
+            parser,
+            drifting_grid,
+            print_mean_std=lambda m, s: None,
+            num_process=2,
+            max_i=2,
+            verbose=True,
+        )
+        assert "max iteration reached" in capsys.readouterr().out
+
+    def test_settled_rule(self):
+        se = np.array([0.01, 0.01])
+        center = np.array([1.0, 0.0])
+        far = np.array([1.03, -0.03])
+        near = np.array([1.015, -0.015])
+        # two standard errors is 0.02: a move of 0.03 is not settled, 0.015 is
+        assert not _settled(center, far, se, sigma=2.0, rtol=1e-3, atol=1e-3)
+        assert _settled(center, near, se, sigma=2.0, rtol=1e-3, atol=1e-3)
+        assert _settled(center, far, se, sigma=2.0, rtol=0.0, atol=0.05)
+        assert _settled(center, center, se, sigma=2.0, rtol=1e-3, atol=1e-3)
+        # the tolerance pair is a floor: a zero standard error still settles
+        # a center that moved less than atol
+        assert _settled(center, near, np.zeros(2), sigma=0.0, rtol=0.0, atol=0.02)
+        assert not _settled(center, far, np.zeros(2), sigma=0.0, rtol=0.0, atol=0.02)
+        assert not _settled(np.full(2, np.nan), near, se, sigma=1e9, rtol=0.0, atol=1e9)
 
 
 class TestGridSearchBatch:

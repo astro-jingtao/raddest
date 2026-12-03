@@ -19,7 +19,7 @@ from numpy.typing import ArrayLike
 from scipy.spatial import KDTree
 
 from raddest.reg.energy import match_y_err_jax
-from raddest.tools import fresh_seed
+from raddest.tools import fresh_seed, grid_noise_draw, sobol_unit_normals
 
 
 # TODO: n_check
@@ -284,16 +284,16 @@ def construct_log_likelihood(
     return log_likelihood, d_log_likelihood, dd_log_likelihood
 
 
-def _accepts_rng(func: Callable) -> bool:
-    """Whether ``func`` declares an ``rng`` parameter that a keyword can reach.
+def accepts_keyword(func: Callable, name: str) -> bool:
+    """Whether ``func`` declares a parameter ``name`` that a keyword can reach.
 
-    Only an explicit ``rng`` counts: a ``**kwargs`` scatter function is not
-    assumed to use the generator it might receive, so it keeps its own noise
-    source. A positional-only ``rng`` cannot be passed by keyword and does not
-    count either.
+    Only an explicit parameter counts: a ``**kwargs`` scatter function is not
+    assumed to use a generator or noise array it might receive, so it keeps its
+    own noise source. A positional-only parameter cannot be passed by keyword
+    and does not count either.
     """
     try:
-        parameter = inspect.signature(func).parameters.get("rng")
+        parameter = inspect.signature(func).parameters.get(name)
     except (TypeError, ValueError):
         return False
     return parameter is not None and parameter.kind in (
@@ -314,8 +314,16 @@ def construct_generator_cond(func_x2y: Callable) -> Callable:
     accepts ``**kwargs`` — keeps drawing from numpy's global RNG; whether a
     ``**kwargs`` function would use a generator it receives cannot be known
     from its signature, so none is passed.
+
+    The alternative keyword ``eps`` supplies both noise draws instead: a
+    ``(2, N)`` array of unit noise, row 0 the scatter noise and row 1 the
+    observation noise (what a QMC set provides; :func:`sobol_unit_normals`).
+    It is handed to ``func_x2y`` as ``eps=``, which the scatter function must
+    declare — a function without an ``eps`` parameter is refused, since
+    drawing its scatter noise from ``rng`` next to a supplied observation
+    noise would mix two noise sources silently.
     """
-    scatter_takes_rng = _accepts_rng(func_x2y)
+    scatter_takes_rng = accepts_keyword(func_x2y, "rng")
 
     def generator_cond(
         x: ArrayLike,
@@ -326,6 +334,7 @@ def construct_generator_cond(func_x2y: Callable) -> Callable:
         y_min: float | None = None,
         y_max: float | None = None,
         rng: np.random.Generator | None = None,
+        eps: ArrayLike | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
         if y_min is None:
@@ -335,7 +344,15 @@ def construct_generator_cond(func_x2y: Callable) -> Callable:
 
         tree = KDTree(y_kdt.reshape(-1, 1))
 
-        if rng is not None and scatter_takes_rng:
+        if eps is not None:
+            eps = np.asarray(eps, dtype=float)
+            if not accepts_keyword(func_x2y, "eps"):
+                raise ValueError(
+                    "eps was given, but the scatter function declares no eps parameter; "
+                    "it cannot take a supplied noise draw."
+                )
+            y_pred = func_x2y(x, params, eps=eps[0])
+        elif rng is not None and scatter_takes_rng:
             y_pred = func_x2y(x, params, rng=rng)
         else:
             y_pred = func_x2y(x, params)
@@ -343,7 +360,9 @@ def construct_generator_cond(func_x2y: Callable) -> Callable:
         y_pred = np.nan_to_num(y_pred, nan=np.mean(y_kdt))  # nan to mean
         _, y_err_match_index = tree.query(y_pred.reshape(-1, 1))
         y_err_pred = y_err_kdt[y_err_match_index]
-        if rng is not None:
+        if eps is not None:
+            y_obs_pred = y_pred + eps[1] * y_err_pred
+        elif rng is not None:
             y_obs_pred = y_pred + rng.normal(scale=y_err_pred)
         else:
             y_obs_pred = y_pred + np.random.normal(scale=y_err_pred)
@@ -581,6 +600,7 @@ def construct_ks_compare_jax(
     y_max: float | None = None,
     permutations: int | None = None,
     seed: int | None = None,
+    qmc: bool = False,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare for the KS grid: ``ks_compare_batch(params_grid)
     -> (G, 2)`` rows of ``(D, p_value)``, one per grid point.
@@ -626,6 +646,12 @@ def construct_ks_compare_jax(
         Seed of the noise draws and of the shared relabellings; None draws
         fresh randomness, fixed for the lifetime of the returned closure.
         Default is None.
+    qmc : bool, optional
+        Draw each grid point's scatter and observation noise as a scrambled
+        Sobol set of unit normals (its own scramble per point, drawn from the
+        closure's generator so that every call gets fresh sets) instead of
+        independent normals; the per-point statistic then carries less
+        simulation noise. Default is False.
 
     Returns
     -------
@@ -640,6 +666,7 @@ def construct_ks_compare_jax(
     if seed is None:
         seed = fresh_seed()
     rng = np.random.default_rng(seed)
+    draw_eps = grid_noise_draw(qmc, rng, len(x_gen))
     n_gen, n_obs = len(x_gen), len(x_obs)
     x = jnp.asarray(np.concatenate([x_obs_gen, x_obs]), dtype=jnp.float32)
     y_obs_j = jnp.asarray(y_obs, dtype=jnp.float32)
@@ -672,7 +699,7 @@ def construct_ks_compare_jax(
         params_grid = jnp.asarray(params_grid, dtype=jnp.float32)
         if params_grid.ndim != 2:
             raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
-        eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
+        eps = jnp.asarray(draw_eps(params_grid.shape[0]), dtype=jnp.float32)
         return np.array(run_grid(params_grid, eps), dtype=np.float64)
 
     return ks_compare_batch
@@ -690,6 +717,7 @@ def construct_ks_compare(
     y_min: float | None = None,
     y_max: float | None = None,
     permutations: int | None = None,
+    qmc: bool = False,
 ) -> Callable:
     """Build ``ks_compare(*params, seed=None) -> (D, p_value)``: generate y
     from the conditional generator and score it with the 2D two-sample KS
@@ -705,13 +733,23 @@ def construct_ks_compare(
     default (the range of ``y_kdt``). Given ``seed``, the point's scatter,
     observation noise and permutations come from
     ``numpy.random.default_rng(seed)``; without it they come from numpy's
-    global RNG and the generator is called without an ``rng`` keyword."""
+    global RNG and the generator is called without an ``rng`` keyword.
+
+    ``qmc`` draws the point's scatter and observation noise as a scrambled
+    Sobol set of unit normals (:func:`raddest.tools.sobol_unit_normals`,
+    scrambled by ``seed``, fresh without one) instead of independent draws:
+    the per-point statistic then carries less simulation noise. The scatter
+    function must take an ``eps`` keyword (the library ones in
+    :mod:`raddest.reg.mock` do)."""
 
     def ks_compare(*params: ArrayLike, seed: int | None = None) -> tuple:
         rng = None if seed is None else np.random.default_rng(seed)
         rng_kwargs = {} if rng is None else {"rng": rng}
+        eps_kwargs = {}
+        if qmc:
+            eps_kwargs = {"eps": sobol_unit_normals(len(x_gen), 2, seed).T}
         _, _, y_obs_gen = generator_cond(
-            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs
+            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs, **eps_kwargs
         )
 
         if permutations is None:

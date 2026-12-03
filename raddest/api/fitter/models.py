@@ -447,10 +447,11 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
         gen_new_grid: str | Callable = "mean_std",
         *,
         backend: str = "numpy",
+        qmc: bool = False,
         seed: int | np.random.Generator | None = None,
     ) -> None:
         """KS grid search on the (k, b, sig) log-linear family (``backend``
-        as in `RegressorKS`); ``seed``: the regressor's seed."""
+        and ``qmc`` as in `RegressorKS`); ``seed``: the regressor's seed."""
 
         super().__init__(
             xflow,
@@ -461,6 +462,7 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
             func_x2y_jax=loglinear_scatter_jax,
             backend=backend,
             gen_new_grid=gen_new_grid,
+            qmc=qmc,
             seed=seed,
         )
 
@@ -475,10 +477,11 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
         gen_new_grid: str | Callable = "mean_std",
         *,
         backend: str = "numpy",
+        qmc: bool = False,
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """KS grid search on the (k, b, sig) linear family (``backend`` as in
-        `RegressorKS`); ``seed``: the regressor's seed."""
+        """KS grid search on the (k, b, sig) linear family (``backend`` and
+        ``qmc`` as in `RegressorKS`); ``seed``: the regressor's seed."""
 
         super().__init__(
             xflow,
@@ -489,6 +492,7 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
             func_x2y_jax=linear_scatter_jax,
             backend=backend,
             gen_new_grid=gen_new_grid,
+            qmc=qmc,
             seed=seed,
         )
 
@@ -516,11 +520,12 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         scale: ArrayLike | None = None,
         weight: str = DEFAULT_WEIGHT,
         batch_size: int | None = None,
+        qmc: bool = False,
     ) -> None:
         """Assembles the loglinear scatter pair with the energy strategy
         (``permutations``, ``chunk_size``/``chunk_iter``, ``backend``,
-        ``gen_new_grid``, ``seed``, ``scale``, ``weight`` and ``batch_size``
-        as in `RegressorEnergyPT`)."""
+        ``gen_new_grid``, ``seed``, ``scale``, ``weight``, ``batch_size`` and
+        ``qmc`` as in `RegressorEnergyPT`)."""
 
         super().__init__(
             xflow,
@@ -538,6 +543,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
             scale=scale,
             weight=weight,
             batch_size=batch_size,
+            qmc=qmc,
         )
 
 

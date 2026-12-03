@@ -7,6 +7,7 @@ from __future__ import annotations
 from functools import wraps
 import hashlib
 from typing import TYPE_CHECKING, Callable
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -14,6 +15,7 @@ from jax.scipy.stats import norm
 import numpy as np
 from numpy.polynomial.hermite import hermgauss
 from numpy.typing import ArrayLike
+from scipy.stats import norm as scipy_norm, qmc
 from scipy.stats.qmc import MultivariateNormalQMC
 
 from raddest.gauss_hermite_quadrature import GaussHermiteQuadrature
@@ -46,6 +48,49 @@ def int_seeds(seed: int | np.random.Generator | None, n: int) -> list[int]:
     for the libraries that take an int (pzflow's ``seed``, scipy's QMC)."""
     rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
     return [int(s) for s in rng.integers(1, 2**31 - 1, size=n)]
+
+
+def sobol_unit_normals(n: int, d: int, seed: int | np.random.Generator | None) -> np.ndarray:
+    """``n`` unit-normal draws of ``d`` coordinates from a scrambled Sobol set.
+
+    The points of a scrambled Sobol set in ``[0, 1]^d`` mapped through the
+    normal quantile function, one draw per row: shape ``(n, d)``. Averaging a
+    smooth function over them converges faster than over independent draws
+    (near ``1/n`` against ``1/sqrt(n)``), which is what a grid point's synthetic
+    noise asks of its scatter and observation draws. ``seed`` fixes the
+    scramble (an int, or a Generator consumed for one draw); None scrambles
+    fresh. The first coordinate of a Sobol set is stratified, so each column
+    is a stratified sample of the normal.
+    """
+    sampler = qmc.Sobol(d=d, scramble=True, seed=seed)
+    with warnings.catch_warnings():
+        # scipy notes that the balance properties hold for a power-of-2 n only;
+        # the set stays low-discrepancy for any n, which is all this asks of it
+        warnings.simplefilter("ignore", UserWarning)
+        u = sampler.random(n)
+    # a scrambled point never lands on 0 or 1, and the quantile function is
+    # infinite there; the clip costs nothing and keeps the promise
+    return scipy_norm.ppf(np.clip(u, 1e-16, 1 - 1e-16))
+
+
+def grid_noise_draw(qmc: bool, rng: np.random.Generator, n_gen: int) -> Callable[[int], np.ndarray]:
+    """The per-call noise draw of the jax grid constructors
+    (:func:`raddest.reg.constructor.construct_ks_compare_jax`,
+    :func:`raddest.reg.energy.construct_energy_compare_jax`): a callable
+    taking the grid size ``G`` and returning ``(2, G, n_gen)`` unit noise for
+    its grid points — independent normals, or under ``qmc`` a scrambled Sobol
+    set per point (:func:`sobol_unit_normals`), its scramble drawn from
+    ``rng`` so that every call gets fresh sets, reproducible from the
+    closure's seed."""
+
+    def draw(n_points: int) -> np.ndarray:
+        if not qmc:
+            return rng.standard_normal((2, n_points, n_gen))
+        return np.stack(
+            [sobol_unit_normals(n_gen, 2, rng.integers(2**31 - 1)).T for _ in range(n_points)]
+        ).transpose(1, 0, 2)
+
+    return draw
 
 
 def data_hash(*arrays: ArrayLike) -> str:

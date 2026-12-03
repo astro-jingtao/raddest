@@ -1175,3 +1175,68 @@ class TestKSConfidenceSet:
             )
         with pytest.raises(ValueError, match="backend"):
             LogLinearKS(None, None, backend="torch")
+
+
+@pytest.mark.slow
+class TestGridQmcAndEarlyStop:
+    """The qmc noise knob of the grid regressors and the early stop of fit."""
+
+    PARAMS_LIST = [np.linspace(1.5, 2.5, 4), np.linspace(0.2, 0.8, 4), np.linspace(0.05, 0.2, 3)]
+
+    def test_qmc_fit_on_both_backends_is_reproducible(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        xflow, yflow = regressor_pt.xflow, regressor_pt.yflow
+        for make in (
+            lambda: LogLinearKS(xflow, yflow, backend="jax", qmc=True, seed=0),
+            lambda: LogLinearKS(xflow, yflow, qmc=True, seed=0),
+            lambda: LogLinearEnergyPT(
+                xflow, yflow, permutations=20, backend="jax", qmc=True, seed=0
+            ),
+        ):
+            reg = make()
+            assert reg.qmc is True
+            kw = {"params_list": self.PARAMS_LIST, "N": 100, "max_i": 1, "refine": False}
+            if reg.backend == "numpy":
+                kw["num_process"] = 2
+            a = reg.fit(x_obs, y_obs, **kw)
+            b = reg.fit(x_obs, y_obs, **kw)
+            # one zoom round: the regenerated grid has 10 points per axis
+            assert a[2].shape == (10**3, 5)
+            np.testing.assert_array_equal(a[2], b[2])
+            assert np.all(np.isfinite(a[2]))
+        # the same regressor without qmc draws different noise
+        kw = {"params_list": self.PARAMS_LIST, "N": 100, "max_i": 1, "refine": False}
+        mc = LogLinearKS(xflow, yflow, backend="jax", seed=0).fit(x_obs, y_obs, **kw)[2]
+        qmc = LogLinearKS(xflow, yflow, backend="jax", qmc=True, seed=0).fit(x_obs, y_obs, **kw)[2]
+        assert not np.array_equal(mc[:, 3], qmc[:, 3])
+
+    def test_qmc_needs_a_scatter_with_eps(self):
+        with pytest.raises(ValueError, match="eps"):
+            RegressorKS(
+                None,
+                None,
+                lambda x, p: x,
+                parser=lambda res, iargs: res,
+                print_mean_std=lambda m, s: None,
+                qmc=True,
+            )
+        # the library scatter functions qualify
+        assert LinearKS(None, None, qmc=True).qmc is True
+
+    def test_early_stop_knobs(self, fitted_regressors, capsys):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        reg = LogLinearEnergyPT(
+            regressor_pt.xflow, regressor_pt.yflow, permutations=20, backend="jax", seed=0
+        )
+        kw = {"params_list": self.PARAMS_LIST, "N": 100, "refine": False, "verbose": True}
+        reg.fit(x_obs, y_obs, max_i=2, early_stop=False, **kw)
+        assert "max iteration reached" in capsys.readouterr().out
+        # a patience the loop cannot reach never settles
+        reg.fit(x_obs, y_obs, max_i=2, stop_patience=5, **kw)
+        assert "max iteration reached" in capsys.readouterr().out
+        # the default either settles or reaches max_i; both end with a grid
+        mean, _, res = reg.fit(x_obs, y_obs, max_i=6, **kw)
+        out = capsys.readouterr().out
+        assert ("settled" in out) or ("max iteration reached" in out)
+        assert res.shape[1] == 5
+        assert np.all(np.isfinite(mean))
