@@ -38,7 +38,7 @@ xflow = fit_flow(x_obs, x_err)
 yflow = fit_flow(y_obs, y_err)
 ```
 
-`NegLogPlus` maps a strictly positive variable to an unbounded one; use it whenever the quantity is positive (fluxes, masses, radii). Omit `transfer` for variables that can be negative. Raise `n_train` until the flow's own KS check (`flow.ks_test(v_obs, v_err, 10000)`) no longer rejects.
+`NegLogPlus` maps a strictly positive variable to an unbounded one; use it whenever the quantity is positive (fluxes, masses, radii). Omit `transfer` for variables that can be negative. `fit` prechecks the data by default (`precheck=True`, `precheck_action='warn'`): a `variance_too_small` warning means that within some x_err bins the scatter of the values is smaller than the errors alone produce — `Var(x_obs | x_err) >= E[x_err^2]` is impossible to violate with correct errors — so the errors are overestimated or mislabeled there and no flow passes its check; fix the data rather than the training. The other codes (`non_finite`, `non_positive_error`, `too_few_points`, `degenerate_error`, `out_of_range`, `duplicates`) name structural problems. Raise `n_train` until the flow's own KS check (`flow.ks_test(v_obs, v_err, permutations=200)`) or `flow.energy_test(v_obs, v_err, scale="unit_variance")` no longer rejects.
 
 ## 2. ML likelihood family
 
@@ -79,7 +79,7 @@ params_mean, params_std, res_arr = regressor.fit(
 )
 ```
 
-`res_arr` rows are `(k, b, sig, D, p)` — parameter values plus the KS statistic and p-value of that grid point. The zoom-in loop re-centers the grid on the p-weighted parameter mean; the returned `params_mean` / `params_std` summarize the final grid; `params_std` is a p-weighted width, not a confidence interval. Set `refine=False` to skip the final dense pass.
+`res_arr` rows are `(k, b, sig, D, p)` — parameter values plus the KS statistic and p-value of that grid point. The zoom-in loop re-centers the grid on the p-weighted parameter mean and stops early once that center has settled (moved by less than 2 standard errors for 2 rounds: `early_stop`, `stop_sigma`, `stop_patience`; `early_stop=False` runs all `max_i` rounds); the returned `params_mean` / `params_std` summarize the final grid; `params_std` is a p-weighted width, not a confidence interval. Set `refine=False` to skip the final dense pass. `qmc=True` draws each grid point's noise as a Sobol set (a quarter to a half less simulation variance of the per-point statistic; the shared design draw is untouched). The KS statistic is exactly invariant to monotone per-axis rescaling and is weak against scatter changes (a 20% wider scatter moves the conditional CDF by less than 0.05 everywhere): for a narrow σ interval use the energy set or the gradient fit's sandwich. `docs/ks_usage.md` has the whole KS guide.
 
 The p-value in `res_arr` is `ndtest`'s analytic approximation of the KS test, which ranks the grid but is not a calibrated test on a regression plane: at the true parameters of the log-linear mock its median is 0.27 to 0.36 and it rejects a true null in 24 to 35% of datasets at level 0.2 (300 null datasets per configuration). The confidence set therefore comes from `regressor.confidence_set(x_obs, y_obs, params_list, alpha=0.05, permutations=200)` — the same joint set `{theta : p(theta) > alpha}` with its axis projections as the energy grid's `confidence_set` (section 4), exact under the model because it inverts the permutation p-value of the KS statistic: each grid point relabels the pooled sample `permutations` times. Construct the regressor with `backend="jax"` to evaluate the whole grid on the jax device — a few milliseconds per grid point at `N = 1000` against `M = 2000` with the default 200 permutations, for `fit` and `confidence_set` alike; on the numpy backend a grid point costs about 0.2 s divided by `num_process`. Take the axis projections as marginal intervals, widen the grid where `censored` is set, and do not read a slice through the estimate as an interval. What the sets of the two grid families mean, cost and see is documented in `docs/test_inversion.md`.
 
@@ -132,7 +132,7 @@ Uncertainty of a gradient fit, by question. The covariance matrix: `regressor.co
 
 ## 6. Evaluation
 
-Both tests compare a fresh synthetic sample generated at given parameters against the observed data:
+Both tests compare a fresh synthetic sample generated at given parameters against the observed data, and they are the package's goodness-of-fit tests at the generator level (on `FlowVI` they test a single flow on its own `(value, error)` plane):
 
 ```python
 D, p = regressor.ks_test((k_hat, b_hat, sig_hat), x_obs, y_obs, N=10000)

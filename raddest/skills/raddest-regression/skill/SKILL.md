@@ -25,10 +25,10 @@ Four equal-length 1D arrays per dataset: `x_obs`, `x_err`, `y_obs`, `y_err` (obs
 
 1. Verify the environment (Hard Rule 1).
 2. Collect the four arrays; confirm equal lengths and non-negative errors.
-3. Fit the two flows — one FlowVI per variable (recipe in `references/method-guide.md` §1).
+3. Fit the two flows — one FlowVI per variable (recipe in `references/method-guide.md` §1). `FlowVI.fit` prechecks the data by default and warns: a warning naming `variance_too_small` means the errors are larger than the scatter of the values they should explain, and no flow will pass its goodness-of-fit test on such data — fix the columns (or pass `precheck_action='raise'` to stop) before fitting anything on top.
 4. Choose the fitting family with the decision table.
 5. Fit; for likelihood fits also obtain the covariance (`fit` returns it); for grid families read the weighted mean and std it returns.
-6. Evaluate: run `ks_test` or `energy_test` on the fitted model at the fitted parameters; a good fit gives a non-small p-value, and comparing p-values between candidate parameter sets is more informative than one absolute number. For a verdict rather than a comparison, `ks_test(..., permutations=200)` gives the exact permutation p-value (the default is `ndtest`'s analytic approximation, a ranking).
+6. Evaluate: run `ks_test` or `energy_test` on the fitted model at the fitted parameters — these are the package's goodness-of-fit tests (there is no separate one); a good fit gives a non-small p-value, and comparing p-values between candidate parameter sets is more informative than one absolute number. For a verdict rather than a comparison, `ks_test(..., permutations=200)` gives the exact permutation p-value (the default is `ndtest`'s analytic approximation, a ranking).
 7. Report parameters with their standard deviations, the method used, and the evaluation p-value.
 
 ## Decision Table — choosing the fitting family

@@ -52,7 +52,7 @@ regressor = LogLinearML(xflow, yflow, seed=0)
 params, params_std, cov = regressor.fit(x_obs, x_err, y_obs, y_err, params_0=[1.0, 0.0, 0.1])
 ```
 
-`x_obs`, `x_err`, `y_obs`, `y_err` are the observed values and their errors (arrays of equal length); `params` is `(k, b, sig)`. The energy-distance gradient fitter estimates the same model without a likelihood — only `(x_obs, y_obs)` — and its uncertainty is one more call each:
+`x_obs`, `x_err`, `y_obs`, `y_err` are the observed values and their errors (arrays of equal length); `params` is `(k, b, sig)`. `FlowVI.fit` checks the data first — finite values, positive errors, and errors no larger than the scatter of the values they should explain — and warns when the flow cannot describe them ([docs/usage.md](docs/usage.md)). The energy-distance gradient fitter estimates the same model without a likelihood — only `(x_obs, y_obs)` — and its uncertainty is one more call each:
 
 ```python
 import numpy as np
@@ -93,8 +93,10 @@ cs = regressor.confidence_set(
 
 ### Documentation
 
-- [docs/regressors.md](docs/regressors.md) — the regressor classes and how the fit-strategy and model-family axes compose.
+- [docs/usage.md](docs/usage.md) — start here: the flows every method shares (ranges, the data precheck, goodness of fit of a flow, the training knobs), the likelihood fit with its covariance and posteriors, and the map of the three families.
+- [docs/ks_usage.md](docs/ks_usage.md) — the KS grid: the zoom-in and its early stop, the numpy and jax backends and why the jax one is fast, the QMC noise option, `ks_test`, and what the KS statistic does and does not see.
 - [docs/energy_usage.md](docs/energy_usage.md) — the energy-distance machinery in use: the p-value-weighted grid search with its two backends, the gradient fit's seed, variance and design, the three uncertainty methods, the goodness-of-fit test and the closed-form null.
+- [docs/regressors.md](docs/regressors.md) — the regressor classes and how the fit-strategy and model-family axes compose.
 - [docs/test_inversion.md](docs/test_inversion.md) — the confidence sets both grid families produce by inverting their two-sample test: the principle, the energy and KS implementations and their backends, what the set does and does not mean, the power of the two statistics against the three parameter shifts, and the width against `N`.
 - [docs/energy_theory.md](docs/energy_theory.md) — the derivations behind the energy machinery: the generator, the energy distance with its permutation test and null, the sandwich covariance and the bootstrap, each with its measured validity.
 

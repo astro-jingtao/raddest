@@ -1,6 +1,6 @@
 # Confidence sets by test inversion
 
-This document describes how `raddest` turns a two-sample test into a confidence set — the principle, the two implementations (`RegressorEnergyPT.confidence_set` and `RegressorKS.confidence_set`), what the resulting set does and does not mean, what it costs, and how to read it. The statistics themselves are derived elsewhere: the energy distance and its permutation null in [energy_theory.md](energy_theory.md), the KS statistic in the docstrings of `raddest.reg.constructor`. The notation follows [energy_theory.md](energy_theory.md) Section 1: $\theta$ the regression parameters, $M$ the observed sample, $N$ the synthetic sample per grid point, $P$ the number of permutations, $\alpha$ the level.
+This document describes how `raddest` turns a two-sample test into a confidence set — the principle, the two implementations (`RegressorEnergyPT.confidence_set` and `RegressorKS.confidence_set`), what the resulting set does and does not mean, what it costs, and how to read it. The statistics themselves are documented elsewhere: the energy distance and its permutation null in [energy_theory.md](energy_theory.md), the KS statistic and its grid in [ks_usage.md](ks_usage.md) and the docstrings of `raddest.reg.constructor`. The notation follows [energy_theory.md](energy_theory.md) Section 1: $\theta$ the regression parameters, $M$ the observed sample, $N$ the synthetic sample per grid point, $P$ the number of permutations, $\alpha$ the level.
 
 ## 1. The principle
 
