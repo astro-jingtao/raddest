@@ -1,6 +1,8 @@
+import ast
 import itertools
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import textwrap
@@ -1805,3 +1807,57 @@ class TestEnergyLossScores:
             + h_inv @ (np.cov(b, rowvar=False, ddof=1) / n) @ h_inv
         )
         np.testing.assert_allclose(sw.cov, expected, rtol=1e-5)
+
+
+class TestMatmulPrecision:
+    """The device matmuls of the energy and KS jax paths ask for the arrays'
+    full precision: a device whose float32 default is reduced (TF32 on
+    Ampere and later rounds the inputs to ten mantissa bits) would otherwise
+    return sums accurate to about 1e-3, and the statistics are exact to the
+    dtype's roundoff on every device only with the pin at every site."""
+
+    @staticmethod
+    def _unpinned_matmuls(path: Path) -> list[int]:
+        """Line numbers of the device matmuls (``@``, ``dot``, ``matmul``,
+        ``einsum``, ``dot_general`` without a ``precision``) inside the
+        functions annotated with a jax array, nested ones included."""
+        tree = ast.parse(path.read_text())
+        found: list[int] = []
+
+        def visit(node: ast.AST, in_jax: bool) -> None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.FunctionDef):
+                    args = child.args.args + child.args.kwonlyargs
+                    annotations = [a.annotation for a in args if a.annotation is not None]
+                    if child.returns is not None:
+                        annotations.append(child.returns)
+                    visit(child, in_jax or any("jax" in ast.unparse(a) for a in annotations))
+                    continue
+                is_matmul_call = isinstance(child, ast.Call) and (
+                    isinstance(child.func, ast.Attribute)
+                    and child.func.attr in {"dot", "matmul", "einsum", "dot_general"}
+                    and not any(keyword.arg == "precision" for keyword in child.keywords)
+                )
+                is_at = isinstance(child, ast.BinOp) and isinstance(child.op, ast.MatMult)
+                if in_jax and (is_at or is_matmul_call):
+                    found.append(child.lineno)
+                visit(child, in_jax)
+
+        visit(tree, False)
+        return found
+
+    def test_every_device_matmul_is_pinned(self):
+        reg = Path(energy.__file__).parent
+        for name in ("energy.py", "constructor.py"):
+            assert self._unpinned_matmuls(reg / name) == [], name
+
+    def test_the_guard_sees_a_bare_matmul(self, tmp_path):
+        source = "def f(a: jax.Array, b: jax.Array) -> jax.Array:\n    return a @ b\n"
+        path = tmp_path / "bare.py"
+        path.write_text(source)
+        assert self._unpinned_matmuls(path) == [2]
+        path.write_text(source.replace("a @ b", "exact_dot(a, b)"))
+        assert self._unpinned_matmuls(path) == []
+        # a numpy function is not held to the pin
+        path.write_text(source.replace("jax.Array", "np.ndarray"))
+        assert self._unpinned_matmuls(path) == []

@@ -12,6 +12,7 @@ from pzflow import Flow
 from raddest.tools import (
     concat,
     data_hash,
+    exact_dot,
     fresh_seed,
     get_ext_w,
     get_ext_w_2d,
@@ -219,3 +220,16 @@ def test_transform_data_none_passthrough():
     u, v = transform_data(x, x_err, None, None)
     assert u is x
     assert v is x_err
+
+
+def test_exact_dot_is_float32_exact():
+    # a long float32 product against the float64 reference: float32 roundoff
+    # leaves a relative error near 1e-6, a reduced device default (TF32)
+    # would leave 1e-3
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=(64, 4096)).astype(np.float32)
+    b = rng.normal(size=(4096, 64)).astype(np.float32)
+    reference = a.astype(np.float64) @ b.astype(np.float64)
+    relative_error = np.linalg.norm(np.asarray(exact_dot(a, b)) - reference)
+    relative_error /= np.linalg.norm(reference)
+    assert relative_error < 1e-5

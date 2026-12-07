@@ -34,6 +34,15 @@ def spawn_rngs(seed: int | np.random.Generator | None, n: int) -> list[np.random
     return [np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(n)]
 
 
+def exact_dot(a: jax.Array, b: jax.Array) -> jax.Array:
+    """``a @ b`` at the arrays' full precision. A device whose default for a
+    float32 product is reduced — TF32 on Ampere and later rounds the inputs
+    to ten mantissa bits — would otherwise return sums accurate to about
+    1e-3; pinned, the product is exact to the dtype's roundoff on every
+    device."""
+    return jnp.matmul(a, b, precision=jax.lax.Precision.HIGHEST)
+
+
 def fresh_seed() -> int:
     """A fresh int seed, drawn from a private generator so numpy's global RNG
     is left untouched; the seed an entry point resolves ``seed=None`` to when

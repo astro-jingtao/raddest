@@ -19,7 +19,7 @@ from numpy.typing import ArrayLike
 from scipy.spatial import KDTree
 
 from raddest.reg.energy import match_y_err_jax
-from raddest.tools import fresh_seed
+from raddest.tools import exact_dot, fresh_seed
 
 
 # TODO: n_check
@@ -207,10 +207,10 @@ def project_to_hyperplane(
     """
     project y onto the hyperplane Ax+b
     """
-    Ay_minus_b = A.dot(y) - b
-    AAT = A.dot(A.T)
-    lambda_ = jnp.linalg.pinv(AAT) @ Ay_minus_b
-    projection = y - A.T.dot(lambda_)
+    Ay_minus_b = exact_dot(A, y) - b
+    AAT = exact_dot(A, A.T)
+    lambda_ = exact_dot(jnp.linalg.pinv(AAT), Ay_minus_b)
+    projection = y - exact_dot(A.T, lambda_)
     return projection
 
 

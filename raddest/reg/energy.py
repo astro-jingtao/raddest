@@ -49,7 +49,7 @@ from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 from scipy.stats import chi2 as _chi2
 
-from raddest.tools import fresh_seed
+from raddest.tools import exact_dot, fresh_seed
 
 
 def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
@@ -1049,7 +1049,7 @@ def _masked_energy_stats(d: jax.Array, nx: int, masks: jax.Array) -> jax.Array:
     mask quadratic form (one matmul for all permutations at once).
     """
     eye_masks = jnp.concatenate([_split_masks(nx, d.shape[0], d.dtype)[None], masks], axis=0)
-    left = eye_masks @ d  # (1 + P, n)
+    left = exact_dot(eye_masks, d)  # (1 + P, n)
     return _energy_stats_from_left(left, eye_masks, jnp.sum(d), nx)  # row 0: observed
 
 
@@ -1110,7 +1110,7 @@ def _masked_energy_stats_blocked(
     def block(left: jax.Array, i: jax.Array) -> tuple[jax.Array, jax.Array]:
         d_ij, _ = _blocked_slab(i, z_padded, valid, b)
         eye_i = jax.lax.dynamic_slice(eye_padded, (0, i * b), (eye_padded.shape[0], b))
-        return left + eye_i @ d_ij, jnp.sum(d_ij)
+        return left + exact_dot(eye_i, d_ij), jnp.sum(d_ij)
 
     left, totals = jax.lax.scan(block, jnp.zeros_like(eye_padded), jnp.arange(n_blocks))
     return left[:, : eye_masks.shape[1]], jnp.sum(totals)
@@ -1200,7 +1200,7 @@ def _pooled_stats_blocked(
     def cube_of_slab(i: jax.Array, a_i: jax.Array) -> jax.Array:
         def over_j(acc: jax.Array, j: jax.Array) -> tuple[jax.Array, None]:
             a_ij = jax.lax.dynamic_slice(a_i, (0, j * b), (b, b))
-            return acc + a_ij @ slab(j), None
+            return acc + exact_dot(a_ij, slab(j)), None
 
         a2_i, _ = jax.lax.scan(over_j, jnp.zeros_like(a_i), jnp.arange(n_blocks))
         return jnp.sum(a2_i * a_i)
@@ -1209,7 +1209,7 @@ def _pooled_stats_blocked(
         left, trace, diag_sq, sq_sum, cube = carry
         d_ij, valid_i = _blocked_slab(i, z_padded, valid, b)
         eye_i = jax.lax.dynamic_slice(eye_padded, (0, i * b), (eye_padded.shape[0], b))
-        left = left + eye_i @ d_ij
+        left = left + exact_dot(eye_i, d_ij)
         a_ij = centered_slab(i, d_ij, valid_i)
         diag = jnp.diagonal(jax.lax.dynamic_slice(a_ij, (0, i * b), (b, b)))
         trace = trace + jnp.sum(diag)
@@ -1294,7 +1294,7 @@ def _grid_point_output(
     if weight == "rank_one":
         return jnp.stack([stat, mean, sd])
     if weight == "three_moment":
-        trace_cube = jnp.sum((centered @ centered) * centered)
+        trace_cube = jnp.sum(exact_dot(centered, centered) * centered)
         return jnp.stack([stat, mean, sd, sq_sum, trace_cube])
     spectrum = jnp.linalg.eigvalsh(centered)[::-1]
     return jnp.concatenate([jnp.stack([stat, mean, sd, sq_sum]), spectrum])
@@ -1341,7 +1341,7 @@ def _energy_test_jax_kernel(
     )
     if batch_size is None:
         d = _jax_cdist(z, z)
-        left, total = eye_masks @ d, jnp.sum(d)
+        left, total = exact_dot(eye_masks, d), jnp.sum(d)
     else:
         left, total = _masked_energy_stats_blocked(z, eye_masks, batch_size)
     stats = _energy_stats_from_left(left, eye_masks, total, x.shape[0])
@@ -2004,7 +2004,7 @@ def _energy_scores(
         (y[None, :] - obs_2d[:, 1][:, None]) / jnp.sqrt(jnp.maximum(sq_xy, _SQRT_FLOOR)),
         0.0,
     )
-    scores_data = (2.0 / n) * (w @ jac)
+    scores_data = (2.0 / n) * exact_dot(w, jac)
     sq_yy = _jax_cdist_sq(pts, pts)
     u = jnp.where(
         sq_yy > _SQRT_FLOOR,
@@ -2013,7 +2013,7 @@ def _energy_scores(
     )
     r = u.sum(axis=1)
     scores_sim = (2.0 / m) * (w.sum(axis=0)[:, None] * jac) - (2.0 / (n - 1)) * (
-        r[:, None] * jac - u @ jac
+        r[:, None] * jac - exact_dot(u, jac)
     )
     return scores_data, scores_sim
 
