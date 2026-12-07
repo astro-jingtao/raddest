@@ -1890,28 +1890,40 @@ class TestEnergyLossScores:
 
 
 class TestMatmulPrecision:
-    """The device matmuls of the energy and KS jax paths ask for the arrays'
-    full precision: a device whose float32 default is reduced (TF32 on
-    Ampere and later rounds the inputs to ten mantissa bits) would otherwise
-    return sums accurate to about 1e-3, and the statistics are exact to the
-    dtype's roundoff on every device only with the pin at every site."""
+    """Every device matmul of the package asks for the arrays' full
+    precision: a device whose float32 default is reduced (TF32 on Ampere and
+    later rounds the inputs to ten mantissa bits) would otherwise return
+    sums accurate to about 1e-3, and the statistics are exact to the dtype's
+    roundoff on every device only with the pin at every site. The guard reads
+    every module's source: a matmul (``@``, ``dot``, ``matmul``, ``einsum``,
+    ``dot_general``) inside a function annotated with a jax array, nested
+    ones included, carries a ``precision``; one inside a function annotated
+    with numpy is the host's; one inside a function annotated with neither is
+    reported unclassified."""
 
     @staticmethod
-    def _unpinned_matmuls(path: Path) -> list[int]:
-        """Line numbers of the device matmuls (``@``, ``dot``, ``matmul``,
-        ``einsum``, ``dot_general`` without a ``precision``) inside the
-        functions annotated with a jax array, nested ones included."""
+    def _matmuls(path: Path) -> tuple[list[int], list[int]]:
+        """Line numbers of the module's matmuls: those without a
+        ``precision`` inside functions annotated with a jax array (nested
+        ones included), and those inside functions annotated with neither
+        jax nor numpy."""
         tree = ast.parse(path.read_text())
-        found: list[int] = []
+        unpinned: list[int] = []
+        unclassified: list[int] = []
 
-        def visit(node: ast.AST, in_jax: bool) -> None:
+        def visit(node: ast.AST, kind: str) -> None:
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, ast.FunctionDef):
                     args = child.args.args + child.args.kwonlyargs
                     annotations = [a.annotation for a in args if a.annotation is not None]
                     if child.returns is not None:
                         annotations.append(child.returns)
-                    visit(child, in_jax or any("jax" in ast.unparse(a) for a in annotations))
+                    text = " ".join(ast.unparse(a) for a in annotations)
+                    if "jax" in text:
+                        kind = "jax"
+                    elif "numpy" in text or "np." in text:
+                        kind = "numpy"
+                    visit(child, kind)
                     continue
                 is_matmul_call = isinstance(child, ast.Call) and (
                     isinstance(child.func, ast.Attribute)
@@ -1919,25 +1931,37 @@ class TestMatmulPrecision:
                     and not any(keyword.arg == "precision" for keyword in child.keywords)
                 )
                 is_at = isinstance(child, ast.BinOp) and isinstance(child.op, ast.MatMult)
-                if in_jax and (is_at or is_matmul_call):
-                    found.append(child.lineno)
-                visit(child, in_jax)
+                if is_at or is_matmul_call:
+                    if kind == "jax":
+                        unpinned.append(child.lineno)
+                    elif kind == "unclassified":
+                        unclassified.append(child.lineno)
+                visit(child, kind)
 
-        visit(tree, False)
-        return found
+        visit(tree, "unclassified")
+        return unpinned, unclassified
 
-    def test_every_device_matmul_is_pinned(self):
-        reg = Path(energy.__file__).parent
-        for name in ("energy.py", "constructor.py"):
-            assert self._unpinned_matmuls(reg / name) == [], name
+    def test_every_module_of_the_package_is_held_to_the_pin(self):
+        package = Path(energy.__file__).parent.parent
+        modules = sorted(package.rglob("*.py"))
+        assert len(modules) > 10
+        for path in modules:
+            unpinned, unclassified = self._matmuls(path)
+            assert unpinned == [], f"{path.name}: {unpinned}"
+            assert unclassified == [], f"{path.name}: {unclassified}"
 
     def test_the_guard_sees_a_bare_matmul(self, tmp_path):
         source = "def f(a: jax.Array, b: jax.Array) -> jax.Array:\n    return a @ b\n"
         path = tmp_path / "bare.py"
         path.write_text(source)
-        assert self._unpinned_matmuls(path) == [2]
+        assert self._matmuls(path) == ([2], [])
         path.write_text(source.replace("a @ b", "exact_dot(a, b)"))
-        assert self._unpinned_matmuls(path) == []
-        # a numpy function is not held to the pin
+        assert self._matmuls(path) == ([], [])
+        # a numpy function is not held to the pin; an unannotated one is reported
         path.write_text(source.replace("jax.Array", "np.ndarray"))
-        assert self._unpinned_matmuls(path) == []
+        assert self._matmuls(path) == ([], [])
+        path.write_text("def f(a, b):\n    return a @ b\n")
+        assert self._matmuls(path) == ([], [2])
+        # a module-level matmul is unclassified too
+        path.write_text("import jax.numpy as jnp\n\nc = jnp.ones(2) @ jnp.ones(2)\n")
+        assert self._matmuls(path) == ([], [3])
