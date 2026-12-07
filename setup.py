@@ -19,6 +19,7 @@ setup(
         "scipy",
         "statsmodels",
         "emcee",
+        "matplotlib",
     ],
     include_package_data=True,
     package_data={
