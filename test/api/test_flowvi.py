@@ -13,9 +13,10 @@ pytestmark = pytest.mark.slow
 
 
 def fit_session_flowvi():
-    x = np.random.uniform(1, 3, size=200)
-    x_err = np.random.uniform(0.1, 0.5, size=200) + x * 0.1
-    x_obs = np.random.normal(x, x_err)
+    rng = np.random.default_rng(0)
+    x = rng.uniform(1, 3, size=200)
+    x_err = rng.uniform(0.1, 0.5, size=200) + x * 0.1
+    x_obs = rng.normal(x, x_err)
 
     flow_vi = FlowVI(
         x_min=0,

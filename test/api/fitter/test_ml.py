@@ -100,6 +100,6 @@ class TestMLSeeds:
         kw = {"ndim": 3, "initial_state": initial_state, "nsteps": 20}
         chain_a = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
         chain_b = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
-        np.testing.assert_array_equal(chain_a.chain, chain_b.chain)
+        np.testing.assert_array_equal(chain_a.get_chain(), chain_b.get_chain())
         chain_c = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=2, **kw)
-        assert not np.array_equal(chain_a.chain, chain_c.chain)
+        assert not np.array_equal(chain_a.get_chain(), chain_c.get_chain())

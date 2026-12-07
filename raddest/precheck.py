@@ -78,28 +78,39 @@ def _variance_bins(x_obs: np.ndarray, x_err: np.ndarray, n_bins: int) -> list[Va
     if edges.size < 3:
         edges = np.array([x_err.min(), np.inf])
     idx = np.clip(np.searchsorted(edges[1:-1], x_err, side="right"), 0, edges.size - 2)
-    bins = []
-    for b in range(edges.size - 1):
-        sel = idx == b
-        n = int(sel.sum())
-        if n < 2:
-            continue
-        var_obs = float(np.var(x_obs[sel], ddof=1))
-        mean_err_sq = float(np.mean(x_err[sel] ** 2))
-        if not np.isfinite(var_obs) or mean_err_sq <= 0:
-            continue
-        stat = (n - 1) * var_obs / mean_err_sq
-        bins.append(
-            VarianceBin(
-                float(edges[b]),
-                float(edges[b + 1]),
-                n,
-                float(np.sqrt(var_obs)),
-                float(np.sqrt(mean_err_sq)),
-                float(chi2.cdf(stat, n - 1)),
-            )
+    # The per-bin moments are segment sums over the points sorted by bin, so
+    # the cost stays linear in the point count however many bins there are.
+    order = np.argsort(idx, kind="stable")
+    idx = idx[order]
+    counts = np.bincount(idx, minlength=edges.size - 1)
+    kept = np.flatnonzero(counts >= 2)
+    if kept.size == 0:
+        return []
+    in_kept = counts[idx] >= 2
+    x_kept = x_obs[order][in_kept]
+    err_kept = x_err[order][in_kept]
+    n = counts[kept]
+    starts = np.concatenate(([0], np.cumsum(n)[:-1]))
+    mean = np.add.reduceat(x_kept, starts) / n
+    dev = x_kept - np.repeat(mean, n)
+    var_obs = np.add.reduceat(dev**2, starts) / (n - 1)
+    mean_err_sq = np.add.reduceat(err_kept**2, starts) / n
+    usable = np.isfinite(var_obs) & (mean_err_sq > 0)
+    stat = (n[usable] - 1) * var_obs[usable] / mean_err_sq[usable]
+    p = chi2.cdf(stat, n[usable] - 1)
+    return [
+        VarianceBin(
+            float(edges[b]),
+            float(edges[b + 1]),
+            int(n_b),
+            float(np.sqrt(v)),
+            float(np.sqrt(e)),
+            float(p_b),
         )
-    return bins
+        for b, n_b, v, e, p_b in zip(
+            kept[usable], n[usable], var_obs[usable], mean_err_sq[usable], p
+        )
+    ]
 
 
 def _variance_check(
@@ -109,7 +120,7 @@ def _variance_check(
     if x_obs.size < 2:
         return PrecheckReport([], [], None)
     if n_bins is None:
-        n_bins = int(np.clip(x_obs.size // 50, 1, 20))
+        n_bins = max(1, x_obs.size // 50)
     bins = _variance_bins(x_obs, x_err, max(1, n_bins))
     if not bins:
         return PrecheckReport([], [], None)
@@ -275,8 +286,12 @@ def check_obs_err(
         The declared ranges of the fit; points outside are reported. None
         skips a range.
     n_bins : int or None, optional
-        x_err bins of the variance check. None takes ``n // 50``, clipped to
-        [1, 20]. Default is None.
+        x_err bins of the variance check. None takes ``n // 50`` — one bin
+        per 50 points, with no upper limit (one bin below 100 points). A
+        wide x_err range needs the narrow bins: the test's null sets the
+        latent spread inside a bin to zero, so where that spread is large
+        against the errors, as at the low end of a wide range, a bin that is
+        too wide has no power left. Default is None.
     alpha : float, optional
         Level of the variance check (global; per bin it is divided by the
         bin count). Default is 0.01.

@@ -78,7 +78,7 @@ class TestEnergyGradCovariance:
         # is the n_seeds=1 one (child 0 of the seed), the second is new, and the
         # simulation part is the sum of both designs' score covariances over
         # 4 N (one design of 2 N points)
-        sw2 = regressor_grad.covariance(x_obs, y_obs, theta, N=150, n_seeds=2)
+        sw2 = regressor_grad.covariance(x_obs, y_obs, theta, N=150, n_seeds=2, check="skip")
         np.testing.assert_allclose(sw2.cov, sw2.data + sw2.simulation, rtol=1e-6)
         losses = regressor_grad._build_losses(
             x_obs,
@@ -151,7 +151,9 @@ class TestEnergyGradScale:
         # the sandwich is invariant too; the two fits end at estimates that
         # differ by float32 rounding of the optimization path, and the
         # sandwich's small entries are sensitive to a 1e-6 shift of the point
-        cov = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1])
+        # the first sandwich is taken at the scale of the first fit, not the
+        # last one's: the design check is skipped on purpose
+        cov = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1], check="skip")
         cov_c = reg.covariance(x_obs, y_obs, theta_c, N=150, scale=[2.5, 2.5])
         np.testing.assert_allclose(cov_c.std, cov.std, rtol=0.03)
 
@@ -161,8 +163,8 @@ class TestEnergyGradScale:
         _, _, reg, x_obs, _, y_obs, _ = fitted_regressors
         theta, _ = reg.fit(x_obs, y_obs, self.P0, scale=[1, 3], **self.KW)
         np.testing.assert_array_equal(reg.fit_record_.design["scale"], [1.0, 3.0])
-        cov_default = reg.covariance(x_obs, y_obs, theta, N=150)
-        cov_unscaled = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1])
+        cov_default = reg.covariance(x_obs, y_obs, theta, N=150, check="skip")
+        cov_unscaled = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 1], check="skip")
         cov_scaled = reg.covariance(x_obs, y_obs, theta, N=150, scale=[1, 3])
         np.testing.assert_allclose(cov_default.cov, cov_unscaled.cov, rtol=1e-5)
         assert not np.allclose(cov_scaled.cov, cov_default.cov, rtol=1e-3)

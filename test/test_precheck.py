@@ -131,6 +131,41 @@ class TestStructuralChecks:
             check_obs_err(np.ones((10, 2)), np.ones((10, 2)))
 
 
+class TestVarianceBinCount:
+    """The default bin count of the variance check: one bin per 50 points,
+    with no upper limit."""
+
+    def test_default_is_one_bin_per_fifty_points(self):
+        for n in (30, 100, 1999, 2000, 5000):
+            report = check_obs_err(*_good_data(n=n))
+            assert len(report.variance_bins) == max(1, n // 50)
+            # every bin carries the same count, give or take a point
+            counts = {b.n for b in report.variance_bins}
+            assert max(counts) - min(counts) <= 1
+
+    def test_narrow_bins_see_a_low_end_deficit_that_a_wide_bin_masks(self):
+        # x_err tracks x over two decades. In one of 20 equal-count bins the
+        # latent spread of x is far larger than the errors, and the null's
+        # Var(x | bin) = 0 leaves the test no power there: errors
+        # overestimated twofold below x_err = 0.5 pass unnoticed. With one
+        # bin per 50 points a bin spans so little of x that the deficit shows,
+        # and the flagged bins name the x_err range at fault.
+        rng = np.random.default_rng(0)
+        n = 100000
+        x = rng.uniform(1, 100, n)
+        x_err = 0.1 * x * (1 + rng.uniform(-0.05, 0.05, n))
+        x_obs = rng.normal(x, np.where(x_err < 0.5, x_err / 2, x_err))
+        assert check_obs_err(x_obs, x_err, n_bins=20).ok()
+        report = check_obs_err(x_obs, x_err)
+        assert _codes(report) == ["variance_too_small"]
+        assert report.findings[0].severity == "error"
+        flagged = [b for b in report.variance_bins if b.p < 0.01 / len(report.variance_bins)]
+        assert flagged
+        # the flagged bins lie in the affected range, and only there
+        assert max(b.x_err_high for b in flagged) <= 0.5
+        assert min(b.x_err_low for b in flagged) < 0.15
+
+
 class TestRunPrecheck:
     def test_warn_raise_and_pass(self):
         good = _good_data()
@@ -139,7 +174,7 @@ class TestRunPrecheck:
         with pytest.warns(UserWarning, match="variance_too_small"):
             report = run_precheck(*bad, action="warn")
         assert not report.ok()
-        with pytest.raises(ValueError, match="FlowVI.fit precheck:"):
+        with pytest.raises(ValueError, match=r"FlowVI\.fit precheck:"):
             run_precheck(*bad, action="raise")
         with pytest.raises(ValueError, match="precheck_action"):
             run_precheck(*good, action="ignore")

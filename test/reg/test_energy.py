@@ -357,7 +357,9 @@ class TestPermutationResolution:
         # observed above every permuted statistic: the smallest p-value
         monkeypatch.setattr(energy, "_permuted_energy_stats", lambda *args: np.full(P, -1.0))
         assert energy_test(x, y, permutations=P)[1] == pytest.approx(res_one.p_min)
-        assert energy_test(x, y, permutations=P, two_tailed=True)[1] == pytest.approx(res_two.p_min)
+        with pytest.warns(UserWarning, match="cannot raise the overfit flag"):
+            p_two = energy_test(x, y, permutations=P, two_tailed=True)[1]
+        assert p_two == pytest.approx(res_two.p_min)
         # one permuted statistic at or above the observed: one-tailed p moves
         # by its step, two-tailed by twice the tail count = its step
         monkeypatch.setattr(energy, "_permuted_energy_stats", lambda *args: np.r_[-1.0, 5.0])
@@ -365,7 +367,9 @@ class TestPermutationResolution:
             permutation_resolution(permutations=2).p_min
             + permutation_resolution(permutations=2).step
         )
-        assert energy_test(x, y, permutations=2, two_tailed=True)[1] == pytest.approx(
+        with pytest.warns(UserWarning, match="cannot raise the overfit flag"):
+            p_two = energy_test(x, y, permutations=2, two_tailed=True)[1]
+        assert p_two == pytest.approx(
             permutation_resolution(permutations=2, two_tailed=True).p_min
             + permutation_resolution(permutations=2, two_tailed=True).step
         )

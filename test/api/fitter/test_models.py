@@ -53,7 +53,9 @@ class TestLogLinearMLFit:
 
     def test_get_cov(self, ml_regressor, obs_data):
         x_obs, x_err, y_obs, y_err = obs_data
-        cov = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params=jnp.asarray([2.0, 0.5, 0.1]))
+        cov = ml_regressor.get_cov(
+            x_obs, x_err, y_obs, y_err, params=jnp.asarray([2.0, 0.5, 0.1]), check="skip"
+        )
         assert cov.shape == (3, 3)
 
     def test_get_ext_data_int_methods(self, ml_regressor, obs_data):
@@ -183,7 +185,7 @@ class TestLogLinearMLFit:
         sampler = ml_regressor.get_posterior_mcmc(
             x_obs, x_err, y_obs, y_err, ndim=3, initial_state=initial_state, nsteps=20
         )
-        assert sampler.chain.shape == (nwalkers, 20, 3)
+        assert sampler.get_chain().shape == (20, nwalkers, 3)
 
 
 @pytest.mark.slow
@@ -486,7 +488,10 @@ class TestLogLinearEnergyPT:
         np.testing.assert_array_equal(
             sw_default.cov, seeded.covariance(x_obs, y_obs, p_a, N=200).cov
         )
-        assert not np.allclose(other.covariance(x_obs, y_obs, p_a, N=200).cov, sw_default.cov)
+        # the other regressor was fitted to its own estimate: the sandwich is
+        # asked for at p_a on purpose, so the design check is skipped
+        other_sw = other.covariance(x_obs, y_obs, p_a, N=200, check="skip")
+        assert not np.allclose(other_sw.cov, sw_default.cov)
         # a Generator is consumed for one int seed; the recorded seed
         # reproduces that fit
         from_gen = LogLinearEnergyGrad(xflow, yflow, seed=np.random.default_rng(5))

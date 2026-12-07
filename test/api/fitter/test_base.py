@@ -15,9 +15,12 @@ class TestRegressorBaseBranches:
     def test_energy_test_m_too_large_warns(self, ml_regressor, obs_data, capsys):
         x_obs, _, y_obs, _ = obs_data
         np.random.seed(4)
-        _E, _p, _overfit = ml_regressor.energy_test(
-            (2.0, 0.5, 0.1), x_obs, y_obs, N=100, M=10**6, permutations=10
-        )
+        # ten permutations cannot resolve the overfit flag's level: the
+        # two-tailed test says so next to the printed M warning
+        with pytest.warns(UserWarning, match="permutations=10 cannot raise the overfit flag"):
+            _E, _p, _overfit = ml_regressor.energy_test(
+                (2.0, 0.5, 0.1), x_obs, y_obs, N=100, M=10**6, permutations=10
+            )
         assert "Warning" in capsys.readouterr().out
 
     def test_qmc_bounds_length_mismatch(self, ml_regressor, obs_data):
