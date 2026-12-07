@@ -49,7 +49,7 @@ from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 from scipy.stats import chi2 as _chi2
 
-from raddest.tools import fresh_seed, grid_noise_draw, sobol_unit_normals
+from raddest.tools import fresh_seed
 
 
 def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
@@ -1464,7 +1464,6 @@ def construct_energy_compare(
     weight: str = "permutation",
     y_min: float | None = None,
     y_max: float | None = None,
-    qmc: bool = False,
 ) -> Callable[..., tuple[float, float]]:
     """Build a grid-search compare function based on the energy test.
 
@@ -1524,12 +1523,6 @@ def construct_energy_compare(
     y_max : float or None, optional
         Clip upper bound for the predicted y; the maximum of ``y_kdt`` when
         None. Default is None.
-    qmc : bool, optional
-        Draw the point's scatter and observation noise as a scrambled Sobol
-        set of unit normals (:func:`raddest.tools.sobol_unit_normals`,
-        scrambled by ``seed``) instead of independent draws, as
-        :func:`raddest.reg.constructor.construct_ks_compare` does; the scatter
-        function must take an ``eps`` keyword. Default is False.
 
     Returns
     -------
@@ -1544,9 +1537,8 @@ def construct_energy_compare(
 
     def energy_compare(*params: float, seed: int | None = None) -> tuple[float, float]:
         rng_kwargs = {} if seed is None else {"rng": np.random.default_rng(seed)}
-        eps_kwargs = {"eps": sobol_unit_normals(len(x_gen), 2, seed).T} if qmc else {}
         _, _, y_obs_gen = generator_cond(
-            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs, **eps_kwargs
+            x_gen, y_kdt, y_err_kdt, params, y_min=y_min, y_max=y_max, **rng_kwargs
         )
         gen = np.stack([x_obs_gen, np.asarray(y_obs_gen, dtype=float)], axis=1)
         if weight != "permutation":
@@ -1581,7 +1573,6 @@ def construct_energy_compare_jax(
     scale: ArrayLike | None = None,
     weight: str = "permutation",
     batch_size: int | None = None,
-    qmc: bool = False,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare function for grid-search energy fitting.
 
@@ -1662,12 +1653,6 @@ def construct_energy_compare_jax(
         spread over slabs: the same work, a fraction of the memory). Not
         available with ``weight='quadratic'``: the eigendecomposition needs
         the whole matrix whatever this is. Default is None.
-    qmc : bool, optional
-        Draw each grid point's scatter and observation noise as a scrambled
-        Sobol set of unit normals (its own scramble per point, drawn from the
-        closure's generator so that every call gets fresh sets) instead of
-        independent normals, as :func:`raddest.reg.constructor.construct_ks_compare_jax`
-        does. Default is False.
 
     Returns
     -------
@@ -1700,7 +1685,6 @@ def construct_energy_compare_jax(
         seed = fresh_seed()
     rng = np.random.default_rng(seed)
     n_gen = len(x_gen)
-    draw_eps = grid_noise_draw(qmc, rng, n_gen)
 
     obs_2d = jnp.stack(
         [jnp.asarray(x_obs, dtype=jnp.float32), jnp.asarray(y_obs, dtype=jnp.float32)],
@@ -1749,7 +1733,7 @@ def construct_energy_compare_jax(
         params_grid = jnp.asarray(params_grid, dtype=jnp.float32)
         if params_grid.ndim != 2:
             raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
-        eps = jnp.asarray(draw_eps(params_grid.shape[0]), dtype=jnp.float32)
+        eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
         out = np.array(run_grid(params_grid, eps), dtype=np.float64)
         if weight != "permutation":
             out = _grid_law_p_values(weight, out)

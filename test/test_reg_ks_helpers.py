@@ -2,7 +2,6 @@ import jax.numpy as jnp
 from ndtest.ksnd import avgmaxdist, ks2d2s
 import numpy as np
 import pytest
-from scipy.stats import norm
 
 from raddest.api.flowvi import FlowVI
 from raddest.reg.constructor import (
@@ -28,7 +27,6 @@ from raddest.reg.mock import (
     loglinear_scatter_student_t,
     loglinear_x2y,
 )
-from raddest.tools import grid_noise_draw, sobol_unit_normals
 from raddest.transfer import NegLogPlus
 
 
@@ -516,131 +514,3 @@ class TestConstructKsCompareJax:
         assert np.all((out[:, 1] >= 0) & (out[:, 1] <= 1))
         with pytest.raises(ValueError, match="2D"):
             self._batch()(np.array([1.0, 0.1, 0.3]))
-
-
-class TestSuppliedNoise:
-    """The eps path of the conditional generator and the scatter functions."""
-
-    def test_scatter_functions_take_eps(self):
-        x = np.linspace(1, 3, 50)
-        eps = np.linspace(-2, 2, 50)
-        k, b, sig = 1.3, 0.1, 0.2
-        np.testing.assert_allclose(
-            loglinear_scatter(x, (k, b, sig), eps=eps), 10 ** (k * np.log10(x) + b + sig * eps)
-        )
-        np.testing.assert_allclose(linear_scatter(x, (k, b, sig), eps=eps), k * x + b + sig * eps)
-        np.testing.assert_allclose(
-            loglinear_scatter_student_t(x, (k, b, 5.0, sig), eps=eps),
-            10 ** (k * np.log10(x) + b + sig * eps),
-        )
-        # without eps the rng still drives the draw, and the two agree when
-        # the rng's normals are the eps
-        rng = np.random.default_rng(0)
-        drawn = rng.standard_normal(50)
-        np.testing.assert_allclose(
-            loglinear_scatter(x, (k, b, sig), rng=np.random.default_rng(0)),
-            loglinear_scatter(x, (k, b, sig), eps=drawn),
-        )
-
-    def test_generator_cond_feeds_both_noise_rows(self):
-        def scatter(x, params, eps=None):
-            return params[0] * x + eps
-
-        gen = construct_generator_cond(scatter)
-        x = np.linspace(1, 2, 40)
-        y_kdt = np.linspace(0, 3, 40)
-        y_err_kdt = np.full(40, 0.5)
-        eps = np.stack([np.linspace(-1, 1, 40), np.linspace(2, 3, 40)])
-        y_pred, y_err_pred, y_obs = gen(x, y_kdt, y_err_kdt, (1.0,), eps=eps)
-        np.testing.assert_allclose(y_pred, x + eps[0])
-        np.testing.assert_allclose(y_err_pred, 0.5)
-        np.testing.assert_allclose(y_obs, x + eps[0] + 0.5 * eps[1])
-
-    def test_generator_cond_refuses_eps_for_a_scatter_without_it(self):
-        def scatter(x, params, rng=None):
-            return params[0] * x
-
-        gen = construct_generator_cond(scatter)
-        with pytest.raises(ValueError, match="eps"):
-            gen(np.ones(5), np.ones(5), np.ones(5), (1.0,), eps=np.zeros((2, 5)))
-        # the rng path is untouched
-        np.testing.assert_allclose(gen(np.ones(5), np.ones(5), np.ones(5), (1.0,))[0], np.ones(5))
-
-
-class TestSobolUnitNormals:
-    def test_shape_determinism_and_moments(self):
-        a = sobol_unit_normals(1024, 2, 7)
-        np.testing.assert_array_equal(a, sobol_unit_normals(1024, 2, 7))
-        assert a.shape == (1024, 2)
-        assert not np.array_equal(a, sobol_unit_normals(1024, 2, 8))
-        assert np.all(np.isfinite(a))
-        assert abs(a[:, 0].mean()) < 0.05
-        assert abs(a[:, 0].std() - 1) < 0.05
-        # the first Sobol coordinate is stratified: the normal scores' cdf
-        # values leave no gap wider than 2/n, where independent draws leave
-        # gaps of several
-        u = np.sort(norm.cdf(a[:, 0]))
-        assert np.max(np.diff(u)) < 2 / 1024
-
-    def test_grid_noise_draw(self):
-        mc = grid_noise_draw(False, np.random.default_rng(0), 64)
-        qmc = grid_noise_draw(True, np.random.default_rng(0), 64)
-        assert mc(3).shape == (2, 3, 64)
-        # one draw's two calls differ, and two points of one call differ
-        first = qmc(3)
-        assert first.shape == (2, 3, 64)
-        assert not np.array_equal(first, qmc(3))
-        assert not np.array_equal(first[0, 0], first[0, 1])
-        # and the same seed repeats the draw
-        np.testing.assert_array_equal(first, grid_noise_draw(True, np.random.default_rng(0), 64)(3))
-
-
-class TestKsCompareQmc:
-    def _compare(self, **kw):
-        x_gen = np.linspace(1, 2, 60)
-        y_kdt = np.linspace(0, 5, 100)
-        return construct_ks_compare(
-            construct_generator_cond(linear_scatter),
-            x_gen,
-            x_gen,
-            y_kdt,
-            np.full(100, 0.1),
-            x_obs=np.linspace(1, 2, 50),
-            y_obs=np.linspace(1, 3, 50),
-            y_min=0,
-            y_max=5,
-            **kw,
-        )
-
-    def test_reproducible_and_distinct_from_mc(self):
-        qmc, mc = self._compare(qmc=True), self._compare()
-        out = qmc(1.0, 0.1, 0.3, seed=3)
-        assert out[0] >= 0
-        assert 0 <= out[1] <= 1
-        np.testing.assert_array_equal(out, qmc(1.0, 0.1, 0.3, seed=3))
-        assert out[0] != mc(1.0, 0.1, 0.3, seed=3)[0]
-        # the point's seed scrambles the set: another seed, another draw
-        assert qmc(1.0, 0.1, 0.3, seed=4)[0] != out[0]
-
-    def test_the_noise_comes_from_sobol(self, monkeypatch):
-        import raddest.reg.constructor as constructor_module  # noqa: PLC0415
-
-        calls = []
-
-        def recorder(n, d, seed):
-            calls.append((n, d, seed))
-            return np.full((n, d), 0.5)
-
-        monkeypatch.setattr(constructor_module, "sobol_unit_normals", recorder)
-        self._compare(qmc=True)(1.0, 0.1, 0.3, seed=3)
-        assert calls == [(60, 2, 3)]
-
-
-class TestConstructKsCompareJaxQmc(TestConstructKsCompareJax):
-    def test_qmc_route_is_reproducible_and_differs_from_mc(self):
-        grid = np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]])
-        out = self._batch(permutations=20, qmc=True)(grid)
-        assert out.shape == (2, 2)
-        assert np.allclose(out[:, 1] * 21, np.round(out[:, 1] * 21))
-        np.testing.assert_array_equal(out, self._batch(permutations=20, qmc=True)(grid))
-        assert not np.array_equal(out, self._batch(permutations=20)(grid))

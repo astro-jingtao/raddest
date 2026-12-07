@@ -94,7 +94,7 @@ cs = regressor.confidence_set(
 ### Documentation
 
 - [docs/usage.md](docs/usage.md) — start here: the flows every method shares (ranges, the data precheck, goodness of fit of a flow, the training knobs), the likelihood fit with its covariance and posteriors, and the map of the three families.
-- [docs/ks_usage.md](docs/ks_usage.md) — the KS grid: the zoom-in and its early stop, the numpy and jax backends and why the jax one is fast, the QMC noise option, `ks_test`, and what the KS statistic does and does not see.
+- [docs/ks_usage.md](docs/ks_usage.md) — the KS grid: the zoom-in and its early stop, the numpy and jax backends and why the jax one is fast, `ks_test`, and what the KS statistic does and does not see.
 - [docs/energy_usage.md](docs/energy_usage.md) — the energy-distance machinery in use: the p-value-weighted grid search with its two backends, the gradient fit's seed, variance and design, the three uncertainty methods, the goodness-of-fit test and the closed-form null.
 - [docs/regressors.md](docs/regressors.md) — the regressor classes and how the fit-strategy and model-family axes compose.
 - [docs/test_inversion.md](docs/test_inversion.md) — the confidence sets both grid families produce by inverting their two-sample test: the principle, the energy and KS implementations and their backends, what the set does and does not mean, the power of the two statistics against the three parameter shifts, and the width against `N`.

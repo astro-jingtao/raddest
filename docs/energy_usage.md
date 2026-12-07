@@ -29,7 +29,7 @@ Each grid point costs `O((N + M)^2 * permutations)`. Two options tame it: `chunk
 regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, backend="jax")
 ```
 
-Both grid families also take `qmc=True` for the noise of every grid point's synthetic sample ([usage.md](usage.md) and [ks_usage.md](ks_usage.md) say what it buys), and the KS grid regressors take the same `backend="jax"` keyword; [ks_usage.md](ks_usage.md) describes that backend and why it is fast.
+The KS grid regressors take the same `backend="jax"` keyword; [ks_usage.md](ks_usage.md) describes that backend and why it is fast.
 
 On the jax backend `LogLinearEnergyPT(..., batch_size=B)` walks each grid point's pooled distance matrix in row slabs of `B` points instead of holding it whole (two `4 n²`-byte float32 arrays plus workspace: 2 GB at n = 10400 under `'three_moment'`, 15 GB at n = 30400), with the same p-values to float32 roundoff — for devices whose memory the whole matrices would exceed; the default `None` holds the whole matrix, and `weight='quadratic'` cannot be batched (its eigendecomposition needs the whole matrix).
 

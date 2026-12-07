@@ -93,49 +93,29 @@ def gen_xy_obs_prepare(
     return x_gen, x_err_gen, x_obs_gen, y_gen_kdt, y_err_gen_kdt
 
 
-def _scatter_noise(
-    x: ArrayLike, rng: np.random.Generator | None, eps: ArrayLike | None
-) -> np.ndarray:
-    """The unit noise of a scatter draw: ``eps`` when given (one draw per
-    point, the shape of ``x``), else a fresh normal draw from ``rng``, or from
-    numpy's global RNG without one."""
-    if eps is not None:
-        return np.asarray(eps, dtype=float).reshape(np.shape(x))
-    if rng is not None:
-        return rng.standard_normal(np.shape(x))
-    return np.random.normal(size=np.shape(x))
-
-
 def loglinear_scatter(
-    x: ArrayLike,
-    params: ArrayLike,
-    rng: np.random.Generator | None = None,
-    *,
-    eps: ArrayLike | None = None,
+    x: ArrayLike, params: ArrayLike, rng: np.random.Generator | None = None
 ) -> np.ndarray:
     """Draw y ~ 10^(k log10 x + b + N(0, sig)) for params = (k, b, sig).
 
-    The noise is ``eps`` when given (a unit-normal draw per point, e.g. a QMC
-    set), else drawn from ``rng`` when given, else from numpy's global RNG.
+    The noise comes from ``rng`` when given, else from numpy's global RNG.
     """
     k, b, sig = params
-    return np.power(10, k * np.log10(x) + b + sig * _scatter_noise(x, rng, eps))
+    eps = rng.standard_normal(x.shape) if rng is not None else np.random.normal(size=x.shape)
+    return np.power(10, k * np.log10(x) + b + sig * eps)
 
 
 loglinear_generator_cond = construct_generator_cond(loglinear_scatter)
 
 
 def linear_scatter(
-    x: ArrayLike,
-    params: ArrayLike,
-    rng: np.random.Generator | None = None,
-    *,
-    eps: ArrayLike | None = None,
+    x: ArrayLike, params: ArrayLike, rng: np.random.Generator | None = None
 ) -> np.ndarray:
-    """Draw y ~ k x + b + N(0, sig) for params = (k, b, sig); ``rng`` and
-    ``eps`` as in :func:`loglinear_scatter`."""
+    """Draw y ~ k x + b + N(0, sig) for params = (k, b, sig); ``rng`` as in
+    :func:`loglinear_scatter`."""
     k, b, sig = params
-    return k * x + b + sig * _scatter_noise(x, rng, eps)
+    eps = rng.standard_normal(x.shape) if rng is not None else np.random.normal(size=x.shape)
+    return k * x + b + sig * eps
 
 
 linear_generator_cond = construct_generator_cond(linear_scatter)
@@ -145,21 +125,13 @@ def loglinear_scatter_student_t(
     x: ArrayLike,
     params: ArrayLike,
     rng: np.random.Generator | None = None,
-    *,
-    eps: ArrayLike | None = None,
 ) -> np.ndarray:
     """Draw y ~ 10^(k log10 x + b + sig * t_df) for params = (k, b, df, sig).
 
-    The noise is a standard t draw of ``df`` degrees of freedom: ``eps`` when
-    given, else drawn from ``rng`` when given, else from scipy's global RNG.
+    The noise comes from ``rng`` when given, else from scipy's global RNG.
     """
     k, b, df, sig = params
-    if eps is not None:
-        eps = np.asarray(eps, dtype=float).reshape(np.shape(x))
-    elif rng is not None:
-        eps = rng.standard_t(df, size=np.shape(x))
-    else:
-        eps = student_t.rvs(df, size=np.shape(x))
+    eps = rng.standard_t(df, size=x.shape) if rng is not None else student_t.rvs(df, size=x.shape)
     return np.power(10, k * np.log10(x) + b + sig * eps)
 
 

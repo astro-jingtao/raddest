@@ -16,7 +16,6 @@ from scipy.stats import chi2 as scipy_chi2, spearmanr
 
 from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond
-from raddest.reg.mock import linear_scatter
 from raddest.reg.energy import (
     EnergyLoss,
     _assemble_pvalue,
@@ -1800,56 +1799,3 @@ class TestEnergyLossScores:
             + h_inv @ (np.cov(b, rowvar=False, ddof=1) / n) @ h_inv
         )
         np.testing.assert_allclose(sw.cov, expected, rtol=1e-5)
-
-
-class TestConstructEnergyCompareQmc:
-    """The qmc noise draw of the energy compare closures, numpy and jax."""
-
-    @staticmethod
-    def _inputs() -> tuple:
-        rng = np.random.default_rng(5)
-        n = 60
-        x_gen = rng.uniform(1, 10, size=n)
-        x_obs_gen = x_gen + rng.normal(scale=0.1, size=n)
-        y_kdt = np.linspace(5, 50, 200)
-        y_err_kdt = np.full(200, 0.5)
-        x_obs = rng.uniform(1, 10, size=n)
-        y_obs = 3 * x_obs + 1 + rng.normal(scale=0.6, size=n)
-        return x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs
-
-    def test_jax_qmc_is_reproducible_and_distinct_from_mc(self):
-        x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._inputs()
-        kw = {"permutations": 20, "seed": 3, "y_kdt": y_kdt, "y_err_kdt": y_err_kdt}
-        linear_jax = TestConstructEnergyCompareJax.linear_jax
-        qmc = construct_energy_compare_jax(
-            linear_jax, x_obs, y_obs, x_gen, x_obs_gen, qmc=True, **kw
-        )
-        mc = construct_energy_compare_jax(linear_jax, x_obs, y_obs, x_gen, x_obs_gen, **kw)
-        grid = np.array([[3.0, 1.0, 0.6], [5.0, 1.0, 0.6]])
-        out = qmc(grid)
-        assert out.shape == (2, 2)
-        assert np.allclose(out[:, 1] * 21, np.round(out[:, 1] * 21))
-        # every call draws fresh sets, so repeatability is closure to closure
-        rebuilt = construct_energy_compare_jax(
-            linear_jax, x_obs, y_obs, x_gen, x_obs_gen, qmc=True, **kw
-        )
-        np.testing.assert_array_equal(out, rebuilt(grid))
-        assert not np.array_equal(out, mc(grid))
-
-    def test_numpy_qmc_runs_and_is_reproducible(self):
-        x_gen, x_obs_gen, y_kdt, y_err_kdt, x_obs, y_obs = self._inputs()
-        compare = construct_energy_compare(
-            construct_generator_cond(linear_scatter),
-            x_gen,
-            x_obs_gen,
-            y_kdt,
-            y_err_kdt,
-            x_obs=x_obs,
-            y_obs=y_obs,
-            permutations=20,
-            qmc=True,
-        )
-        out = compare(3.0, 1.0, 0.6, seed=3)
-        assert out[0] >= 0
-        assert 0 <= out[1] <= 1
-        np.testing.assert_array_equal(out, compare(3.0, 1.0, 0.6, seed=3))

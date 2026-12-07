@@ -20,11 +20,7 @@ from raddest.grid_search import (
     grid_search,
     zoom_in_grid,
 )
-from raddest.reg.constructor import (
-    accepts_keyword,
-    construct_ks_compare,
-    construct_ks_compare_jax,
-)
+from raddest.reg.constructor import construct_ks_compare, construct_ks_compare_jax
 from raddest.reg.energy import (
     DEFAULT_WEIGHT,
     check_batch_size,
@@ -54,10 +50,7 @@ class RegressorGrid(RegressorBase):
     layer below, the permutation energy test, ...). The regressor's ``seed``
     (see :class:`RegressorBase`) fixes the synthetic side of ``fit`` and
     ``confidence_set``: the inputs shared by every grid point and every
-    grid point's own draws, on both backends. ``qmc`` draws each grid
-    point's scatter and observation noise as a scrambled Sobol set of unit
-    normals instead of independent draws, on both backends and in
-    ``confidence_set`` as in ``fit``.
+    grid point's own draws, on both backends.
     """
 
     compare_constructor: Callable | None = None
@@ -78,28 +71,18 @@ class RegressorGrid(RegressorBase):
         parser: Callable,
         print_mean_std: Callable,
         gen_new_grid: str | Callable = "mean_std",
-        qmc: bool = False,
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """gen_new_grid: 'mean_std', 'quantile', or a custom callable; qmc:
-        draw every grid point's scatter and observation noise as a scrambled
-        Sobol set instead of independent normals (the numpy ``func_x2y`` must
-        then take an ``eps`` keyword); ``seed``: the regressor's seed."""
+        """gen_new_grid: 'mean_std', 'quantile', or a custom callable;
+        ``seed``: the regressor's seed."""
 
         if func_x2y is None:
             raise ValueError("No function to convert x to y is provided.")
-        if qmc and not accepts_keyword(func_x2y, "eps"):
-            raise ValueError(
-                "qmc=True needs a numpy scatter function with an eps parameter "
-                "(the library scatter functions of raddest.reg.mock have one); "
-                f"{getattr(func_x2y, '__name__', func_x2y)!r} has none."
-            )
 
         super().__init__(xflow, yflow, func_x2y=func_x2y, seed=seed)
 
         self.parser = parser
         self.print_mean_std = print_mean_std
-        self.qmc = qmc
 
         if isinstance(gen_new_grid, str):
             self.gen_new_grid_name = gen_new_grid
@@ -436,10 +419,6 @@ class RegressorKS(RegressorGrid):
         milliseconds per grid point at ``N = 1000`` against ``M = 2000``
         against about 0.2 s on one worker, and no worker processes.
         Default is 'numpy'.
-    qmc : bool, optional
-        Draw every grid point's scatter and observation noise as a scrambled
-        Sobol set of unit normals instead of independent normals, on both
-        backends and in ``confidence_set``. Default is False.
     gen_new_grid : str, optional
         Zoom-in grid regeneration scheme. Default is 'mean_std'.
     seed : int or None, optional
@@ -463,7 +442,6 @@ class RegressorKS(RegressorGrid):
         func_x2y_jax: Callable | None = None,
         backend: str = "numpy",
         gen_new_grid: str | Callable = "mean_std",
-        qmc: bool = False,
         seed: int | np.random.Generator | None = None,
     ) -> None:
         """See the class docstring for the parameter meanings."""
@@ -479,17 +457,12 @@ class RegressorKS(RegressorGrid):
             parser=parser,
             print_mean_std=print_mean_std,
             gen_new_grid=gen_new_grid,
-            qmc=qmc,
             seed=seed,
         )
         self.func_x2y_jax = func_x2y_jax
         self.backend = backend
-        if qmc:
-            self.compare_constructor = partial(construct_ks_compare, qmc=True)
         if backend == "jax":
-            self.compare_batch_constructor = partial(
-                construct_ks_compare_jax, seed=self.seed, qmc=qmc
-            )
+            self.compare_batch_constructor = partial(construct_ks_compare_jax, seed=self.seed)
 
     def confidence_set(
         self,
@@ -591,9 +564,7 @@ class RegressorKS(RegressorGrid):
             x_err_range=x_err_range,
             y_range=y_range,
             y_err_range=y_err_range,
-            compare_constructor=partial(
-                construct_ks_compare, permutations=permutations, qmc=self.qmc
-            ),
+            compare_constructor=partial(construct_ks_compare, permutations=permutations),
             batch_kwargs={"permutations": permutations},
         )
         res_arr = grid_search(
@@ -701,11 +672,6 @@ class RegressorEnergyPT(RegressorGrid):
         held, with the same p-values to float32 roundoff (the ``n^3``
         product of ``'three_moment'`` keeps its work and loses the memory).
         Not available with ``weight='quadratic'``. Default is None.
-    qmc : bool, optional
-        Draw every grid point's scatter and observation noise as a scrambled
-        Sobol set of unit normals instead of independent normals, on both
-        backends and in ``confidence_set`` (the numpy ``func_x2y`` must then
-        take an ``eps`` keyword). Default is False.
     """
 
     def __init__(
@@ -726,7 +692,6 @@ class RegressorEnergyPT(RegressorGrid):
         scale: ArrayLike | None = None,
         weight: str = DEFAULT_WEIGHT,
         batch_size: int | None = None,
-        qmc: bool = False,
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -750,7 +715,6 @@ class RegressorEnergyPT(RegressorGrid):
             parser=parser,
             print_mean_std=print_mean_std,
             gen_new_grid=gen_new_grid,
-            qmc=qmc,
             seed=seed,
         )
 
@@ -766,7 +730,6 @@ class RegressorEnergyPT(RegressorGrid):
             chunk_iter=chunk_iter,
             scale=scale,
             weight=weight,
-            qmc=qmc,
         )
         if backend == "jax":
             self.compare_batch_constructor = partial(
@@ -776,7 +739,6 @@ class RegressorEnergyPT(RegressorGrid):
                 scale=scale,
                 weight=weight,
                 batch_size=batch_size,
-                qmc=qmc,
             )
 
     def confidence_set(

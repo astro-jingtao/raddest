@@ -5,7 +5,7 @@
 ### Added
 
 - Method guide §1 and SKILL.md workflow step 3: `FlowVI.fit` prechecks the data by default (`precheck=True`, `precheck_action='warn'`); a `variance_too_small` finding means the errors are larger than the scatter of the values they should explain and no flow will pass its check — fix the data, not the training.
-- Method guide §3: the KS grid's early stop (`early_stop`, `stop_sigma`, `stop_patience`) and `qmc=True`; the KS statistic's invariance to per-axis rescaling and its weakness against scatter changes; pointer to `docs/ks_usage.md`.
+- Method guide §3: the KS grid's early stop (`early_stop`, `stop_sigma`, `stop_patience`); the KS statistic's invariance to per-axis rescaling and its weakness against scatter changes; pointer to `docs/ks_usage.md`.
 
 ### Changed
 
