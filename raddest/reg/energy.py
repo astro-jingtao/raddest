@@ -28,7 +28,7 @@ Three flavors are provided for the fitting optimizers:
   weight a grid by it under a closed-form ``weight`` (the default).
 
 The flavors' statistics are checked against recorded reference values (see
-``test/test_energy.py``). The jax flavors compute in float32 — in float64
+``test/reg/test_energy.py``). The jax flavors compute in float32 — in float64
 only when jax's 64-bit mode is on and the inputs are float64; the squared
 distances are exact to float32 rounding (:func:`_jax_cdist_sq`), so the
 float32 loss, Hessian and scores agree with the float64 evaluation of the

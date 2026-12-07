@@ -1,8 +1,6 @@
 import numpy as np
 import pytest
 
-from raddest.gauss_hermite_quadrature import GaussHermiteQuadrature
-from raddest.interpolator import MyPchipInterpolator
 from raddest.reg.func import (
     generate_piecewise_linear,
     get_saturated_pars,
@@ -83,36 +81,3 @@ class TestPiecewiseLinear:
         b1 = k_lst[0] * x0 + b0 - k_lst[1] * x0
         assert y_left == pytest.approx(k_lst[0] * 0.2 + b0, rel=1e-2)
         assert y_right == pytest.approx(k_lst[1] * 2.8 + b1, rel=1e-2)
-
-
-class TestGaussHermiteQuadrature:
-    def test_1d(self):
-        ghq = GaussHermiteQuadrature(dim=1, nodes=10)
-        assert ghq.X.shape == (10,)
-        assert ghq.W.shape == (10,)
-        assert np.sum(ghq.W) == pytest.approx(np.sqrt(np.pi), rel=1e-10)
-
-    def test_2d(self):
-        ghq = GaussHermiteQuadrature(dim=2, nodes=5)
-        assert ghq.X.shape == (25, 2)
-        assert ghq.W.shape == (25,)
-        assert np.sum(ghq.W) == pytest.approx(np.pi, rel=1e-10)
-
-
-class TestMyPchipInterpolator:
-    def test_constructor_is_a_broken_stub(self):
-        # __init__ calls get_inverse_coefficients_breakpoints, which does not
-        # exist anywhere: the class cannot be instantiated as shipped.
-        with pytest.raises(AttributeError):
-            MyPchipInterpolator(coefficients=None, breakpoints=None)
-
-    def test_from_params_is_a_broken_stub(self):
-        # from_params unpacks a literal Ellipsis: it cannot run as shipped.
-        with pytest.raises(TypeError):
-            MyPchipInterpolator.from_params([1, 2, 3])
-
-    def test_from_data_also_hits_broken_constructor(self):
-        x = np.linspace(0, 10, 11)
-        y = np.exp(0.3 * x)
-        with pytest.raises(AttributeError):
-            MyPchipInterpolator.from_data(x, y)

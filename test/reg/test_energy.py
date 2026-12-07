@@ -49,7 +49,9 @@ def make_samples(seed=42, n_x=200, n_y=150, shift=0.0):
 # Reference statistics of the make_samples pairs, recorded from the reference
 # implementation the energy statistic was calibrated against (pted 1.4.1);
 # the header of the file carries the exact generating recipe.
-with open(os.path.join(os.path.dirname(__file__), "data", "energy_reference_pted.json")) as _f:
+with open(
+    os.path.join(os.path.dirname(__file__), os.pardir, "data", "energy_reference_pted.json")
+) as _f:
     REFERENCE = json.load(_f)
 
 

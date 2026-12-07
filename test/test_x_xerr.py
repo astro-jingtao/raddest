@@ -4,11 +4,14 @@ import numpy as np
 import optax
 import pandas as pd
 import pytest
+from pzflow import Flow
+from pzflow.bijectors import Chain, RollingSplineCoupling
 
 from raddest.api.flowvi import FlowVI
 from raddest.reg.mock import gen_xy_obs_prepare
 from raddest.transfer import NegLogPlus, XShiftNegLogPlus
 from raddest.x_xerr import (
+    construct_nf_fit_func,
     construct_x_xerr_w,
     flow_params_init,
     gen_xobs_trans,
@@ -16,6 +19,7 @@ from raddest.x_xerr import (
     gen_xobs_trans_neglogplus,
     gen_xobs_trans_neglogplus_xshift,
     gen_xobs_trans_xshift_neglogplus,
+    nf_fit_general,
     nf_fit_trans_log_rotation,
     nf_fit_trans_neglogplus,
 )
@@ -301,12 +305,6 @@ class TestFlowVIFitOptions:
         assert flow_vi.fitted
 
 
-from pzflow import Flow
-from pzflow.bijectors import Chain, RollingSplineCoupling
-
-from raddest.x_xerr import construct_nf_fit_func, nf_fit_general
-
-
 class TestFindUVBounds:
     def test_chain_without_bounds_raises(self):
         flow = Flow(["x_obs", "x_err"], bijector=Chain(RollingSplineCoupling(2)))
@@ -404,3 +402,9 @@ class TestFlowVIFitSeed:
             np.testing.assert_array_equal(arr_a, arr_b)
         c = fit(2)
         assert any(not np.array_equal(arr_a, arr_c) for arr_a, arr_c in zip(a, c))
+
+
+class TestXXErrExtras:
+    def test_construct_x_xerr_w_invalid_method(self):
+        with pytest.raises(ValueError, match="Invalid integration method"):
+            construct_x_xerr_w(jnp.array([1.0, 2.0]), jnp.array([0.1, 0.1]), int_method="bogus")

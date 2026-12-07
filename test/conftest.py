@@ -38,6 +38,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from raddest.api.fitter import LogLinearEnergyGrad, LogLinearEnergyPT, LogLinearML
 from raddest.api.flowvi import FlowVI
 from raddest.transfer import NegLogPlus
 
@@ -102,6 +103,39 @@ def fit_session_flow(x_obs, x_err):
     return flow_vi
 
 
+def fit_quick_flow(x_obs, x_err):
+    """A flow fitted with a short schedule (20 pre-training and 50 training
+    steps on 7 nodes): what the module fixture ``fitted_regressors`` builds
+    its regressors on. These flows only stand in for fitted generators in
+    tests of shapes, seeds and consistency, not of fit quality — the
+    generator-level gate of ``test_fixture_flows.py`` covers the session
+    fixture's default-trained flows only.
+    """
+    flow_vi = FlowVI(
+        x_min=float(x_obs.min()) * 0.5,
+        x_max=float(x_obs.max()) * 1.1,
+        x_err_min=0,
+        x_err_max=float(x_err.max()) * 1.2,
+        transfer=NegLogPlus(),
+        transfer_params=[float(np.median(x_obs)), float(np.median(x_err))],
+    )
+    flow_vi.fit(
+        x_obs,
+        x_err,
+        n_pre=20,
+        n_train=50,
+        n_node=7,
+        verbose=False,
+        x_min=float(x_obs.min()) * 0.5,
+        x_max=float(x_obs.max()) * 1.1,
+        x_err_min=0,
+        x_err_max=float(x_err.max()) * 1.2,
+        early_stop=False,
+        seed=0,
+    )
+    return flow_vi
+
+
 @pytest.fixture(scope="session")
 def obs_data():
     return make_obs_data()
@@ -111,6 +145,37 @@ def obs_data():
 def session_flows(obs_data):
     x_obs, x_err, y_obs, y_err = obs_data
     return fit_session_flow(x_obs, x_err), fit_session_flow(y_obs, y_err)
+
+
+@pytest.fixture(scope="module")
+def fitted_regressors():
+    """Quick-flow energy regressors of both grid backends and the gradient
+    strategy, with the fixture data: ``(regressor_pt, regressor_pt_jax,
+    regressor_grad, x_obs, x_err, y_obs, y_err)``."""
+    np.random.seed(0)
+    x_obs, x_err, y_obs, y_err = make_obs_data()
+
+    xflow = fit_quick_flow(x_obs, x_err)
+    yflow = fit_quick_flow(y_obs, y_err)
+
+    regressor_pt = LogLinearEnergyPT(xflow, yflow, permutations=50, seed=0, weight="permutation")
+    regressor_pt_jax = LogLinearEnergyPT(
+        xflow, yflow, permutations=50, backend="jax", seed=0, weight="permutation"
+    )
+    regressor_grad = LogLinearEnergyGrad(xflow, yflow, seed=0)
+    return regressor_pt, regressor_pt_jax, regressor_grad, x_obs, x_err, y_obs, y_err
+
+
+def _grad_parts(fitted_regressors):
+    """(grad regressor, x_obs, y_obs, xflow, yflow) of the module fixture."""
+    regressor_grad, x_obs, y_obs = fitted_regressors[2], fitted_regressors[3], fitted_regressors[5]
+    return regressor_grad, x_obs, y_obs, regressor_grad.xflow, regressor_grad.yflow
+
+
+@pytest.fixture(scope="module")
+def ml_regressor(session_flows):
+    xflow, yflow = session_flows
+    return LogLinearML(xflow, yflow)
 
 
 @pytest.fixture

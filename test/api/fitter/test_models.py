@@ -1,5 +1,6 @@
-import warnings
+import os
 
+from conftest import TRUE_PARAMS, _grad_parts
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -8,27 +9,15 @@ from raddest.api.fitter import (
     LinearKS,
     LinearML,
     LogLinearEnergyGrad,
+    LogLinearEnergyPT,
     LogLinearKS,
-    LogLinearML,
     LogLinearStudentTML,
     PiecewiseLogLinearML,
     PiecewiseLogLinearStudentTML,
-    RegressorBase,
-    RegressorEnergyPT,
     RegressorGrid,
-    RegressorKS,
     SaturatedLogLinearML,
 )
-from raddest.reg.constructor import construct_ks_compare
-from raddest.tools import data_hash
-
-TRUE_PARAMS = {"k": 2.0, "b": 0.5, "sig": 0.1}
-
-
-@pytest.fixture(scope="module")
-def ml_regressor(session_flows):
-    xflow, yflow = session_flows
-    return LogLinearML(xflow, yflow)
+from raddest.reg import energy
 
 
 @pytest.mark.slow
@@ -315,82 +304,6 @@ class TestLogLinearKSFit:
             )
 
 
-class TestRegressorBaseBranches:
-    def test_no_generator_cond_raises(self, session_flows):
-        xflow, yflow = session_flows
-        base = RegressorBase(xflow, yflow)
-        with pytest.raises(ValueError, match="No conditional generator"):
-            base.sample((1.0, 0.0, 0.1), N=10)
-
-    def test_energy_test_m_too_large_warns(self, ml_regressor, obs_data, capsys):
-        x_obs, _, y_obs, _ = obs_data
-        np.random.seed(4)
-        _E, _p, _overfit = ml_regressor.energy_test(
-            (2.0, 0.5, 0.1), x_obs, y_obs, N=100, M=10**6, permutations=10
-        )
-        assert "Warning" in capsys.readouterr().out
-
-    def test_qmc_bounds_length_mismatch(self, ml_regressor, obs_data):
-        x_obs, x_err, y_obs, y_err = obs_data
-        with pytest.raises(ValueError, match="same length"):
-            ml_regressor.get_posterior_qmc(
-                x_obs, x_err, y_obs, y_err, l_bounds=[1.5, 2.5], u_bounds=[0.0, 1.0, 2.0]
-            )
-
-
-class TestRegressorGridInit:
-    def test_func_none_raises(self, session_flows):
-        xflow, yflow = session_flows
-        with pytest.raises(ValueError, match="No function"):
-            RegressorGrid(
-                xflow, yflow, None, parser=lambda r, i: r, print_mean_std=lambda a, b: None
-            )
-
-    def test_quantile_gen_new_grid(self, session_flows, obs_data):
-        xflow, yflow = session_flows
-        regressor = RegressorGrid(
-            xflow,
-            yflow,
-            lambda x, params: params[0] * x + params[1],
-            parser=lambda res, iargs: np.zeros((len(res), 5)),
-            print_mean_std=lambda a, b: None,
-            gen_new_grid="quantile",
-        )
-        assert regressor.gen_new_grid_name == "quantile"
-
-        _x_obs, _, _y_obs, _ = obs_data
-        np.random.seed(0)
-        res = regressor.gen_new_grid(
-            np.column_stack(
-                [
-                    np.linspace(1, 3, 9),
-                    np.linspace(0, 1, 9),
-                    np.linspace(0.05, 0.2, 9),
-                    np.linspace(0, 1, 9),
-                    np.linspace(0, 1, 9),
-                ]
-            ),
-            n_par=3,
-            w_index=4,
-        )
-        assert len(res) == 3
-
-    def test_custom_gen_new_grid(self, session_flows):
-        def custom_grid(res_arr, *, n_par, w_index, **kwargs):
-            return [np.linspace(0, 1, 3) for _ in range(n_par)]
-
-        xflow, yflow = session_flows
-        regressor = RegressorGrid(
-            xflow,
-            yflow,
-            lambda x, params: params[0] * x + params[1],
-            parser=lambda res, iargs: np.zeros((len(res), 5)),
-            print_mean_std=lambda a, b: None,
-            gen_new_grid=custom_grid,
-        )
-        assert regressor.gen_new_grid_name == "custom"
-
-
 class TestScatterAndPriorBodies:
     def test_sample_calls_scatters(self, session_flows, obs_data):
         xflow, yflow = session_flows
@@ -459,152 +372,213 @@ class TestLinearKS:
 
 
 @pytest.mark.slow
-class TestEnergyGradVerbose:
-    def test_verbose_and_converged(self, session_flows, obs_data, capsys):
-        xflow, yflow = session_flows
-        x_obs, _, y_obs, _ = obs_data
-        regressor = LogLinearEnergyGrad(xflow, yflow)
+class TestLogLinearEnergyPT:
+    def test_fit_recovers_params(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
 
-        # lr = 0 keeps params fixed, so the convergence check fires
-        params_hat, loss_history = regressor.fit(
+        params_list = [
+            np.linspace(1.0, 3.0, 4),
+            np.linspace(-0.5, 1.5, 4),
+            np.linspace(0.05, 0.2, 3),
+        ]
+
+        params_mean, params_std, res_arr = regressor_pt.fit(
             x_obs,
             y_obs,
-            jnp.asarray([1.5, 0.0, 0.2]),
-            N=100,
-            lr=0.0,
-            n_step=1000,
-            check_per_step=100,
-            verbose=True,
+            params_list=params_list,
+            N=300,
+            num_process=2,
+            max_i=1,
+            refine=False,
         )
-        assert "converged" in capsys.readouterr().out
-        assert params_hat.shape == (3,)
-        assert len(loss_history) >= 2
 
+        assert res_arr.shape[1] == 5
+        assert np.all(params_std >= 0)
+        assert abs(params_mean[0] - TRUE_PARAMS["k"]) < 0.6
+        assert abs(params_mean[1] - TRUE_PARAMS["b"]) < 0.6
+        assert abs(params_mean[2] - TRUE_PARAMS["sig"]) < 0.15
 
-class TestRegressorGridLayering:
-    """The grid machinery is statistic-agnostic; KS is one binding of it."""
+    def test_energy_test_prefers_true_params(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        np.random.seed(1)
 
-    def test_base_binds_no_compare_and_fit_raises(self, session_flows):
-        xflow, yflow = session_flows
-        regressor = RegressorGrid(
-            xflow,
-            yflow,
-            lambda x, params: params[0] * x + params[1],
-            parser=lambda res, iargs: res,
-            print_mean_std=lambda a, b: None,
+        _, p_good, overfit_good = regressor_pt.energy_test(
+            (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]),
+            x_obs,
+            y_obs,
+            N=300,
+            M=300,
+            permutations=100,
         )
-        assert regressor.compare_constructor is None
-        with pytest.raises(ValueError, match="binds no compare_constructor"):
-            regressor.fit(None, None, params_list=[[1.0]], N=10)
-
-    def test_ks_layer_binds_the_ks_compare(self, session_flows):
-        xflow, yflow = session_flows
-        regressor = RegressorKS(
-            xflow,
-            yflow,
-            lambda x, params: params[0] * x + params[1],
-            parser=lambda res, iargs: res,
-            print_mean_std=lambda a, b: None,
+        _, p_bad, overfit_bad = regressor_pt.energy_test(
+            (4.0, 2.0, 0.4), x_obs, y_obs, N=300, M=300, permutations=100
         )
-        assert regressor.compare_constructor is construct_ks_compare
 
-    def test_energy_regressor_is_grid_not_ks(self):
-        assert issubclass(RegressorEnergyPT, RegressorGrid)
-        assert not issubclass(RegressorEnergyPT, RegressorKS)
+        assert p_good > p_bad
+        assert isinstance(overfit_good, bool)
+        assert isinstance(overfit_bad, bool)
+        assert overfit_bad is False
+
+    def test_energy_test_scale_forwarded(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        params = (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
+        kw = {"N": 200, "M": 200, "permutations": 50, "seed": 2}
+        E, p, _ = regressor_pt.energy_test(params, x_obs, y_obs, **kw)
+        E_unit, p_unit, _ = regressor_pt.energy_test(params, x_obs, y_obs, scale=[1.0, 1.0], **kw)
+        assert E_unit == pytest.approx(E)
+        assert p_unit == p
+        E_scaled, p_scaled, _ = regressor_pt.energy_test(
+            params, x_obs, y_obs, scale=[1.0, 4.0], **kw
+        )
+        assert E_scaled != pytest.approx(E, rel=1e-3)
+        assert 0 < p_scaled <= 1
+        E_uv, p_uv, _ = regressor_pt.energy_test(params, x_obs, y_obs, scale="unit_variance", **kw)
+        assert E_uv != pytest.approx(E, rel=1e-3)
+        assert 0 < p_uv <= 1
+
+    def test_grad_fit_reproducible_under_the_constructor_seed(self, fitted_regressors):
+        regressor_grad, x_obs, y_obs, xflow, yflow = _grad_parts(fitted_regressors)
+        kw = {"N": 200, "n_step": 300, "check_per_step": 100}
+
+        p_a, h_a = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        p_b, h_b = LogLinearEnergyGrad(xflow, yflow, seed=0).fit(
+            x_obs, y_obs, [1.5, 0.0, 0.2], **kw
+        )
+        p_c, _ = LogLinearEnergyGrad(xflow, yflow, seed=1).fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        np.testing.assert_array_equal(p_a, p_b)
+        np.testing.assert_array_equal(h_a, h_b)
+        assert not np.allclose(p_a, p_c)
+
+        p_d, h_d = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], n_seeds=2, **kw)
+        assert p_d.shape == (3,)
+        assert len(h_d) == len(h_a)
+        with pytest.raises(ValueError, match="n_seeds"):
+            regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], n_seeds=0, **kw)
+        # the seed is a constructor argument only
+        with pytest.raises(TypeError, match="seed"):
+            regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=0, **kw)
+        with pytest.raises(TypeError, match="seed"):
+            regressor_grad.covariance(x_obs, y_obs, p_a, N=200, seed=0)
+        with pytest.raises(TypeError, match="seed"):
+            regressor_grad.bootstrap(x_obs, y_obs, p_a, B=2, N=100, n_step=100, seed=0)
+
+    def test_unseeded_regressor_draws_one_seed_at_construction(self, fitted_regressors):
+        _, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        xflow, yflow = _grad_parts(fitted_regressors)[3:]
+        kw = {"N": 200, "n_step": 300, "check_per_step": 100}
+        # no seed given: one is drawn at construction and recorded, so the
+        # regressor repeats its fit and a second unseeded regressor differs
+        regressor = LogLinearEnergyGrad(xflow, yflow)
+        assert isinstance(regressor.seed, int)
+        p_a, _ = regressor.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        p_b, _ = regressor.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        np.testing.assert_array_equal(p_a, p_b)
+        other = LogLinearEnergyGrad(xflow, yflow)
+        assert other.seed != regressor.seed
+        p_c, _ = other.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        assert not np.allclose(p_a, p_c)
+        # the recorded seed reproduces the fit and its sandwich on a seeded
+        # regressor; another seed gives another design
+        seeded = LogLinearEnergyGrad(xflow, yflow, seed=regressor.seed)
+        p_a2, _ = seeded.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        np.testing.assert_array_equal(p_a2, p_a)
+        sw_default = regressor.covariance(x_obs, y_obs, p_a, N=200)
+        np.testing.assert_array_equal(
+            sw_default.cov, seeded.covariance(x_obs, y_obs, p_a, N=200).cov
+        )
+        assert not np.allclose(other.covariance(x_obs, y_obs, p_a, N=200).cov, sw_default.cov)
+        # a Generator is consumed for one int seed; the recorded seed
+        # reproduces that fit
+        from_gen = LogLinearEnergyGrad(xflow, yflow, seed=np.random.default_rng(5))
+        assert isinstance(from_gen.seed, int)
+        p_g, _ = from_gen.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        p_g2, _ = LogLinearEnergyGrad(xflow, yflow, seed=from_gen.seed).fit(
+            x_obs, y_obs, [1.5, 0.0, 0.2], **kw
+        )
+        np.testing.assert_array_equal(p_g2, p_g)
+        # the fit takes no seed: the constructor's is the only entrance
+        with pytest.raises(TypeError, match="seed"):
+            regressor.fit(x_obs, y_obs, [1.5, 0.0, 0.2], seed=1, **kw)
+
+    def test_energy_test_weights_stay_one_tailed(self, fitted_regressors, monkeypatch):
+        # the grid compare calls energy_test without the two-tailed option
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        calls = []
+        real_energy_test = energy.energy_test
+
+        def spy(x, y, **kwargs):
+            calls.append(kwargs)
+            return real_energy_test(x, y, **kwargs)
+
+        monkeypatch.setattr(energy, "energy_test", spy)
+        np.random.seed(3)
+        stat, p = regressor_pt.compare_constructor(
+            regressor_pt.generator_cond,
+            np.linspace(1, 3, 50),
+            np.linspace(1, 3, 50),
+            np.linspace(5, 40, 100),
+            np.full(100, 0.5),
+            x_obs=x_obs,
+            y_obs=y_obs,
+        )(TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
+        assert len(calls) == 1
+        assert "two_tailed" not in calls[0]
+        assert isinstance(stat, float)
+        assert isinstance(p, float)
 
 
 @pytest.mark.slow
-class TestMLSeeds:
-    def test_design_and_fit_reproducible_under_seed(self, ml_regressor, obs_data):
-        x_obs, x_err, y_obs, y_err = obs_data
-        params = jnp.asarray([2.0, 0.5, 0.1])
-        # the integration design rests on a KDE sample drawn from the
-        # regressor's seed by default: two default calls are identical, the
-        # same per-call seed gives the same likelihood, another differs
-        ll_a = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=1)
-        ll_b = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=1)
-        assert float(ll_a[0]) == float(ll_b[0])
-        ll_default = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params)
-        ll_default_again = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params)
-        assert float(ll_default[0]) == float(ll_default_again[0])
-        assert float(ll_default[0]) != float(ll_a[0])
-        ll_c = ml_regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params, seed=2)
-        assert float(ll_c[0]) != float(ll_a[0])
-        # two regressors built without a seed drew different ones
-        other = LogLinearML(ml_regressor.xflow, ml_regressor.yflow)
-        assert isinstance(other.seed, int)
-        assert other.seed != ml_regressor.seed
-        assert float(other.log_likelihood(x_obs, x_err, y_obs, y_err, params)[0]) != float(
-            ll_default[0]
+class TestLogLinearEnergyPTJaxBackend:
+    def test_fit_recovers_params(self, fitted_regressors):
+        _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+
+        params_list = [
+            np.linspace(1.0, 3.0, 4),
+            np.linspace(-0.5, 1.5, 4),
+            np.linspace(0.05, 0.2, 3),
+        ]
+
+        params_mean, params_std, res_arr = regressor_pt_jax.fit(
+            x_obs,
+            y_obs,
+            params_list=params_list,
+            N=300,
+            num_process=1,
+            max_i=1,
+            refine=False,
         )
-        # a seeded regressor's default design is the per-call seed's
-        seeded = LogLinearML(ml_regressor.xflow, ml_regressor.yflow, seed=1)
-        assert float(seeded.log_likelihood(x_obs, x_err, y_obs, y_err, params)[0]) == float(ll_a[0])
 
-        fit_a = ml_regressor.fit(x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, seed=1)
-        fit_b = ml_regressor.fit(x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, seed=1)
-        for arr_a, arr_b in zip(fit_a, fit_b):
-            np.testing.assert_array_equal(np.asarray(arr_a), np.asarray(arr_b))
-        # the covariance comes from the design the trainer ran on
-        cov_design = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], n=21, seed=1)
-        np.testing.assert_allclose(np.asarray(fit_a[2]), np.asarray(cov_design), rtol=1e-6)
+        assert res_arr.shape[1] == 5
+        assert np.all(params_std >= 0)
+        assert abs(params_mean[0] - TRUE_PARAMS["k"]) < 0.6
+        assert abs(params_mean[1] - TRUE_PARAMS["b"]) < 0.6
+        assert abs(params_mean[2] - TRUE_PARAMS["sig"]) < 0.15
 
-    def test_fit_record_and_get_cov_check(self, ml_regressor, obs_data):
-        x_obs, x_err, y_obs, y_err = obs_data
-        params = jnp.asarray([2.0, 0.5, 0.1])
-        fit_a = ml_regressor.fit(
-            x_obs, x_err, y_obs, y_err, params_0=params, n_step=200, n=15, seed=1
+    def test_invalid_backend_and_chunk_combination(self, fitted_regressors):
+        regressor_pt, *_ = fitted_regressors
+        xflow, yflow = regressor_pt.xflow, regressor_pt.yflow
+        with pytest.raises(ValueError, match="must be 'numpy' or 'jax'"):
+            LogLinearEnergyPT(xflow, yflow, backend="gpu")
+        with pytest.raises(ValueError, match="numpy backend"):
+            LogLinearEnergyPT(xflow, yflow, chunk_size=50, chunk_iter=5, backend="jax")
+
+    def test_fit_starts_no_worker_process(self, fitted_regressors, monkeypatch):
+        # the whole grid runs in this process: nothing may fork
+        _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+
+        def no_fork():
+            raise AssertionError("the jax grid backend forked a worker process")
+
+        # raising=False: os.fork does not exist on Windows, where nothing forks
+        monkeypatch.setattr(os, "fork", no_fork, raising=False)
+        params_mean, _, res_arr = regressor_pt_jax.fit(
+            x_obs,
+            y_obs,
+            params_list=[[1.5, 2.5], [0.0, 1.0], [0.05, 0.2]],
+            N=200,
+            max_i=1,
+            refine=False,
         )
-        rec = ml_regressor.fit_record_
-        np.testing.assert_allclose(rec.params, np.asarray(fit_a[0]))
-        assert rec.design["n"] == 15
-        assert rec.design["seed"] == 1
-        assert rec.data_hash == data_hash(x_obs, x_err, y_obs, y_err)
-        # the fit's design at the estimate: no warning; last_fit reproduces it
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            cov_design = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], n=15, seed=1)
-            cov_whole = ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, last_fit=True)
-        np.testing.assert_allclose(np.asarray(fit_a[2]), np.asarray(cov_design), rtol=1e-6)
-        np.testing.assert_array_equal(np.asarray(cov_whole), np.asarray(cov_design))
-        with pytest.raises(ValueError, match="leave these arguments"):
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], last_fit=True)
-        with pytest.raises(ValueError, match="leave these arguments"):
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, last_fit=True, n=15)
-        # another n, another point, other data, another seed: each is reported
-        with pytest.warns(UserWarning, match=r"n=21 \(fit: 15\)"):
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], seed=1)
-        with pytest.warns(UserWarning, match="params="):
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, n=15, seed=1)
-        with pytest.warns(UserWarning, match="the data differ"):
-            ml_regressor.get_cov(x_obs, x_err, y_obs + 1e-6, y_err, fit_a[0], n=15, seed=1)
-        with pytest.warns(UserWarning, match="seed="):
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], n=15, seed=2)
-        with pytest.raises(ValueError, match="last fit's design"):
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, fit_a[0], seed=1, check="raise")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, check="skip")
-        with pytest.raises(ValueError, match="check must be"):
-            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, check="ignore")
-
-    def test_posterior_tools_reproducible_under_seed(self, ml_regressor, obs_data):
-        x_obs, x_err, y_obs, y_err = obs_data
-        kw = {"l_bounds": [1.5, 0.0, 0.05], "u_bounds": [2.5, 1.0, 0.2], "m": 3}
-        grid_a, w_a = ml_regressor.get_posterior_qmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
-        grid_b, w_b = ml_regressor.get_posterior_qmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
-        np.testing.assert_array_equal(grid_a, grid_b)
-        np.testing.assert_array_equal(np.asarray(w_a), np.asarray(w_b))
-        grid_c, _ = ml_regressor.get_posterior_qmc(x_obs, x_err, y_obs, y_err, seed=2, **kw)
-        assert not np.array_equal(grid_a, grid_c)
-
-        nwalkers = 6
-        initial_state = jnp.asarray(
-            np.random.default_rng(0).normal([2.0, 0.5, 0.1], 0.05, size=(nwalkers, 3))
-        )
-        kw = {"ndim": 3, "initial_state": initial_state, "nsteps": 20}
-        chain_a = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
-        chain_b = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=1, **kw)
-        np.testing.assert_array_equal(chain_a.chain, chain_b.chain)
-        chain_c = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=2, **kw)
-        assert not np.array_equal(chain_a.chain, chain_c.chain)
+        assert res_arr.shape[1] == 5
+        assert res_arr.shape[0] > 0
+        assert np.all(np.isfinite(params_mean))

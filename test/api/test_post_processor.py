@@ -6,14 +6,13 @@ import numpy as np
 import pytest
 
 from raddest.api.flowvi import FlowVI
-from raddest.api.post_processor import post_shift
+from raddest.api.post_processor import get_shift, post_shift
 from raddest.transfer import NegLogPlus
-
-pytestmark = pytest.mark.slow
 
 avoid_heavy = False
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(avoid_heavy, reason="avoid heavy tests")
 class TestPostShift:
     def test_post_shift(self):
@@ -65,3 +64,19 @@ class TestPostShift:
             flow_vi_new.log_likelihood(1, 1),
             flow_vi.log_likelihood(1 + flow_vi_new.transfer_params[0], 1),
         )
+
+
+class TestGetShift:
+    DATA = (np.array([1.0, 2.0, 2.0, 3.0, 10.0]), np.array([2.0, 3.0, 3.0, 4.0, 11.0]))
+
+    def test_median_and_mean(self):
+        x_obs, x_gen = self.DATA
+        assert get_shift(x_obs, x_gen, "median") == pytest.approx(1.0)
+        assert get_shift(x_obs, x_gen, "mean") == pytest.approx(
+            float(np.mean(x_gen) - np.mean(x_obs))
+        )
+
+    def test_histogram(self):
+        x_obs, x_gen = self.DATA
+        shift = get_shift(x_obs, x_gen, "histogram")
+        assert np.isfinite(shift)

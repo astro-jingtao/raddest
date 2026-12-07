@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from raddest.api.flowvi import FlowVI
-from raddest.transfer import NegLogPlus
+from raddest.transfer import NegLogPlus, XShiftNegLogPlus
 from raddest.x_xerr import flow_params_init
 
 pytestmark = pytest.mark.slow
@@ -138,7 +138,7 @@ class TestFlowVILoadPzflow4Format:
     """A FlowVI folder saved by pzflow 4.0.0 (the pickled Flow object) loads
     under both pzflow majors and reproduces the saved flow's distribution."""
 
-    FIXTURE = os.path.join(os.path.dirname(__file__), "data", "flowvi_saved_by_pzflow4")
+    FIXTURE = os.path.join(os.path.dirname(__file__), os.pardir, "data", "flowvi_saved_by_pzflow4")
 
     def test_loads_and_samples_the_saved_flow(self):
         flow_vi = FlowVI.load(self.FIXTURE)
@@ -240,3 +240,73 @@ class TestFlowVISaveLoad:
         flowvi.save("test_flowvi", force=True)
         FlowVI.load("test_flowvi")
         shutil.rmtree("test_flowvi")
+
+
+@pytest.mark.slow
+class TestFlowVIBranches:
+    def test_transfer_params_ignored_warning(self, capsys):
+        _flow_vi = FlowVI(
+            x_min=0, x_max=10, x_err_min=0, x_err_max=10, transfer=None, transfer_params=[1, 1]
+        )
+        assert "ignored" in capsys.readouterr().out
+
+    def test_transfer_without_params_raises(self):
+        # a transfer without an estimator and without explicit params raises
+        with pytest.raises(ValueError, match="provide transfer_params"):
+            FlowVI(
+                x_min=0,
+                x_max=10,
+                x_err_min=0,
+                x_err_max=10,
+                transfer=XShiftNegLogPlus(),
+                transfer_params=None,
+            )
+
+    def test_transfer_params_wrong_length_raises(self):
+        with pytest.raises(ValueError, match="same length"):
+            FlowVI(
+                x_min=0,
+                x_max=10,
+                x_err_min=0,
+                x_err_max=10,
+                transfer=NegLogPlus(),
+                transfer_params=[1, 2, 3],
+            )
+
+    def test_check_fit_raises(self):
+        flow_vi = FlowVI(x_min=0, x_max=10, x_err_min=0, x_err_max=10)
+        with pytest.raises(ValueError, match="not fitted"):
+            flow_vi.check_fit()
+        del flow_vi
+
+    def test_save_without_transfer(self, obs_data):
+        x_obs, x_err, _, _ = obs_data
+        flow_vi = FlowVI(
+            x_min=0, x_max=float(x_obs.max()), x_err_min=0, x_err_max=float(x_err.max()) * 1.2
+        )
+        flow_vi.fit(x_obs, x_err, n_pre=5, n_train=5, n_node=5, early_stop=False, seed=0)
+        flow_vi.save("test_flowvi_notransfer")
+        loaded = FlowVI.load("test_flowvi_notransfer")
+        assert loaded.transfer is None
+        assert loaded.flow is not None
+        shutil.rmtree("test_flowvi_notransfer")
+
+    def test_ks_test_m_warning(self, session_flows, obs_data, capsys):
+        xflow, _ = session_flows
+        x_obs, _, _, _ = obs_data
+        np.random.seed(0)
+        _D, _p = xflow.ks_test(x_obs, x_obs, N=100, M=10**6)
+        assert "Warning" in capsys.readouterr().out
+
+    def test_sample_with_explicit_ranges(self, session_flows):
+        xflow, _ = session_flows
+        out = xflow.sample(
+            100,
+            x_min=xflow.x_min,
+            x_max=xflow.x_max,
+            x_err_min=xflow.x_err_min,
+            x_err_max=xflow.x_err_max,
+        )
+        x_gen, x_err_gen, x_obs_gen = out
+        assert np.asarray(x_obs_gen).shape == (100,)
+        del x_gen, x_err_gen

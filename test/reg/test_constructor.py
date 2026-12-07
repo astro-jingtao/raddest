@@ -1,12 +1,15 @@
 import jax.numpy as jnp
 from jax.scipy.stats import norm
-from ndtest.ksnd import ks2d2s
+from ndtest.ksnd import avgmaxdist, ks2d2s
 import numpy as np
 import pytest
 
 from raddest.reg.constructor import (
+    _ks_analytic_p,
+    _ks_numerator,
     construct_generator_cond,
     construct_ks_compare,
+    construct_ks_compare_jax,
     construct_likelihood,
     construct_linear_step,
     construct_linear_student_t_step,
@@ -15,11 +18,17 @@ from raddest.reg.constructor import (
     construct_saturated_linear_step,
     construct_trainer,
     flat_piecewise_params,
+    ks2d2s_permutation,
+    ks2d2s_permutation_jax,
     parse_piecewise_params,
     piecewise_linear_step_factory,
+    project_to_hyperplane,
 )
 from raddest.reg.energy import construct_energy_compare
-from raddest.reg.func_jax import saturated_linear_smooth_jax as func_jax_saturated
+from raddest.reg.func_jax import (
+    linear_scatter_jax,
+    saturated_linear_smooth_jax as func_jax_saturated,
+)
 from raddest.reg.mock import loglinear_scatter
 
 
@@ -360,3 +369,274 @@ class TestPiecewiseStepBEqDefault:
         # b_eq defaults to zeros, so the projection enforces k1 + k2 = 0
         np.testing.assert_allclose(float(params_new[2] + params_new[3]), 0.0, rtol=1e-5, atol=1e-6)
         assert float(params_new[0]) == pytest.approx(0.0, abs=1e-6)
+
+
+# the projection solves the normal equations in the input dtype: in float32
+# a 2x2 system of condition number ~600 leaves a residual of about 1e-5
+# on the constraint, so the checks carry atol=1e-4 (the module used to
+# switch jax to 64-bit mode, which hid this)
+
+
+class TestProjectToHyperplane:
+    def test_valid_projection(self):
+        # Test with a valid projection
+        y = jnp.array([1.0, 2.0, 3.0])
+        A = jnp.array([[1.0, 1.0, 1.0]])
+        b = jnp.array([5.0])
+        projection = project_to_hyperplane(y, A, b)
+        assert jnp.allclose(A.dot(projection), b, atol=1e-4)
+
+        # Test with a more complex scenario
+        y = jnp.array([4.0, 5.0, 6.0])
+        A = jnp.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+        b = jnp.array([7.0, 8.0])
+        projection = project_to_hyperplane(y, A, b)
+        assert jnp.allclose(A.dot(projection), b, atol=1e-4)
+
+        # Test with a 2D hyperplane
+        y = jnp.array([1.0, 1.0])
+        A = jnp.array([[1.0, 1.0]])
+        b = jnp.array([1.0])
+        projection = project_to_hyperplane(y, A, b)
+        assert jnp.allclose(A.dot(projection), b, atol=1e-4)
+
+        # Test with a different A matrix
+        y = jnp.array([1.0, 2.0])
+        A = jnp.array([[1.0, 0.0], [0.0, 1.0]])
+        b = jnp.array([1.0, 1.0])
+        projection = project_to_hyperplane(y, A, b)
+        assert jnp.allclose(A.dot(projection), b, atol=1e-4)
+
+    def test_projection_onto_same_point(self):
+        # Test when the point is already on the hyperplane
+        y = jnp.array([1.0, 2.0, 2.0])
+        A = jnp.array([[1.0, 1.0, 1.0]])
+        b = jnp.array([5.0])
+        projection = project_to_hyperplane(y, A, b)
+        assert jnp.allclose(projection, y)
+
+    def test_b_is_zero(self):
+        # Test when b is zero
+        y = jnp.array([1.0, 2.0, 3.0])
+        A = jnp.array([[1.0, 1.0, 1.0]])
+        b = jnp.array([0.0])
+        projection = project_to_hyperplane(y, A, b)
+        assert jnp.allclose(A.dot(projection), b, atol=1e-4)
+
+    def test_A_is_identity(self):
+        # Test when A is the identity matrix
+        y = jnp.array([1.0, 2.0, 3.0])
+        A = jnp.eye(3)
+        b = jnp.array([1.0, 2.0, 3.0])
+        projection = project_to_hyperplane(y, A, b)
+        assert jnp.allclose(A.dot(projection), b, atol=1e-4)
+
+
+class TestKs2d2sPermutation:
+    @staticmethod
+    def _samples(seed=0) -> tuple[np.ndarray, ...]:
+        rng = np.random.default_rng(seed)
+        x1, y1 = rng.uniform(size=(2, 120))
+        x2, y2 = rng.uniform(size=(2, 200))
+        return x1, y1, x2, y2
+
+    def test_statistic_is_ndtest_s_and_p_is_on_the_permutation_grid(self):
+        x1, y1, x2, y2 = self._samples()
+        D_ref, _ = ks2d2s(x1, y1, x2, y2)
+        D, p = ks2d2s_permutation(x1, y1, x2, y2, permutations=40, rng=np.random.default_rng(1))
+        assert D_ref == D
+        assert np.isclose(p * 41, round(p * 41))
+        assert 1 / 41 <= p <= 1
+
+    def test_identical_samples_give_p_one_and_a_far_shift_the_floor(self):
+        x1, y1, x2, y2 = self._samples()
+        _, p = ks2d2s_permutation(x1, y1, x1, y1, permutations=20, rng=np.random.default_rng(0))
+        assert p == 1.0
+        _, p = ks2d2s_permutation(x1, y1, x2 + 5, y2, permutations=20, rng=np.random.default_rng(0))
+        assert p == 1 / 21
+
+    def test_reproducible_under_the_rng(self):
+        x1, y1, x2, y2 = self._samples()
+        a = ks2d2s_permutation(x1, y1, x2, y2, permutations=30, rng=np.random.default_rng(7))
+        b = ks2d2s_permutation(x1, y1, x2, y2, permutations=30, rng=np.random.default_rng(7))
+        assert a == b
+        _, p = ks2d2s_permutation(x1, y1, x2, y2, permutations=30)
+        assert np.isclose(p * 31, round(p * 31))
+
+    def test_compare_closure_permutation_route_follows_the_seed(self):
+        def scatter(x, params, rng=None):
+            eps = (
+                rng.standard_normal(x.shape) if rng is not None else np.random.normal(size=x.shape)
+            )
+            return params[0] * x + params[1] * eps
+
+        generator_cond = construct_generator_cond(scatter)
+        x_gen = np.linspace(1, 2, 80)
+        y_kdt = np.linspace(0, 5, 200)
+        kw = {"x_obs": np.linspace(1, 2, 60), "y_obs": np.linspace(1, 3, 60)}
+        compare = construct_ks_compare(
+            generator_cond,
+            x_gen,
+            x_gen,
+            y_kdt,
+            np.full(200, 0.1),
+            y_min=0,
+            y_max=5,
+            permutations=25,
+            **kw,
+        )
+        a = compare(1.0, 0.1, seed=3)
+        b = compare(1.0, 0.1, seed=3)
+        assert a == b
+        assert np.isclose(a[1] * 26, round(a[1] * 26))
+        # the default route is the analytic p-value, off that grid
+        analytic = construct_ks_compare(
+            generator_cond, x_gen, x_gen, y_kdt, np.full(200, 0.1), y_min=0, y_max=5, **kw
+        )(1.0, 0.1, seed=3)
+        assert not np.isclose(analytic[1] * 26, round(analytic[1] * 26))
+        assert analytic[0] == a[0]
+
+
+class TestKs2d2sPermutationJax:
+    @staticmethod
+    def _samples(seed=0, tie=False) -> tuple[np.ndarray, ...]:
+        rng = np.random.default_rng(seed)
+        x1, y1 = rng.uniform(size=(2, 120))
+        x2, y2 = rng.uniform(size=(2, 200))
+        if tie:
+            y1, y2 = np.round(y1, 1), np.round(y2, 1)
+            x1, x2 = np.clip(x1, 0.05, 0.95), np.clip(x2, 0.05, 0.95)
+        return x1, y1, x2, y2
+
+    @pytest.mark.parametrize("tie", [False, True])
+    def test_statistic_is_ndtest_s(self, tie):
+        x1, y1, x2, y2 = self._samples(tie=tie)
+        D_ref, _ = ks2d2s(x1, y1, x2, y2)
+        D, p = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=40, seed=1)
+        assert pytest.approx(D_ref, rel=1e-6) == D
+        assert np.isclose(p * 41, round(p * 41))
+        assert 1 / 41 <= p <= 1
+
+    def test_same_relabellings_count_the_same_as_the_numpy_route(self):
+        x1, y1, x2, y2 = self._samples(tie=True)
+        x, y = np.concatenate([x1, x2]), np.concatenate([y1, y2])
+        n, n1 = x.size, x1.size
+        P = 60
+        perms = np.stack([np.random.default_rng(3).permutation(n) for _ in range(P)])
+        # the first n1 entries of each permutation are the first sample
+        masks = np.zeros((P, n))
+        masks[np.arange(P)[:, None], perms[:, :n1]] = 1.0
+        labels = np.concatenate([np.concatenate([np.ones(n1), np.zeros(n - n1)])[None], masks])
+        num = np.asarray(_ks_numerator(x, y, labels)).astype(float)
+        D_ref = avgmaxdist(x1, y1, x2, y2)
+        D_perm = np.array([avgmaxdist(x[p[:n1]], y[p[:n1]], x[p[n1:]], y[p[n1:]]) for p in perms])
+        # the numerators are whole numbers and the statistic is ndtest's
+        assert np.all(num == np.round(num))
+        np.testing.assert_allclose(
+            num / (n1 * (n - n1)), np.concatenate([[D_ref], D_perm]), rtol=1e-12
+        )
+        # both routes compare whole numerators, so an exact tie with the
+        # observed statistic (which tied coordinates produce) counts in both
+        assert np.sum(num[1:] >= num[0]) == np.sum(
+            np.round(D_perm * 2 * n1 * (n - n1)) >= round(D_ref * 2 * n1 * (n - n1))
+        )
+
+        class Perm:
+            def __init__(self, perms) -> None:
+                self.perms, self.i = perms, 0
+
+            def permutation(self, n) -> np.ndarray:
+                self.i += 1
+                return self.perms[self.i - 1]
+
+        _, p = ks2d2s_permutation(x1, y1, x2, y2, permutations=P, rng=Perm(perms))
+        assert p == (1 + np.sum(num[1:] >= num[0])) / (1 + P)
+
+    def test_identical_samples_give_p_one_and_a_far_shift_the_floor(self):
+        x1, y1, x2, y2 = self._samples()
+        _, p = ks2d2s_permutation_jax(x1, y1, x1, y1, permutations=20, seed=0)
+        assert p == 1.0
+        _, p = ks2d2s_permutation_jax(x1 + 5, y1, x2, y2, permutations=20, seed=0)
+        assert p == 1 / 21
+
+    def test_reproducible_under_the_seed(self):
+        x1, y1, x2, y2 = self._samples()
+        a = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30, seed=7)
+        b = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30, seed=7)
+        assert a == b
+        other = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30, seed=8)
+        assert other[0] == a[0]
+        assert other[1] != a[1] or a[1] == 1.0
+        _, p = ks2d2s_permutation_jax(x1, y1, x2, y2, permutations=30)
+        assert np.isclose(p * 31, round(p * 31))
+
+    def test_analytic_p_matches_ndtest(self):
+        for seed in range(3):
+            x1, y1, x2, y2 = self._samples(seed=seed)
+            D_ref, p_ref = ks2d2s(x1, y1, x2, y2)
+            p = _ks_analytic_p(
+                jnp.asarray(D_ref),
+                jnp.asarray(x1, jnp.float32),
+                jnp.asarray(y1, jnp.float32),
+                jnp.asarray(x2, jnp.float32),
+                jnp.asarray(y2, jnp.float32),
+            )
+            assert float(p) == pytest.approx(p_ref, rel=1e-5)
+
+
+class TestConstructKsCompareJax:
+    def _batch(self, **kw):
+        x_gen = np.linspace(1, 2, 80)
+        y_kdt = np.linspace(0, 5, 200)
+        return construct_ks_compare_jax(
+            linear_scatter_jax,
+            np.linspace(1, 2, 60),
+            np.linspace(1, 3, 60),
+            x_gen,
+            x_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=np.full(200, 0.1),
+            y_min=0,
+            y_max=5,
+            seed=3,
+            **kw,
+        )
+
+    def test_permutation_route(self):
+        out = self._batch(permutations=20)(np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]]))
+        assert out.shape == (2, 2)
+        assert np.all(out[:, 0] >= 0)
+        assert np.allclose(out[:, 1] * 21, np.round(out[:, 1] * 21))
+        assert np.all(out[:, 1] >= 1 / 21)
+        np.testing.assert_array_equal(
+            out, self._batch(permutations=20)(np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]]))
+        )
+
+    def test_analytic_route_is_the_default(self):
+        out = self._batch()(np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]]))
+        assert out.shape == (2, 2)
+        assert np.all((out[:, 1] >= 0) & (out[:, 1] <= 1))
+        with pytest.raises(ValueError, match="2D"):
+            self._batch()(np.array([1.0, 0.1, 0.3]))
+
+
+class TestPiecewiseParams:
+    @pytest.mark.parametrize(
+        ("params", "flatted_params"),
+        [
+            ((0, 1, (2, 2), ()), (0, 1, 2, 2)),
+            ((1, 2, (3, 4, -2), (5,)), (1, 2, 3, 4, -2, 5)),
+        ],
+    )
+    def test_flat_piecewise_params(self, params, flatted_params):
+        assert flat_piecewise_params(*params) == flatted_params
+
+    @pytest.mark.parametrize(
+        ("n_piece", "params", "parsed_params"),
+        [
+            (2, (0, 1, 2, 2), (0, 1, (2, 2), ())),
+            (3, (1, 2, 3, 4, -2, 5), (1, 2, (3, 4, -2), (5,))),
+        ],
+    )
+    def test_parse_piecewise_params(self, n_piece, params, parsed_params):
+        assert parse_piecewise_params(n_piece, params) == parsed_params

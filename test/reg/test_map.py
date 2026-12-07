@@ -7,10 +7,11 @@ import pytest
 
 from raddest.api.flowvi import FlowVI
 from raddest.reg.map import get_w_add_lognorm, get_xyw_trans, kde_pdf_batch
-from raddest.tools import transform_data
 from raddest.transfer import NegLogPlus
 
 RANGES = ([0.5, 3.5], [0.0, 0.4], [1.0, 100.0], [0.0, 10.0])
+
+
 RANGES_KW = {
     "x_range": RANGES[0],
     "x_err_range": RANGES[1],
@@ -246,14 +247,6 @@ def test_get_w_add_lognorm():
         jnp.array([5.0, 5.0]), y_ext, jnp.array([0.1, 0.1]), jnp.array([0.1, 0.1])
     )
     np.testing.assert_allclose(w, 1 / np.array([1.0, 10.0]) / np.log(10))
-
-
-def test_transform_data_none_passthrough():
-    x = jnp.array([1.0, 2.0])
-    x_err = jnp.array([0.1, 0.1])
-    u, v = transform_data(x, x_err, None, None)
-    assert u is x
-    assert v is x_err
 
 
 class TestGetXYWTransMixed:

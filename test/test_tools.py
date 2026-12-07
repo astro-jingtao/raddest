@@ -211,3 +211,11 @@ class TestQmcSeeds:
         c2 = get_ext_w_2d_qmc(x_obs, y_obs, x_err, y_err, 8, seed=2)
         np.testing.assert_array_equal(np.asarray(a2[0]), np.asarray(b2[0]))
         assert not np.array_equal(np.asarray(a2[1]), np.asarray(c2[1]))
+
+
+def test_transform_data_none_passthrough():
+    x = jnp.array([1.0, 2.0])
+    x_err = jnp.array([0.1, 0.1])
+    u, v = transform_data(x, x_err, None, None)
+    assert u is x
+    assert v is x_err
