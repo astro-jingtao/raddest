@@ -4,7 +4,7 @@ The JAX-based Python implementation of the raddest (Regression for Astronomical 
 
 ## Installation
 
-`raddest` needs Python 3.9 or newer (`python<3.9` is not supported, `optax` requires it). Create an environment, install JAX for your hardware following [its instructions](https://jax.readthedocs.io/en/latest/installation.html) (the GPU version is recommended), then install `raddest`:
+`raddest` needs Python 3.9 or newer (`python<3.9` is not supported, `optax` requires it). Create an environment, install JAX (0.4.27 or newer) for your hardware following [its instructions](https://jax.readthedocs.io/en/latest/installation.html) (the GPU version is recommended), then install `raddest`:
 
 ```bash
 conda create -n raddest python=3.9 ipykernel

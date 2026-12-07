@@ -20,6 +20,7 @@ setup(
         "statsmodels",
         "emcee",
         "matplotlib",
+        "jax>=0.4.27",
     ],
     include_package_data=True,
     package_data={
