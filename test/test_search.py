@@ -510,9 +510,11 @@ class TestResolveNPoints:
 class TestZoomInSearchQmc:
     def test_every_round_is_a_point_set_of_the_round_s_box(self):
         boxes = [BOX]
+        seen_cells = []
         searched = []
 
         def recording_gen(res_arr, **kwargs):
+            seen_cells.append(np.array(kwargs["d_cell"]))
             box = gen_new_box_mean_std(res_arr, **kwargs)
             boxes.append([(low, high) for low, high in box])
             return box
@@ -548,6 +550,10 @@ class TestZoomInSearchQmc:
         first_width = max(high - low for low, high in boxes[0])
         last_width = max(high - low for low, high in boxes[-1])
         assert last_width < first_width
+        # every call is told one cell of the round just evaluated: with 64
+        # points a power of two, that round's box width over 64 on each axis
+        for seen, box in zip(seen_cells, boxes):
+            np.testing.assert_allclose(seen, [(high - low) / 64 for low, high in box])
 
     def test_the_refinement_is_a_point_set_of_the_refine_box(self):
         boxes = []
@@ -601,21 +607,53 @@ class TestGenNewBox:
 
     def test_mean_std_scalars_and_lists(self):
         res_arr = self._res_arr()
-        box_s = gen_new_box_mean_std(res_arr, n_par=3, w_index=5)
+        box_s = gen_new_box_mean_std(res_arr, n_par=3, w_index=5, d_cell=[0.1, 0.2, 0.05])
         box_l = gen_new_box_mean_std(
             res_arr,
             n_par=3,
             w_index=5,
+            d_cell=[0.1, 0.2, 0.05],
             n_sigma=[2, 2, 2],
+            n_cell=[1, 1, 1],
             d_par_min=[0.2, 0.2, 0.2],
             range_par=[[-5, 5], [-5, 5], [-5, 5]],
         )
         np.testing.assert_allclose(box_s, box_l)
-        # the box is the weighted mean +/- max(d_par_min, n_sigma * std)
+        # the box is the weighted mean +/- max(n_cell * cell + d_par_min, n_sigma * std)
         mean, std = get_weighted_res(res_arr[:, :3].T, res_arr[:, 5])
         for j, (low, high) in enumerate(box_s):
-            assert low == pytest.approx(mean[j] - max(0.2, 2 * std[j]))
-            assert high == pytest.approx(mean[j] + max(0.2, 2 * std[j]))
+            floor = [0.1, 0.2, 0.05][j] + 0.2
+            assert low == pytest.approx(mean[j] - max(floor, 2 * std[j]))
+            assert high == pytest.approx(mean[j] + max(floor, 2 * std[j]))
+
+    def test_collapsed_weights_regenerate_a_box_of_n_cells(self):
+        # every p-value but one underflows to zero: the weighted std is 0,
+        # and the next box spans n_cell cells of the current grid around the
+        # surviving point, plus d_par_min — never the +-0.02 that the old
+        # absolute std floor gave, nor a box locked on the point
+        k_axis = np.linspace(1.0, 2.0, 11)
+        b_axis = np.linspace(0.0, 1.0, 11)
+        c_axis = np.linspace(0.0, 0.5, 6)
+        res_arr = np.array([[a, b, c, 1.0, 0.0] for a in k_axis for b in b_axis for c in c_axis])
+        survivor = np.array([1.4, 0.6, 0.2])
+        res_arr[np.argmin(np.abs(res_arr[:, :3] - survivor).sum(axis=1)), 4] = 1.0
+        d_cell = np.array([0.1, 0.1, 0.1])
+        box = gen_new_box_mean_std(res_arr, n_par=3, w_index=4, d_cell=d_cell, d_par_min=0.0)
+        for (low, high), centre in zip(box, survivor):
+            assert low == pytest.approx(centre - 0.1)
+            assert high == pytest.approx(centre + 0.1)
+        box2 = gen_new_box_mean_std(
+            res_arr, n_par=3, w_index=4, d_cell=d_cell, d_par_min=0.0, n_cell=2
+        )
+        for (low, high), centre in zip(box2, survivor):
+            assert low == pytest.approx(centre - 0.2)
+            assert high == pytest.approx(centre + 0.2)
+        # without the cell term the collapsed box has no width at all
+        box0 = gen_new_box_mean_std(
+            res_arr, n_par=3, w_index=4, d_cell=d_cell, d_par_min=0.0, n_cell=0
+        )
+        for low, high in box0:
+            assert low == high
 
     def test_the_grid_laid_on_the_box(self):
         box = [(1.0, 3.0), (0.0, 1.0), (0.5, 0.6)]
@@ -626,13 +664,15 @@ class TestGenNewBox:
 
     def test_quantile_scalars_and_lists(self):
         res_arr = self._res_arr()
-        box_s = gen_new_box_quantile(res_arr, n_par=3, w_index=5)
+        box_s = gen_new_box_quantile(res_arr, n_par=3, w_index=5, d_cell=[0.1, 0.2, 0.05])
         box_l = gen_new_box_quantile(
             res_arr,
             n_par=3,
             w_index=5,
+            d_cell=[0.1, 0.2, 0.05],
             q_low=[0.16, 0.16, 0.16],
             q_up=[0.84, 0.84, 0.84],
+            n_cell=[1, 1, 1],
             d_par_min=[0.2, 0.2, 0.2],
             range_par=[[-5, 5], [-5, 5], [-5, 5]],
         )
@@ -645,7 +685,11 @@ class TestGenNewBox:
     def test_range_clips_the_box(self):
         res_arr = self._res_arr()
         box = gen_new_box_mean_std(
-            res_arr, n_par=3, w_index=5, range_par=[[1.95, 5], [0, 5], [0, 5]]
+            res_arr,
+            n_par=3,
+            w_index=5,
+            d_cell=[0.1, 0.1, 0.1],
+            range_par=[[1.95, 5], [0, 5], [0, 5]],
         )
         assert box[0][0] == pytest.approx(1.95)
         assert box[0][1] > 1.95
@@ -668,11 +712,13 @@ class TestWeightedRes:
         assert mean[1] == pytest.approx(3.5)
         assert (std >= 0).all()
 
-    def test_std_floor(self):
+    def test_no_floor(self):
+        # the weighted std is what it is: zero for a degenerate axis (the
+        # zoom-in's floor is the generator's, relative to the current cells)
         xs = np.array([[1.0, 1.0], [1.0, 1.0]])
         w = np.array([1.0, 1.0])
-        _mean, std = get_weighted_res(xs, w, std_min=0.5)
-        assert std[0] == pytest.approx(0.5)
+        _mean, std = get_weighted_res(xs, w)
+        assert std[0] == pytest.approx(0.0)
 
 
 class TestQuantile:

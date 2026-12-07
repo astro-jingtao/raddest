@@ -33,15 +33,14 @@ SEARCH_METHODS = ("grid", "qmc")
 def get_weighted_res(
     xs: ArrayLike,
     w: ArrayLike,
-    std_min: float = 0.01,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Weighted per-parameter mean and std (std floored at std_min)."""
+    """Weighted per-parameter mean and std."""
     _mean = []
     _std = []
     for x in xs:
         w_x = DescrStatsW(x, weights=w)
         _mean.append(w_x.mean)
-        _std.append(max(w_x.std, std_min))
+        _std.append(w_x.std)
     return np.array(_mean), np.array(_std)
 
 
@@ -285,6 +284,17 @@ def _first_params(params: list, method: str) -> list | np.ndarray:
     return _as_grid(params) if method == "grid" else _as_box(params)
 
 
+def _cell_widths(params: list, method: str, n_points: int | None) -> np.ndarray:
+    """The width of one cell of a parameter set along each axis: the spacing
+    of a grid's axis, or the box's width over the point count of a point set
+    (at a power of two, the width of the equal bin that holds one point)."""
+    if method == "grid":
+        return np.array(
+            [(axis[-1] - axis[0]) / (axis.size - 1) if axis.size > 1 else 0.0 for axis in params]
+        )
+    return np.array([(high - low) / n_points for low, high in params])
+
+
 def _next_params(
     res_arr: np.ndarray,
     gen_new_box: Callable,
@@ -293,10 +303,12 @@ def _next_params(
     n_grid: int | list,
     n_par: int,
     w_index: int,
+    d_cell: np.ndarray,
 ) -> list | np.ndarray:
     """The next round's parameter set: the box ``gen_new_box`` reads off the
-    last round, as the axes laid on it (the grid) or as the box itself."""
-    box = _as_box(gen_new_box(res_arr, n_par=n_par, w_index=w_index))
+    last round — told the width of one cell of that round per axis — as the
+    axes laid on it (the grid) or as the box itself."""
+    box = _as_box(gen_new_box(res_arr, n_par=n_par, w_index=w_index, d_cell=d_cell))
     return box_to_grid(box, n_grid) if method == "grid" else box
 
 
@@ -356,9 +368,12 @@ def zoom_in_search(
     the first round in the search's own form: the axes of the grid, or the
     box — one ``(low, high)`` pair per parameter — of the point set.
 
-    After every round ``gen_new_box(res_arr, n_par=..., w_index=...)`` returns
-    the next region as a box, whatever the method; the grid is laid on it
-    with ``n_grid`` values per axis (one count, or one per parameter). With
+    After every round ``gen_new_box(res_arr, n_par=..., w_index=...,
+    d_cell=...)`` returns the next region as a box, whatever the method —
+    ``d_cell`` is the width of one cell of the round just evaluated, per axis,
+    which lets a generator floor its box at a resolution it knows; the grid
+    is laid on the box with ``n_grid`` values per axis (one count, or one per
+    parameter). With
     ``refine`` the loop ends with one more search on the box that
     ``gen_new_box_refine`` (by default ``gen_new_box``) reads off the last
     round, with ``n_grid_refine`` values per axis on the grid and the same
@@ -395,8 +410,15 @@ def zoom_in_search(
     settled = False
 
     for i in range(max_i):
+        d_cell = _cell_widths(params, method, n_points)
         params = _next_params(
-            res_arr, gen_new_box, method=method, n_grid=n_grid, n_par=n_par, w_index=w_index
+            res_arr,
+            gen_new_box,
+            method=method,
+            n_grid=n_grid,
+            n_par=n_par,
+            w_index=w_index,
+            d_cell=d_cell,
         )
         res_arr = search(
             func,
@@ -435,6 +457,7 @@ def zoom_in_search(
         print(f"settled: the center moved within {stop_sigma} se for {stop_patience} rounds")
 
     if refine:
+        d_cell = _cell_widths(params, method, n_points)
         params = _next_params(
             res_arr,
             gen_new_box_refine or gen_new_box,
@@ -442,6 +465,7 @@ def zoom_in_search(
             n_grid=n_grid_refine,
             n_par=n_par,
             w_index=w_index,
+            d_cell=d_cell,
         )
         res_arr = search(
             func, params, parser, num_process=num_process, batch_func=batch_func, seed=refine_seed
@@ -478,26 +502,49 @@ def clip_box(
     return low, high
 
 
+def _half_width_floor(
+    n_cell: int | float | list,
+    d_cell: np.ndarray,
+    d_par_min: float | list,
+    n_par: int,
+) -> np.ndarray:
+    """The resolution-relative floor of a box's half-width per parameter:
+    ``n_cell`` cells of the current round plus ``d_par_min``. The cell term
+    keeps the next box spanning at least ``n_cell`` cells on each side of the
+    center however narrow the weighted std has become — weights collapsed
+    onto one point (std zero) regenerate a box that still contains the
+    optimum, at most one cell away — and shrinks with the zoom, where an
+    absolute floor alone either pins the box or, set to zero, locks the zoom
+    on the collapsed point."""
+    n_cell = np.asarray(_per_parameter(n_cell, n_par), dtype=float)
+    d_par_min = np.asarray(_per_parameter(d_par_min, n_par), dtype=float)
+    return n_cell * np.asarray(d_cell, dtype=float) + d_par_min
+
+
 def gen_new_box_mean_std(
     res_arr: np.ndarray,
     *,
     n_par: int,
     w_index: int,
+    d_cell: ArrayLike,
     n_sigma: int | float | list = 2,
+    n_cell: int | float | list = 1,
     d_par_min: float | list = 0.2,
     range_par: list | None = None,
 ) -> list[tuple[float, float]]:
-    """The next box per parameter: weighted mean +/- n_sigma*std (at least
-    d_par_min), clipped to range_par; scalars broadcast to per-parameter
-    lists."""
+    """The next box per parameter: the weighted mean +/- n_sigma*std, the
+    half-width at least ``n_cell`` cells of the current round plus
+    d_par_min (:func:`_half_width_floor`), clipped to range_par; ``d_cell``
+    is the width of one cell of the current round per parameter (what
+    :func:`zoom_in_search` passes); scalars broadcast to per-parameter lists."""
     res_mean, res_std = get_weighted_res(res_arr[:, :n_par].T, res_arr[:, w_index])
-    n_sigma = _per_parameter(n_sigma, n_par)
-    d_par_min = _per_parameter(d_par_min, n_par)
+    n_sigma = np.asarray(_per_parameter(n_sigma, n_par), dtype=float)
+    floor = _half_width_floor(n_cell, d_cell, d_par_min, n_par)
     range_par = _range_par(range_par, n_par)
 
     new_box = []
     for i in range(n_par):
-        d_this_par = max(d_par_min[i], n_sigma[i] * res_std[i])
+        d_this_par = max(floor[i], n_sigma[i] * res_std[i])
         new_box.append(clip_box(res_mean[i] - d_this_par, res_mean[i] + d_this_par, range_par[i]))
 
     return new_box
@@ -508,17 +555,21 @@ def gen_new_box_quantile(
     *,
     n_par: int,
     w_index: int,
+    d_cell: ArrayLike,
     q_low: float | list = 0.16,
     q_up: float | list = 0.84,
+    n_cell: int | float | list = 1,
     d_par_min: float | list = 0.2,
     range_par: list | None = None,
 ) -> list[tuple[float, float]]:
     """The next box per parameter around the weighted median, spanning the
-    [q_low, q_up] weighted quantiles (at least d_par_min on each side),
-    clipped to range_par; scalars broadcast to per-parameter lists."""
+    [q_low, q_up] weighted quantiles, each side at least ``n_cell`` cells of
+    the current round plus d_par_min (:func:`_half_width_floor`), clipped to
+    range_par; ``d_cell`` as in :func:`gen_new_box_mean_std`; scalars
+    broadcast to per-parameter lists."""
     q_low = _per_parameter(q_low, n_par)
     q_up = _per_parameter(q_up, n_par)
-    d_par_min = _per_parameter(d_par_min, n_par)
+    floor = _half_width_floor(n_cell, d_cell, d_par_min, n_par)
     range_par = _range_par(range_par, n_par)
 
     new_box = []
@@ -526,8 +577,8 @@ def gen_new_box_quantile(
         q_low_value, med, q_up_value = quantile(
             res_arr[:, i], [q_low[i], 0.5, q_up[i]], weights=res_arr[:, w_index]
         )
-        d_low = max(d_par_min[i], med - q_low_value)
-        d_up = max(d_par_min[i], q_up_value - med)
+        d_low = max(floor[i], med - q_low_value)
+        d_up = max(floor[i], q_up_value - med)
         new_box.append(clip_box(med - d_low, med + d_up, range_par[i]))
 
     return new_box

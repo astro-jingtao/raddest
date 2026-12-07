@@ -51,6 +51,7 @@ class TestRegressorGridInit:
             ),
             n_par=3,
             w_index=4,
+            d_cell=[0.25, 0.125, 0.01875],
         )
         assert len(res) == 3
         for low, high in res:
