@@ -531,10 +531,10 @@ class RegressorBase:
         generated from `params` and the observed data. N data points are
         generated, and M observed data points are selected for each iteration.
         Two-tailed by default: besides the statistic and the p-value, each
-        iteration returns the overfit flag (the synthetic sample is closer to
-        the observed sample than random splits are, at level `alpha`), which
-        parameters fitted to this very data with the energy distance itself
-        raise; the grid fitters' weights stay one-tailed.
+        iteration returns the overfit flag — a small p-value is a misfit when
+        it is False and overfitting when it is True (the synthetic sample is
+        closer to the observed sample than random splits are, at level
+        `alpha`); the grid fitters' weights stay one-tailed.
 
         Parameters
         ----------
