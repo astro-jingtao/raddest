@@ -1,5 +1,6 @@
-"""Fitter classes: likelihood-based (ML) and grid-search (KS / energy)
-regressors for the flow-based (x, y) regression models.
+"""Fitter classes: likelihood-based (ML), grid-or-point-set search (KS /
+energy) and energy-gradient regressors for the flow-based (x, y) regression
+models.
 
 The package is layered by role: :mod:`.base` holds :class:`RegressorBase` and
 the shared records and checks, :mod:`.ml`, :mod:`.grid`, and :mod:`.grad` the
@@ -10,8 +11,8 @@ model family to a strategy. Every public class is importable from here.
 from raddest.api.fitter.base import (
     CHECK_MODES,
     BootstrapResult,
+    ConfidenceSet,
     EnergyFitRecord,
-    GridConfidenceSet,
     MLFitRecord,
     RegressorBase,
 )
@@ -34,8 +35,8 @@ from raddest.api.fitter.models import (
 __all__ = [
     "CHECK_MODES",
     "BootstrapResult",
+    "ConfidenceSet",
     "EnergyFitRecord",
-    "GridConfidenceSet",
     "LinearKS",
     "LinearML",
     "LogLinearEnergyGrad",

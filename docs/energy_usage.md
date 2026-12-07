@@ -2,9 +2,9 @@
 
 Two optimizers use the two-sample energy distance as the distribution-distance criterion: a grid search weighted by energy-test p-values (`LogLinearEnergyPT`) and a gradient descent on the distance itself (`LogLinearEnergyGrad`). This guide is their reference. [usage.md](usage.md) is the entry point, [ks_usage.md](ks_usage.md) the KS grid's guide, [test_inversion.md](test_inversion.md) the confidence sets, and [energy_theory.md](energy_theory.md) the derivations. `example/fit_loglinear_energy.ipynb` runs both optimizers and both grid backends.
 
-## Grid search weighted by energy-test p-values
+## Search weighted by energy-test p-values
 
-Each grid point generates a synthetic sample, and the p-value of a two-sample energy test against the data weights the zoom-in grid (the zoom-in is the KS grid's, [ks_usage.md](ks_usage.md)).
+Each parameter point — of a grid, or of a quasi-random point set under `method='qmc'` — generates a synthetic sample, and the p-value of a two-sample energy test against the data weights the zoom-in search (the zoom-in is the KS family's, [ks_usage.md](ks_usage.md)).
 
 ```python
 from raddest.api.fitter import LogLinearEnergyPT
@@ -12,6 +12,8 @@ from raddest.api.fitter import LogLinearEnergyPT
 regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, backend="jax")
 params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=params_list, N=1000)
 ```
+
+`params_list` is the first round in the form of `method`: the axes of a grid, or the `(low, high)` bounds of a point set's box with `method="qmc", n_points=256` ([ks_usage.md](ks_usage.md)).
 
 ### The weight
 

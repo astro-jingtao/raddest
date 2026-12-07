@@ -21,7 +21,6 @@ from raddest.api.utils import (
     to_each_piece_params as _to_each_piece_params,
     to_each_piece_params_studentT as _to_each_piece_params_studentT,
 )
-from raddest.grid_search import parser_anylinear, print_mean_std_loglinear
 from raddest.reg.constructor import (
     construct_linear_step,
     construct_linear_student_t_step,
@@ -39,6 +38,7 @@ from raddest.reg.func_jax import (
 )
 from raddest.reg.map import get_w_add_lognorm
 from raddest.reg.mock import linear_scatter, loglinear_scatter, loglinear_scatter_student_t
+from raddest.search import parser_anylinear, print_mean_std_loglinear
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
@@ -444,7 +444,7 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
         self,
         xflow: FlowVI,
         yflow: FlowVI,
-        gen_new_grid: str | Callable = "mean_std",
+        gen_new_box: str | Callable = "mean_std",
         *,
         backend: str = "numpy",
         seed: int | np.random.Generator | None = None,
@@ -460,7 +460,7 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
             print_mean_std=print_mean_std_loglinear,
             func_x2y_jax=loglinear_scatter_jax,
             backend=backend,
-            gen_new_grid=gen_new_grid,
+            gen_new_box=gen_new_box,
             seed=seed,
         )
 
@@ -472,7 +472,7 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
         self,
         xflow: FlowVI,
         yflow: FlowVI,
-        gen_new_grid: str | Callable = "mean_std",
+        gen_new_box: str | Callable = "mean_std",
         *,
         backend: str = "numpy",
         seed: int | np.random.Generator | None = None,
@@ -488,7 +488,7 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
             print_mean_std=print_mean_std_loglinear,
             func_x2y_jax=linear_scatter_jax,
             backend=backend,
-            gen_new_grid=gen_new_grid,
+            gen_new_box=gen_new_box,
             seed=seed,
         )
 
@@ -511,7 +511,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
         chunk_size: int | None = None,
         chunk_iter: int | None = None,
         backend: str = "numpy",
-        gen_new_grid: str | Callable = "mean_std",
+        gen_new_box: str | Callable = "mean_std",
         seed: int | None = None,
         scale: ArrayLike | None = None,
         weight: str = DEFAULT_WEIGHT,
@@ -519,7 +519,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
     ) -> None:
         """Assembles the loglinear scatter pair with the energy strategy
         (``permutations``, ``chunk_size``/``chunk_iter``, ``backend``,
-        ``gen_new_grid``, ``seed``, ``scale``, ``weight`` and ``batch_size``
+        ``gen_new_box``, ``seed``, ``scale``, ``weight`` and ``batch_size``
         as in `RegressorEnergyPT`)."""
 
         super().__init__(
@@ -533,7 +533,7 @@ class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
             chunk_size=chunk_size,
             chunk_iter=chunk_iter,
             backend=backend,
-            gen_new_grid=gen_new_grid,
+            gen_new_box=gen_new_box,
             seed=seed,
             scale=scale,
             weight=weight,

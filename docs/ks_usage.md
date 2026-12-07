@@ -1,6 +1,6 @@
 # The KS grid: usage
 
-The KS grid regressors (`LogLinearKS`, `LinearKS`) estimate the parameters by zooming a grid of synthetic samples weighted by the p-value of a two-sample KS test against the data, and invert that test's permutation p-value for a joint confidence set. This guide covers what is specific to them: the weight, the zoom-in, the two backends, `ks_test`, and what the KS statistic does and does not see. The flows, the seeds and the confidence set are documented once in [usage.md](usage.md) and [test_inversion.md](test_inversion.md); the energy-distance counterpart of every statement here is in [energy_usage.md](energy_usage.md).
+The KS grid regressors (`LogLinearKS`, `LinearKS`) estimate the parameters by zooming a search of synthetic samples weighted by the p-value of a two-sample KS test against the data — a grid by default, a quasi-random point set on request — and invert that test's permutation p-value for a joint confidence set. This guide covers what is specific to them: the weight, the zoom-in, the two searches, the two backends, `ks_test`, and what the KS statistic does and does not see. The flows, the seeds and the confidence set are documented once in [usage.md](usage.md) and [test_inversion.md](test_inversion.md); the energy-distance counterpart of every statement here is in [energy_usage.md](energy_usage.md).
 
 ```python
 import numpy as np
@@ -21,7 +21,7 @@ params_list = [
 cs = regressor.confidence_set(x_obs, y_obs, params_list, alpha=0.05, N=1000, permutations=200)
 ```
 
-`res_arr` rows are `(k, b, sig, D, p)` — the grid point, its KS statistic and its p-value; `params_mean` / `params_std` are the p-weighted mean and width of the final grid, and `params_std` is a width, not a confidence interval ([test_inversion.md](test_inversion.md) is where intervals come from).
+`res_arr` rows are `(k, b, sig, D, p)` — the parameter point, its KS statistic and its p-value; `params_mean` / `params_std` are the p-weighted mean and width of the final round's points, and `params_std` is a width, not a confidence interval ([test_inversion.md](test_inversion.md) is where intervals come from).
 
 ## The weight: a ranking, not a test
 
@@ -29,11 +29,19 @@ The p-value that weights the grid is `ndtest`'s analytic approximation of the tw
 
 ## The zoom-in and its early stop
 
-Each round the grid is regenerated around the p-weighted mean of the previous one, with a half-width of `max(d_par_min, n_sigma * std)` per axis (`gen_new_grid_kwargs`; defaults `n_sigma = 2`, `d_par_min = 0.2`; the sigma axis never goes below 0). The zoom stops early once the grid has settled: for `stop_patience` (default 2) consecutive rounds, the weighted center of every parameter moved by less than `stop_sigma` (default 2) times its standard error under the grid's weights — the weighted std over the square root of the effective number of grid points, `(sum w)^2 / sum w^2` — or by less than `atol + rtol * |center|` where that is larger. The rule is stated in standard errors because every round draws fresh synthetic noise and the center wanders at that scale once the grid has stopped moving (1–6% per round on the mock), so a plain relative tolerance never fires. `early_stop=False` runs all `max_i` rounds (the default 10). On the example mock the zoom ends after 2–6 rounds, and the estimate differs from the full 10-round run by less than a third of the grid's width. The final dense grid (`refine=True`, 20 points per axis around the final zoom grid) is unaffected.
+Each round the searched region is regenerated around the p-weighted mean of the previous one, as a box with a half-width of `max(d_par_min, n_sigma * std)` per axis (`gen_new_box_kwargs`; defaults `n_sigma = 2`, `d_par_min = 0.2`; the sigma axis never goes below 0), and the grid is laid on it with `n_grid` values per axis (default 10; 20 in the refinement, `n_grid_refine`). The zoom stops early once the search has settled: for `stop_patience` (default 2) consecutive rounds, the weighted center of every parameter moved by less than `stop_sigma` (default 2) times its standard error under the grid's weights — the weighted std over the square root of the effective number of grid points, `(sum w)^2 / sum w^2` — or by less than `atol + rtol * |center|` where that is larger. The rule is stated in standard errors because every round draws fresh synthetic noise and the center wanders at that scale once the grid has stopped moving (1–6% per round on the mock), so a plain relative tolerance never fires. `early_stop=False` runs all `max_i` rounds (the default 10). On the example mock the zoom ends after 2–6 rounds, and the estimate differs from the full 10-round run by less than a third of the grid's width. The final dense grid (`refine=True`, 20 points per axis around the final zoom grid) is unaffected.
 
-## A point set instead of a grid: `n_points`
+## Two searches: a grid or a point set
 
-`fit(..., n_points=256)` searches quasi-random parameter points instead of a grid (`raddest.grid_search.qmc_search`, the counterpart of `grid_search`): every zoom-in round and the refinement evaluate `n_points` scrambled Sobol points of the round's box, where the grid evaluates the cartesian product of its axes. `params_list` then gives the initial box through the first and last value of each axis, the zoom's box rule is unchanged, and the `n` of the grid generators is unused. At a power of two every axis of the box is cut into `n_points` equal bins holding one point each, so each parameter takes `n_points` distinct, evenly spread values while the points cover the joint box uniformly; a grid reaches that many values per axis only at `n_points ** n_par` evaluations, so the point set is the route to a model with many parameters. The rows of `res_arr` are the points; `confidence_set` stays a grid.
+`method` names what every round evaluates, and nothing else decides it. `method='grid'` (the default) evaluates the cartesian product of one axis of values per parameter: the `params_list` above is a 7 × 7 ×5 grid, 245 points. `method='qmc'` with `n_points=256` evaluates 256 scrambled Sobol points of a box, given as one `(low, high)` pair per parameter:
+
+```python
+params_mean, params_std, res_arr = regressor.fit(
+    x_obs, y_obs, params_list=[(1.5, 2.5), (0.2, 0.8), (0.05, 0.2)], method="qmc", n_points=256
+)
+```
+
+Every zoom-in round and the refinement evaluate `n_points` points of the round's box; a count that is not a power of two is rounded up to one, with a printed notice. At a power of two each parameter takes `n_points` distinct, evenly spread values and the points cover the joint box uniformly. So one round costs 256 evaluations and resolves each of the three parameters as finely as a 256-value axis would, where a grid with 256 values on every axis would cost `256 ** 3`, about 16.8 million evaluations: the point set gives up the cartesian product (it never evaluates every combination) for a fine scan of each parameter at a cost that does not grow with the number of parameters. Use the grid up to about four parameters and the point set beyond, or wherever a grid of the wanted density does not fit the budget. `confidence_set` takes the same `method` and `n_points` ([test_inversion.md](test_inversion.md)).
 
 ## The two backends
 

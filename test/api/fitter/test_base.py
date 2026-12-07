@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from raddest.api.fitter import LogLinearEnergyGrad, LogLinearEnergyPT, LogLinearKS, RegressorBase
-from raddest.api.fitter.base import _grid_confidence_set, _same
+from raddest.api.fitter.base import ConfidenceSet, _confidence_set, _same
 
 
 class TestRegressorBaseBranches:
@@ -84,15 +84,51 @@ class TestSame:
         assert not _same(3, 4)
 
 
-class TestGridConfidenceSet:
+class TestConfidenceSet:
+    @staticmethod
+    def _set(res_arr, params, method="grid", n_points=None, alpha=0.05) -> ConfidenceSet:
+        return _confidence_set(res_arr, params, alpha=alpha, method=method, n_points=n_points)
+
     def test_an_empty_set_has_no_projections(self):
         # every p-value at the permutation floor: nothing is a member, so no
         # axis has an extent, nothing is censored, and the set says it is empty
         axis = np.linspace(0.0, 1.0, 3)
         res_arr = np.array([[a, b, 1.0, 1 / 201] for a in axis for b in axis])
-        cs = _grid_confidence_set(res_arr, [axis, axis], alpha=0.05)
+        cs = self._set(res_arr, [axis, axis])
         assert cs.empty
         assert not cs.member.any()
         assert np.isnan(cs.lower).all()
         assert np.isnan(cs.upper).all()
         assert not cs.censored.any()
+
+    def test_grid_projections_and_censoring(self):
+        axis = np.linspace(0.0, 1.0, 5)
+        res_arr = np.array(
+            [[a, b, 1.0, float(0.25 <= a <= 0.75 and b >= 0.25)] for a in axis for b in axis]
+        )
+        cs = self._set(res_arr, [axis, axis])
+        np.testing.assert_array_equal(cs.member, res_arr[:, 3] > 0.05)
+        np.testing.assert_allclose(cs.lower, [0.25, 0.25])
+        np.testing.assert_allclose(cs.upper, [0.75, 1.0])
+        # the set reaches the last value of axis 1 and no end of axis 0
+        np.testing.assert_array_equal(cs.censored, [False, True])
+        np.testing.assert_array_equal(cs.params, res_arr[:, :2])
+        np.testing.assert_array_equal(cs.stat, res_arr[:, 2])
+
+    def test_point_set_projections_and_censoring(self):
+        # a member in the outermost cell of the box — within one cell width
+        # (the box's width over n_points) of its edge — censors the axis
+        box = [(0.0, 1.0), (0.0, 2.0)]
+        points = np.array([[0.05, 0.2], [0.5, 1.0], [0.9, 1.9], [0.4, 0.1], [0.95, 0.9]])
+        p = np.array([1.0, 1.0, 1.0, 0.001, 0.001])
+        res_arr = np.column_stack([points, np.ones(5), p])
+        cs = self._set(res_arr, box, method="qmc", n_points=4)
+        np.testing.assert_array_equal(cs.member, [True, True, True, False, False])
+        np.testing.assert_allclose(cs.lower, [0.05, 0.2])
+        np.testing.assert_allclose(cs.upper, [0.9, 1.9])
+        np.testing.assert_array_equal(cs.censored, [True, True])
+        # one member in the middle of the box: nothing censored
+        cs = self._set(res_arr[[1]], box, method="qmc", n_points=4)
+        np.testing.assert_allclose(cs.lower, [0.5, 1.0])
+        np.testing.assert_allclose(cs.upper, [0.5, 1.0])
+        np.testing.assert_array_equal(cs.censored, [False, False])

@@ -1,6 +1,6 @@
-"""The grid strategies: a zoom-in grid weighted by a two-sample compare,
-bound to the 2D KS test or to the permutation energy test, each with a numpy
-and a jax backend.
+"""The search strategies: a zoom-in parameter search — a grid or a
+quasi-random point set — weighted by a two-sample compare, bound to the 2D KS
+test or to the permutation energy test, each with a numpy and a jax backend.
 """
 
 from __future__ import annotations
@@ -11,16 +11,7 @@ from typing import TYPE_CHECKING, Callable
 import numpy as np
 from numpy.typing import ArrayLike
 
-from raddest.api.fitter.base import GridConfidenceSet, RegressorBase, _grid_confidence_set
-from raddest.grid_search import (
-    _set_search,
-    child_seeds,
-    gen_new_grid_mean_std,
-    gen_new_grid_quantile,
-    get_weighted_res,
-    grid_search,
-    zoom_in_grid,
-)
+from raddest.api.fitter.base import ConfidenceSet, RegressorBase, _confidence_set
 from raddest.reg.constructor import construct_ks_compare, construct_ks_compare_jax
 from raddest.reg.energy import (
     DEFAULT_WEIGHT,
@@ -31,35 +22,49 @@ from raddest.reg.energy import (
     is_unit_variance,
 )
 from raddest.reg.mock import gen_xy_obs_prepare
+from raddest.search import (
+    child_seeds,
+    gen_new_box_mean_std,
+    gen_new_box_quantile,
+    get_weighted_res,
+    grid_search,
+    qmc_search,
+    resolve_n_points,
+    zoom_in_search,
+)
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
 
 
 class RegressorGrid(RegressorBase):
-    """Grid-search regressor comparing synthetic and observed distributions.
+    """Search regressor comparing synthetic and observed distributions.
 
-    The comparison statistic used to weight the grid is decided by
-    ``compare_constructor``, which is called as
+    Each round of :meth:`fit` searches a set of parameter values — a grid by
+    default, a quasi-random point set under ``method='qmc'`` — by generating
+    a synthetic sample at every point and weighting the point with a
+    two-sample statistic against the observed sample; the next round's region
+    is regenerated around the weighted fit. The comparison statistic is
+    decided by ``compare_constructor``, which is called as
     ``compare_constructor(generator_cond, x_gen, x_obs_gen, y_kdt, y_err_kdt,
     x_obs=..., y_obs=..., y_min=..., y_max=...)`` and must return
     ``compare(*params, seed=None) -> (stat, p_value)``; ``y_min``/``y_max``
     are the configured y range, the clip bounds of the synthetic y at every
-    grid point. On the numpy backend ``fit`` passes each grid point its own
+    parameter point. On the numpy backend ``fit`` passes each point its own
     ``seed`` (an int, a child of the regressor's) for the point's draws.
     The base class binds none; statistic subclasses bind their own (the KS
     layer below, the permutation energy test, ...). The regressor's ``seed``
     (see :class:`RegressorBase`) fixes the synthetic side of ``fit`` and
-    ``confidence_set``: the inputs shared by every grid point and every
-    grid point's own draws, on both backends.
+    ``confidence_set``: the inputs shared by every point and every
+    point's own draws, on both backends.
     """
 
     compare_constructor: Callable | None = None
 
-    # Grid evaluation backend: 'numpy' runs one joblib worker per grid point
+    # Evaluation backend: 'numpy' runs one joblib worker per parameter point
     # (the compare closure must then stay jax-free, or every worker process
     # would allocate its own GPU context and OOM); 'jax' evaluates the whole
-    # grid inside this process through compare_batch_constructor instead.
+    # point set inside this process through compare_batch_constructor instead.
     backend = "numpy"
     compare_batch_constructor = None
 
@@ -71,11 +76,11 @@ class RegressorGrid(RegressorBase):
         *,
         parser: Callable,
         print_mean_std: Callable,
-        gen_new_grid: str | Callable = "mean_std",
+        gen_new_box: str | Callable = "mean_std",
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """gen_new_grid: 'mean_std', 'quantile', or a custom callable;
-        ``seed``: the regressor's seed."""
+        """gen_new_box: 'mean_std', 'quantile', or a custom callable that
+        returns the next round's box; ``seed``: the regressor's seed."""
 
         if func_x2y is None:
             raise ValueError("No function to convert x to y is provided.")
@@ -85,35 +90,31 @@ class RegressorGrid(RegressorBase):
         self.parser = parser
         self.print_mean_std = print_mean_std
 
-        if isinstance(gen_new_grid, str):
-            self.gen_new_grid_name = gen_new_grid
-            if gen_new_grid == "mean_std":
-                self.gen_new_grid = gen_new_grid_mean_std
-            elif gen_new_grid == "quantile":
-                self.gen_new_grid = gen_new_grid_quantile
+        if isinstance(gen_new_box, str):
+            self.gen_new_box_name = gen_new_box
+            if gen_new_box == "mean_std":
+                self.gen_new_box = gen_new_box_mean_std
+            elif gen_new_box == "quantile":
+                self.gen_new_box = gen_new_box_quantile
             else:
-                raise ValueError(f"Unknown gen_new_grid: {gen_new_grid}")
-        elif callable(gen_new_grid):
-            self.gen_new_grid_name = "custom"
-            self.gen_new_grid = gen_new_grid
+                raise ValueError(f"Unknown gen_new_box: {gen_new_box}")
+        elif callable(gen_new_box):
+            self.gen_new_box_name = "custom"
+            self.gen_new_box = gen_new_box
         else:
             raise TypeError(
-                f"gen_new_grid must be 'mean_std', 'quantile', or a callable, not {gen_new_grid!r}"
+                f"gen_new_box must be 'mean_std', 'quantile', or a callable, not {gen_new_box!r}"
             )
 
-    def _set_gen_new_grid_kwargs(self, gen_new_grid_kwargs: dict | None) -> dict:
-        if gen_new_grid_kwargs is None:
-            gen_new_grid_kwargs = {}
-        return gen_new_grid_kwargs
+    def _set_gen_new_box_kwargs(self, gen_new_box_kwargs: dict | None) -> dict:
+        if gen_new_box_kwargs is None:
+            gen_new_box_kwargs = {}
+        return gen_new_box_kwargs
 
-    def _set_gen_new_grid_refine_kwargs(self, gen_new_grid_refine_kwargs: dict | None) -> dict:
-        if gen_new_grid_refine_kwargs is None:
-            gen_new_grid_refine_kwargs = {}
-
-        if "n" not in gen_new_grid_refine_kwargs:
-            gen_new_grid_refine_kwargs["n"] = 20
-
-        return gen_new_grid_refine_kwargs
+    def _set_gen_new_box_refine_kwargs(self, gen_new_box_refine_kwargs: dict | None) -> dict:
+        if gen_new_box_refine_kwargs is None:
+            gen_new_box_refine_kwargs = {}
+        return gen_new_box_refine_kwargs
 
     def _prepare_grid_compare(
         self,
@@ -129,9 +130,9 @@ class RegressorGrid(RegressorBase):
         batch_kwargs: dict | None = None,
     ) -> tuple[Callable, Callable | None, int, int]:
         """The setup shared by :meth:`fit` and :meth:`confidence_set`: the
-        synthetic-side inputs shared by every grid point, the backend's
+        synthetic-side inputs shared by every parameter point, the backend's
         compare callables, and the child seeds (of the regressor's ``seed``)
-        of the zoom-in and refinement grid evaluations. ``compare_constructor``
+        of the zoom-in rounds and the refinement search. ``compare_constructor``
         replaces the class's binding for the numpy compare (the KS inversion
         builds the permutation p-value its test needs); None is the binding.
         ``batch_kwargs`` are extra keyword arguments of the jax batch
@@ -162,7 +163,7 @@ class RegressorGrid(RegressorBase):
         )
 
         # Build the compare closure here, not as a module-level jax-using function:
-        # with the numpy backend each process in zoom_in_grid must not import
+        # with the numpy backend each process in zoom_in_search must not import
         # jax or it will OOM.
         if compare_constructor is None:
             compare_constructor = self.compare_constructor
@@ -200,6 +201,10 @@ class RegressorGrid(RegressorBase):
         y_obs: ArrayLike,
         *,
         params_list: list,
+        method: str = "grid",
+        n_points: int | None = None,
+        n_grid: int | list = 10,
+        n_grid_refine: int | list = 20,
         N: int = 1000,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
@@ -214,41 +219,49 @@ class RegressorGrid(RegressorBase):
         atol: float = 1e-3,
         verbose: bool = False,
         refine: bool = True,
-        gen_new_grid_kwargs: dict | None = None,
-        gen_new_grid_refine_kwargs: dict | None = None,
-        n_points: int | None = None,
+        gen_new_box_kwargs: dict | None = None,
+        gen_new_box_refine_kwargs: dict | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Fit model parameters to observed data using grid-based search and refinement.
+        Fit model parameters to observed data by a zoom-in parameter search.
 
-        This method performs a grid search over the specified parameter space to fit
-        the model to observed ``(x_obs, y_obs)`` data. It generates synthetic data
-        using the configured flows and parameters, compares the synthetic and observed
-        distributions via the bound two-sample compare statistic, and iteratively zooms into regions of
-        low distribution difference. An optional refinement step performs a final dense
-        grid search around the best-fit region obtained from the zoom-in procedure.
-        With ``n_points`` every search evaluates quasi-random parameter points of
-        the round's box instead of a grid
-        (:func:`raddest.grid_search.qmc_search`).
+        This method searches the parameter space for the model that matches
+        the observed ``(x_obs, y_obs)`` data. It generates synthetic data
+        using the configured flows and parameters, compares the synthetic and
+        observed distributions via the bound two-sample compare statistic, and
+        iteratively zooms into regions of low distribution difference. An
+        optional refinement step performs a final dense search around the
+        best-fit region obtained from the zoom-in procedure.
 
-        The zoom-in stops early once the grid has settled: for
+        ``method`` names the search: ``'grid'`` (the default) evaluates the
+        cartesian product of the axes in ``params_list`` and of every
+        regenerated axis; ``'qmc'`` evaluates ``n_points`` scrambled Sobol
+        points of the box in ``params_list`` and of every regenerated box
+        (:func:`raddest.search.qmc_search`; ``n_points`` is rounded up to a
+        power of two with a printed notice — at a power of two each parameter
+        takes ``n_points`` distinct, evenly spread values where a grid with as
+        many on every axis would cost ``n_points ** n_par`` evaluations). The
+        method is never inferred: ``n_points`` is refused by the grid and
+        required by the point set.
+
+        The zoom-in stops early once the search has settled: for
         ``stop_patience`` consecutive rounds, the p-weighted center of every
         parameter moved by less than ``stop_sigma`` times its standard error
-        under the grid's weights (the weighted std over the square root of the
-        effective number of grid points), or by less than ``atol + rtol *
+        under the weights (the weighted std over the square root of the
+        effective number of points), or by less than ``atol + rtol *
         |center|`` where that is larger. Every round draws fresh synthetic
-        noise, so the center wanders at that scale once the grid has stopped
-        moving — a plain relative tolerance on it does not fire there, which is
-        why the rule is stated in standard errors. ``early_stop=False`` runs
+        noise, so the center wanders at that scale once the region has stopped
+        moving — a plain relative tolerance on it does not fire there, which
+        is why the rule is stated in standard errors. ``early_stop=False`` runs
         all ``max_i`` rounds.
 
         The fit's randomness all derives from the regressor's ``seed``
-        (:class:`RegressorBase`): the inputs shared by every grid point (the
-        x draw with its observation noise and the y error-matching table),
-        every grid point's own draws (scatter, observation noise,
-        permutations — one child seed per point, on the numpy backend), and
-        the jax backend's noise and masks, so two fits on one regressor are
-        identical whatever numpy's global RNG holds.
+        (:class:`RegressorBase`): the inputs shared by every parameter point
+        (the x draw with its observation noise and the y error-matching
+        table), every point's own draws (scatter, observation noise,
+        permutations — one child seed per point, on the numpy backend), the
+        point set's scramble, and the jax backend's noise and masks, so two
+        fits on one regressor are identical whatever numpy's global RNG holds.
 
         Parameters
         ----------
@@ -257,12 +270,25 @@ class RegressorGrid(RegressorBase):
         y_obs : array_like
             Observed y data.
         params_list : list
-            List defining the initial parameter grid. Each element specifies the
-            grid for one model parameter. With ``n_points`` each element sets
-            the initial box of its parameter through its first and last value.
+            The first round's parameter set, one element per parameter, in
+            the form of ``method``: with ``'grid'`` the axis of the parameter,
+            a 1-D array of values; with ``'qmc'`` its ``(low, high)`` bounds.
+        method : {'grid', 'qmc'}, optional
+            The search: a grid or a quasi-random point set. Default is 'grid'.
+        n_points : int or None, optional
+            ``method='qmc'`` only (required there, refused by the grid): the
+            points of every zoom-in round and of the refinement, rounded up
+            to a power of two. Default is None.
+        n_grid : int or list, optional
+            ``method='grid'`` only: the values per axis of every regenerated
+            grid of the zoom-in — one count, or one per parameter. Default
+            is 10.
+        n_grid_refine : int or list, optional
+            ``method='grid'`` only: the values per axis of the refinement
+            grid, in the form of ``n_grid``. Default is 20.
         N : int, default=1000
-            Number of samples to generate for the synthetic dataset at each grid
-            evaluation.
+            Number of samples to generate for the synthetic dataset at each
+            parameter point.
         x_range : array_like or None, optional
             Range of error-free x values to consider. If None, an internal default is used.
         x_err_range : array_like or None, optional
@@ -273,16 +299,16 @@ class RegressorGrid(RegressorBase):
         y_err_range : array_like or None, optional
             Range of y observational errors. If None, an internal default is used.
         num_process : int, default=10
-            Number of parallel processes used during grid evaluation. Ignored
-            when the regressor runs its jax grid backend, which evaluates the
-            whole grid in this process.
+            Number of parallel processes used during the search. Ignored
+            when the regressor runs its jax backend, which evaluates the
+            whole point set in this process.
         max_i : int, default=10
-            Maximum number of zoom-in iterations for the adaptive grid search.
+            Maximum number of zoom-in iterations for the adaptive search.
         early_stop : bool, default=True
-            Stop the zoom-in when the grid has settled (see above) instead of
-            running every ``max_i`` round.
+            Stop the zoom-in when the search has settled (see above) instead
+            of running every ``max_i`` round.
         stop_sigma : float, default=2.0
-            The settled grid's center moves by less than this many standard
+            The settled search's center moves by less than this many standard
             errors per round, in every parameter.
         stop_patience : int, default=2
             Consecutive settled rounds before the zoom stops.
@@ -295,21 +321,14 @@ class RegressorGrid(RegressorBase):
         verbose : bool, default=False
             If True, print progress information during fitting.
         refine : bool, default=True
-            If True, perform an additional refined grid search around the best-fit
-            region obtained from the zoom-in procedure.
-        gen_new_grid_kwargs : dict or None, optional
-            Keyword arguments passed to ``gen_new_grid`` during the initial zoom-in
-            grid generation.
-        gen_new_grid_refine_kwargs : dict or None, optional
-            Keyword arguments passed to ``gen_new_grid`` during the refinement step.
-        n_points : int or None, optional
-            Search quasi-random parameter points instead of a grid: at every
-            zoom-in round, and in the refinement, ``n_points`` scrambled Sobol
-            points of the box spanned by the round's axes are evaluated in
-            place of the cartesian product. The ``n`` of ``gen_new_grid_kwargs``
-            and ``gen_new_grid_refine_kwargs`` is then unused. A power of two
-            gives the finest scan of each parameter. None is the grid.
-            Default is None.
+            If True, perform one more search on the box the final zoom-in
+            result suggests.
+        gen_new_box_kwargs : dict or None, optional
+            Keyword arguments passed to ``gen_new_box`` for the box of every
+            zoom-in round.
+        gen_new_box_refine_kwargs : dict or None, optional
+            Keyword arguments passed to ``gen_new_box`` for the box of the
+            refinement search.
 
         Returns
         -------
@@ -317,18 +336,19 @@ class RegressorGrid(RegressorBase):
             Weighted mean of the fitted parameters.
         params_std : ndarray
             Weighted standard deviation of the fitted parameters: a width of
-            the final grid under its p-values, not a confidence interval —
-            :meth:`RegressorEnergyPT.confidence_set` and
+            the final point set under its p-values, not a confidence interval
+            — :meth:`RegressorEnergyPT.confidence_set` and
             :meth:`RegressorKS.confidence_set` invert a test for that.
         res_arr : ndarray
-            Array containing the grid search results. Each row corresponds to one
-            grid point, with parameter values and their associated test statistic and p-value.
+            Array containing the search results. Each row corresponds to one
+            parameter point, with parameter values and their associated test
+            statistic and p-value.
         """
 
         if self.compare_constructor is None:
             raise ValueError(
                 f"{type(self).__name__} binds no compare_constructor; a "
-                "two-sample statistic is required to weight the grid."
+                "two-sample statistic is required to weight the search."
             )
         if self.backend == "jax":
             if self.compare_batch_constructor is None:
@@ -341,12 +361,7 @@ class RegressorGrid(RegressorBase):
                     "func_x2y_jax; the jax grid backend needs a "
                     "differentiable scatter function."
                 )
-
-        gen_new_grid_kwargs = self._set_gen_new_grid_kwargs(gen_new_grid_kwargs)
-
-        gen_new_grid_refine_kwargs = self._set_gen_new_grid_refine_kwargs(
-            gen_new_grid_refine_kwargs
-        )
+        n_points = resolve_n_points(method, n_points)
 
         compare, batch_compare, grid_seed, refine_seed = self._prepare_grid_compare(
             x_obs,
@@ -359,16 +374,25 @@ class RegressorGrid(RegressorBase):
         )
 
         w_index = len(params_list) + 1
+        n_par = len(params_list)
 
-        this_gen_new_grid = partial(self.gen_new_grid, **gen_new_grid_kwargs)
+        this_gen_new_box = partial(
+            self.gen_new_box, **self._set_gen_new_box_kwargs(gen_new_box_kwargs)
+        )
+        this_gen_new_box_refine = partial(
+            self.gen_new_box, **self._set_gen_new_box_refine_kwargs(gen_new_box_refine_kwargs)
+        )
 
-        res_arr = zoom_in_grid(
+        res_arr = zoom_in_search(
             compare,
             params_list,
             w_index,
             self.parser,
-            this_gen_new_grid,
+            this_gen_new_box,
+            method=method,
             print_mean_std=self.print_mean_std,
+            n_points=n_points,
+            n_grid=n_grid,
             num_process=num_process,
             max_i=max_i,
             rtol=rtol,
@@ -379,23 +403,11 @@ class RegressorGrid(RegressorBase):
             early_stop=early_stop,
             stop_sigma=stop_sigma,
             stop_patience=stop_patience,
-            n_points=n_points,
+            refine=refine,
+            n_grid_refine=n_grid_refine,
+            gen_new_box_refine=this_gen_new_box_refine,
+            refine_seed=refine_seed,
         )
-
-        n_par = len(params_list)
-
-        if refine:
-            params_list_refine = self.gen_new_grid(
-                res_arr, n_par=n_par, w_index=w_index, **gen_new_grid_refine_kwargs
-            )
-            res_arr = _set_search(n_points)(
-                compare,
-                params_list_refine,
-                self.parser,
-                num_process=num_process,
-                batch_func=batch_compare,
-                seed=refine_seed,
-            )
 
         params_mean, params_std = get_weighted_res(
             res_arr[:, :n_par].T, res_arr[:, w_index], std_min=0
@@ -405,13 +417,13 @@ class RegressorGrid(RegressorBase):
 
 
 class RegressorKS(RegressorGrid):
-    """Grid regressor weighting the zoom-in grid by the 2D two-sample KS test.
+    """Search regressor weighting the zoom-in by the 2D two-sample KS test.
 
-    The KS binding of the grid machinery: ``compare_constructor`` is
+    The KS binding of the search machinery: ``compare_constructor`` is
     :func:`raddest.reg.constructor.construct_ks_compare`, which scores each
-    grid point's synthetic 2D sample against the observed one with the
-    statistic of ``ndtest.ksnd.ks2d2s`` and weights the grid by the test's
-    analytic p-value — a smooth, cheap ranking of the grid that is not a
+    parameter point's synthetic 2D sample against the observed one with the
+    statistic of ``ndtest.ksnd.ks2d2s`` and weights the points by the test's
+    analytic p-value — a smooth, cheap ranking of the points that is not a
     calibrated test (:func:`raddest.reg.constructor.ks2d2s_permutation` has
     the measured calibration). :meth:`confidence_set` therefore inverts the
     permutation p-value of the same statistic instead, and is exact under
@@ -424,25 +436,26 @@ class RegressorKS(RegressorGrid):
     func_x2y : callable
         Numpy scatter function converting latent x to y.
     parser, print_mean_std : callable
-        Grid-result parser and progress printer, as in `RegressorGrid`.
+        Result parser and progress printer, as in `RegressorGrid`.
     func_x2y_jax : callable or None, optional
         Differentiable scatter function; required by the jax backend.
         Default is None.
     backend : {'numpy', 'jax'}, optional
-        Grid evaluation engine. ``'numpy'`` (default) evaluates the grid with
+        Evaluation engine. ``'numpy'`` (default) evaluates the points with
         one joblib worker per point, the Fortran kernel of ``ndtest`` once
-        per relabelling; ``'jax'`` evaluates the whole grid in this process,
-        every relabelled split of a point at once as matrix products on the
-        jax device
+        per relabelling; ``'jax'`` evaluates the whole point set in this
+        process, every relabelled split of a point at once as matrix products
+        on the jax device
         (:func:`raddest.reg.constructor.construct_ks_compare_jax`) — a few
-        milliseconds per grid point at ``N = 1000`` against ``M = 2000``
+        milliseconds per point at ``N = 1000`` against ``M = 2000``
         against about 0.2 s on one worker, and no worker processes.
         Default is 'numpy'.
-    gen_new_grid : str, optional
-        Zoom-in grid regeneration scheme. Default is 'mean_std'.
+    gen_new_box : str, optional
+        The rule that regenerates the zoom-in box every round. Default is
+        'mean_std'.
     seed : int or None, optional
         The regressor's seed (`RegressorBase`): the jax backend's noise draws
-        and shared relabellings, and on the numpy backend every grid point's
+        and shared relabellings, and on the numpy backend every point's
         own draws and the shared synthetic inputs, all derive from it, so
         two runs on one regressor are identical; None draws a fresh seed at
         construction. Default is None.
@@ -460,7 +473,7 @@ class RegressorKS(RegressorGrid):
         print_mean_std: Callable,
         func_x2y_jax: Callable | None = None,
         backend: str = "numpy",
-        gen_new_grid: str | Callable = "mean_std",
+        gen_new_box: str | Callable = "mean_std",
         seed: int | np.random.Generator | None = None,
     ) -> None:
         """See the class docstring for the parameter meanings."""
@@ -475,7 +488,7 @@ class RegressorKS(RegressorGrid):
             func_x2y=func_x2y,
             parser=parser,
             print_mean_std=print_mean_std,
-            gen_new_grid=gen_new_grid,
+            gen_new_box=gen_new_box,
             seed=seed,
         )
         self.func_x2y_jax = func_x2y_jax
@@ -489,6 +502,8 @@ class RegressorKS(RegressorGrid):
         y_obs: ArrayLike,
         params_list: list,
         *,
+        method: str = "grid",
+        n_points: int | None = None,
         alpha: float = 0.05,
         N: int = 1000,
         permutations: int = 200,
@@ -497,17 +512,18 @@ class RegressorKS(RegressorGrid):
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
-    ) -> GridConfidenceSet:
-        """Confidence set by inverting the 2D KS permutation test on a grid.
+    ) -> ConfidenceSet:
+        """Confidence set by inverting the 2D KS permutation test on a grid
+        or on a quasi-random point set.
 
-        Every grid point gets its own synthetic sample and the permutation
-        p-value of the KS statistic against the observed data — the pooled
-        sample relabelled ``permutations`` times,
+        Every parameter point gets its own synthetic sample and the
+        permutation p-value of the KS statistic against the observed data —
+        the pooled sample relabelled ``permutations`` times,
         ``p = (1 + #(D_perm >= D)) / (1 + permutations)``
         (:func:`raddest.reg.constructor.ks2d2s_permutation`, or
         :func:`raddest.reg.constructor.ks2d2s_permutation_jax` on the jax
-        backend) — and the set is ``{theta in the grid : p(theta) > alpha}``.
-        The p-value the grid of :meth:`fit` is weighted by, the analytic
+        backend) — and the set is ``{theta in the points : p(theta) > alpha}``.
+        The p-value the points of :meth:`fit` are weighted by, the analytic
         approximation of ``ks2d2s``, is not used: it is not a calibrated
         test on a regression plane (at the true parameters its median is 0.27
         to 0.36 on the log-linear mock, and it rejects in 24 to 35% of null
@@ -521,12 +537,12 @@ class RegressorKS(RegressorGrid):
         it is not, it shares with :meth:`RegressorEnergyPT.confidence_set`:
         a joint set over all parameters whose axis projections are marginal
         intervals wider than an interval for one parameter alone; covered
-        only where the grid spans (``censored`` marks the axes whose
-        projection reaches the grid boundary); exact only on the grid's
-        resolution; and no p-value below ``1 / (1 + permutations)``. A slice
+        only where the points lie (``censored`` marks the axes on which the
+        set reaches the edge of the searched region); exact only on the
+        points' resolution; and no p-value below ``1 / (1 + permutations)``. A slice
         through the estimate is a conditional set, not an interval: use the
-        projections. The grid points share the synthetic-side inputs, and on
-        the jax backend the relabellings too, so neighbouring p-values are
+        projections. The points share the synthetic-side inputs, and on the
+        jax backend the relabellings too, so neighbouring p-values are
         correlated (each exact on its own).
 
         Parameters
@@ -534,21 +550,28 @@ class RegressorKS(RegressorGrid):
         x_obs, y_obs : array_like
             The observed data.
         params_list : list
-            The grid, one 1-D array of values per parameter (as in
-            :meth:`fit`); span it around the estimate.
+            The parameter points, one element per parameter, in the form of
+            ``method`` (as in :meth:`fit`): the axis of a grid, or the
+            ``(low, high)`` bounds of a point set's box; span them around the
+            estimate.
+        method : {'grid', 'qmc'}, optional
+            A grid or a quasi-random point set. Default is 'grid'.
+        n_points : int or None, optional
+            ``method='qmc'`` only (required there, refused by the grid): the
+            points of the set, rounded up to a power of two. Default is None.
         alpha : float, optional
             Coverage level of the set. Default is 0.05.
         N : int, optional
-            Number of synthetic points per grid point. The set is exact at
+            Number of synthetic points per parameter point. The set is exact at
             every ``N``; ``N`` sets its width through the test's power, up
             to the data limit — on the example mock at ``M = 2000`` the axis
             half-widths stop shrinking between ``N = 1000`` and ``N = 4000``
             (``docs/energy_theory.md`` Section 8 has them against ``N``
             next to the energy set's). Default is 1000.
         permutations : int, optional
-            Relabellings per grid point. Each is one evaluation of the KS
-            statistic: about 1 ms at ``N = 1000`` against ``M = 2000`` on
-            the numpy backend, so a grid point costs about 0.2 s at the
+            Relabellings per parameter point. Each is one evaluation of the
+            KS statistic: about 1 ms at ``N = 1000`` against ``M = 2000`` on
+            the numpy backend, so a point costs about 0.2 s at the
             default 200, divided by ``num_process``; a few milliseconds on
             the jax backend. Default is 200.
         num_process : int, optional
@@ -559,22 +582,26 @@ class RegressorKS(RegressorGrid):
 
         Returns
         -------
-        GridConfidenceSet
+        ConfidenceSet
             ``params`` ``(G, p)`` with the KS statistic ``stat`` and p-value
-            ``p`` of every grid point, the membership ``member`` ``(G,)``,
+            ``p`` of every parameter point, the membership ``member`` ``(G,)``,
             the axis projections ``lower``/``upper`` ``(p,)`` (NaN on an
-            axis the set does not reach), ``censored`` ``(p,)``, and
-            ``empty``.
+            axis the set does not reach), ``censored`` ``(p,)`` — the set
+            reaches the end of a grid axis, or the outermost cell of the
+            point set's box — and ``empty``.
 
         Raises
         ------
         ValueError
-            ``alpha`` outside (0, 1); ``permutations < 1``.
+            ``alpha`` outside (0, 1); ``permutations < 1``; a ``method`` that
+            is neither, ``n_points`` with the grid or missing from the point
+            set.
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
         if permutations < 1:
             raise ValueError(f"permutations must be at least 1, not {permutations}")
+        n_points = resolve_n_points(method, n_points)
         compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
             x_obs,
             y_obs,
@@ -586,7 +613,8 @@ class RegressorKS(RegressorGrid):
             compare_constructor=partial(construct_ks_compare, permutations=permutations),
             batch_kwargs={"permutations": permutations},
         )
-        res_arr = grid_search(
+        search = grid_search if method == "grid" else partial(qmc_search, n_points=n_points)
+        res_arr = search(
             compare,
             params_list,
             self.parser,
@@ -594,17 +622,17 @@ class RegressorKS(RegressorGrid):
             batch_func=batch_compare,
             seed=grid_seed,
         )
-        return _grid_confidence_set(res_arr, params_list, alpha)
+        return _confidence_set(res_arr, params_list, method=method, n_points=n_points, alpha=alpha)
 
 
 class RegressorEnergyPT(RegressorGrid):
-    """Grid-search regressor weighting the grid by energy-test p-values.
+    """Search regressor weighting the zoom-in by energy-test p-values.
 
-    The energy-test counterpart of the KS grid regressors: same zoom-in grid
+    The energy-test counterpart of the KS search regressors: same zoom-in
     machinery, with the 2D two-sample KS compare replaced by the permutation
-    energy test. At each grid point a synthetic sample is generated and its
-    energy distance to the observed sample is converted to a p-value, which
-    weights the grid. Each grid point costs O((N + M)^2 * permutations);
+    energy test. At each parameter point a synthetic sample is generated and
+    its energy distance to the observed sample is converted to a p-value,
+    which weights the points. Each point costs O((N + M)^2 * permutations);
     reduce N or `permutations` for large datasets, or pass
     ``chunk_size``/``chunk_iter`` to estimate each distance on sub-samples
     instead (see `raddest.reg.energy.energy_test`).
@@ -620,70 +648,71 @@ class RegressorEnergyPT(RegressorGrid):
     func_x2y : callable
         Numpy scatter function converting latent x to y.
     parser, print_mean_std : callable
-        Grid-result parser and progress printer, as in `RegressorGrid`.
+        Result parser and progress printer, as in `RegressorGrid`.
     func_x2y_jax : callable or None, optional
         Differentiable scatter function; required by the jax backend.
         Default is None.
     permutations : int, optional
-        Number of permutations per grid point. Default is 200.
+        Number of permutations per parameter point. Default is 200.
     chunk_size, chunk_iter : int or None, optional
         Chunked-estimation options of `raddest.reg.energy.energy_test`
         (numpy backend only). Default is None.
     backend : {'numpy', 'jax'}, optional
-        Grid evaluation engine. ``'numpy'`` (default) evaluates the grid with
-        one joblib worker per point; ``'jax'`` evaluates the whole grid in
-        this process with vectorized permutations on the jax device (see
+        Evaluation engine. ``'numpy'`` (default) evaluates the points with
+        one joblib worker per point; ``'jax'`` evaluates the whole point set
+        in this process with vectorized permutations on the jax device (see
         `raddest.reg.energy.construct_energy_compare_jax`) — this is where
         GPU parallelism pays off. `num_process` is ignored with the jax
         backend. Default is 'numpy'.
-    gen_new_grid : str, optional
-        Zoom-in grid regeneration scheme. Default is 'mean_std'.
+    gen_new_box : str, optional
+        The rule that regenerates the zoom-in box every round. Default is
+        'mean_std'.
     seed : int or None, optional
         The regressor's seed (`RegressorBase`): the jax backend's noise draws
-        and permutation masks, and on the numpy backend every grid point's
+        and permutation masks, and on the numpy backend every point's
         own draws and the shared synthetic inputs, all derive from it, so
         two fits on one regressor are identical; None draws a fresh seed at
         construction. Default is None.
     scale : array_like, str or None, optional
         Per-feature multipliers ``(2,)`` of the energy distance on the
         ``(x, y)`` plane, or ``'unit_variance'`` (``1 / std`` of every
-        feature of each grid point's pooled synthetic-and-observed sample),
+        feature of each point's pooled synthetic-and-observed sample),
         as in `raddest.reg.energy.energy_test`; the raw units weight the
         features by their spread, so an axis spanning a wider range
-        dominates the test. Fixed at construction, since the grid weights
+        dominates the test. Fixed at construction, since the weights
         are the p-values of one test. Default is None.
     weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, optional
-        What weights the grid. A closed-form law (the default,
+        What weights the points. A closed-form law (the default,
         ``'three_moment'``; ``'rank_one'`` and ``'quadratic'`` are the other
-        two) turns each grid point's statistic into a p-value through the
+        two) turns each point's statistic into a p-value through the
         closed form of its permutation null
         (`raddest.reg.energy.energy_null`): no permutations, no floor —
         beyond the permutation floor, where every permutation p-value is the
         same ``1 / (permutations + 1)`` and the weights carry no information,
-        the law keeps ranking the grid. ``'three_moment'`` is calibrated
+        the law keeps ranking the points. ``'three_moment'`` is calibrated
         within 5% down to p = 1e-2 and 18% down to 1e-3 on every sample
         family measured, ridges and isotropic alike (anti-conservative by up
         to 42% at 1e-4); ``'rank_one'`` is exact for a ridge-like pooled
         sample (the regression plane) and conservative by factors of 1.3-100
         otherwise; ``'quadratic'`` is calibrated within 5% down to 1e-3 and
-        15% down to 1e-4 at the price of an eigendecomposition per grid
-        point (see the table in `docs/energy_theory.md`). Where the inversion's work
+        15% down to 1e-4 at the price of an eigendecomposition per point
+        (see the table in `docs/energy_theory.md`). Where the inversion's work
         cap binds — on a ridge spectrum at a p-value below about 2e-18 at
         n = 10^4 pooled points, 6e-75 at n = 2400, at n = 400 only beyond
-        the double-precision range — a grid point takes the three-moment
+        the double-precision range — a point takes the three-moment
         law's p-value instead, with no per-point flag (``energy_null`` has
-        one, ``quadratic_exact``; the grid result does not). The zoom-in's
-        early grids, far from the optimum, may sit entirely in that regime —
+        one, ``quadratic_exact``; the search result does not). The zoom-in's
+        early rounds, far from the optimum, may sit entirely in that regime —
         the three-moment law still ranks them, which is all the weights need
-        there — while the final grid's p-values around the optimum are the
+        there — while the final round's p-values around the optimum are the
         exact law's. ``'permutation'`` is the exact permutation p-value,
         floored at ``1 / (permutations + 1)``.
-        The laws guide a grid; they are not a test — :meth:`confidence_set`
+        The laws guide a search; they are not a test — :meth:`confidence_set`
         refuses them. Default is 'three_moment'.
     batch_size : int or None, optional
         jax backend only (ignored by the numpy backend, whose workers hold
         the matrix in host memory — see ``chunk_size``/``chunk_iter`` for
-        sub-sampling instead): the row block of each grid point's pooled
+        sub-sampling instead): the row block of each point's pooled
         distance matrix. None (the default) holds the whole ``(n, n)``
         matrix and its double-centred copy on the device at once (two
         ``4 n^2``-byte float32 arrays: 0.9 GB at n = 10400, 7 GB at
@@ -706,7 +735,7 @@ class RegressorEnergyPT(RegressorGrid):
         chunk_size: int | None = None,
         chunk_iter: int | None = None,
         backend: str = "numpy",
-        gen_new_grid: str | Callable = "mean_std",
+        gen_new_box: str | Callable = "mean_std",
         seed: int | None = None,
         scale: ArrayLike | None = None,
         weight: str = DEFAULT_WEIGHT,
@@ -733,7 +762,7 @@ class RegressorEnergyPT(RegressorGrid):
             func_x2y=func_x2y,
             parser=parser,
             print_mean_std=print_mean_std,
-            gen_new_grid=gen_new_grid,
+            gen_new_box=gen_new_box,
             seed=seed,
         )
 
@@ -766,6 +795,8 @@ class RegressorEnergyPT(RegressorGrid):
         y_obs: ArrayLike,
         params_list: list,
         *,
+        method: str = "grid",
+        n_points: int | None = None,
         alpha: float = 0.05,
         N: int = 1000,
         num_process: int = 10,
@@ -773,24 +804,26 @@ class RegressorEnergyPT(RegressorGrid):
         x_err_range: tuple[float, float] | None = None,
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
-    ) -> GridConfidenceSet:
-        """Confidence set by inverting the energy permutation test on a grid.
+    ) -> ConfidenceSet:
+        """Confidence set by inverting the energy permutation test on a grid
+        or on a quasi-random point set.
 
-        Every grid point gets its own synthetic sample and its one-tailed
-        permutation p-value against the observed data (the grid evaluation of
-        :meth:`fit`, without zooming or refinement); the set is
-        ``{theta in the grid : p(theta) > alpha}``. It is exact under the
+        Every parameter point gets its own synthetic sample and its one-tailed
+        permutation p-value against the observed data (one search evaluation
+        of :meth:`fit`, without zooming or refinement); the set is
+        ``{theta in the points : p(theta) > alpha}``. It is exact under the
         model: at the true parameters the synthetic sample and the data are
         same-distributed and independent, so the p-value is uniform on its
-        grid and the truth falls outside the set with probability at most
+        points and the truth falls outside the set with probability at most
         ``alpha`` — no large-sample approximation, no refitting. What it
         costs: the set is joint over all parameters, so its one-dimensional
         axis projections (``lower``/``upper``) are marginal intervals that are
         wider than an interval built for one parameter alone; it covers only
-        what the grid spans (``censored`` marks the axes whose projection
-        reaches the grid boundary — widen the grid there); the grid points
-        share the synthetic-side inputs, so p-values of neighbouring points
-        are correlated (each is exact on its own); and with ``permutations``
+        what was searched (``censored`` marks the axes on which the set
+        reaches the end of a grid axis, or the outermost cell of a point
+        set's box — widen there); the points share the synthetic-side inputs,
+        so p-values of neighbouring points are correlated (each is exact on
+        its own); and with ``permutations``
         permutations no p-value falls below ``1 / (1 + permutations)``. A
         slice through the estimate with the other parameters fixed is a
         conditional set, not a confidence interval: use the projections.
@@ -800,15 +833,22 @@ class RegressorEnergyPT(RegressorGrid):
         x_obs, y_obs : array_like
             The observed data.
         params_list : list
-            The grid, one 1-D array of values per parameter (as in
-            :meth:`fit`); span it around the estimate.
+            The parameter points, one element per parameter, in the form of
+            ``method`` (as in :meth:`fit`): the axis of a grid, or the
+            ``(low, high)`` bounds of a point set's box; span them around the
+            estimate.
+        method : {'grid', 'qmc'}, optional
+            A grid or a quasi-random point set. Default is 'grid'.
+        n_points : int or None, optional
+            ``method='qmc'`` only (required there, refused by the grid): the
+            points of the set, rounded up to a power of two. Default is None.
         alpha : float, optional
             Coverage level of the set. Default is 0.05.
         N : int, optional
-            Number of synthetic points per grid point. The set is exact at
+            Number of synthetic points per parameter point. The set is exact at
             every ``N`` and ``N`` sets its width through the test's power: a
             larger ``N`` narrows the set until the data limit, at
-            ``O((N + M)^2 * permutations)`` per grid point. No ``n_seeds``
+            ``O((N + M)^2 * permutations)`` per parameter point. No ``n_seeds``
             enters here — the permutation test carries the synthetic sample's
             noise in its null, so several designs pooled are one larger ``N``
             (``docs/energy_theory.md`` Section 8 measures the width against ``N``).
@@ -821,11 +861,18 @@ class RegressorEnergyPT(RegressorGrid):
 
         Returns
         -------
-        GridConfidenceSet
+        ConfidenceSet
             ``params`` ``(G, p)`` with the statistic ``stat`` and p-value
-            ``p`` of every grid point, the membership ``member`` ``(G,)``,
+            ``p`` of every parameter point, the membership ``member`` ``(G,)``,
             the axis projections ``lower``/``upper`` ``(p,)`` (NaN on an axis
             the set does not reach), ``censored`` ``(p,)``, and ``empty``.
+
+        Raises
+        ------
+        ValueError
+            ``alpha`` outside (0, 1); a closed-form ``weight``; a ``method``
+            that is neither, ``n_points`` with the grid or missing from the
+            point set.
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
@@ -834,6 +881,7 @@ class RegressorEnergyPT(RegressorGrid):
                 "confidence_set inverts the exact permutation test; it needs "
                 f"weight='permutation', not the closed-form {self.weight!r}"
             )
+        n_points = resolve_n_points(method, n_points)
         compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
             x_obs,
             y_obs,
@@ -843,7 +891,8 @@ class RegressorEnergyPT(RegressorGrid):
             y_range=y_range,
             y_err_range=y_err_range,
         )
-        res_arr = grid_search(
+        search = grid_search if method == "grid" else partial(qmc_search, n_points=n_points)
+        res_arr = search(
             compare,
             params_list,
             self.parser,
@@ -851,21 +900,21 @@ class RegressorEnergyPT(RegressorGrid):
             batch_func=batch_compare,
             seed=grid_seed,
         )
-        return _grid_confidence_set(res_arr, params_list, alpha)
+        return _confidence_set(res_arr, params_list, method=method, n_points=n_points, alpha=alpha)
 
 
 class _PositiveSigmaGridMixin:
-    """Zoom-in grid defaults for models whose third parameter is a
-    non-negative scatter: the sigma axis never zooms below 0."""
+    """Zoom-in defaults for models whose third parameter is a non-negative
+    scatter: the sigma axis of the box never goes below 0."""
 
     _range_par = [[-np.inf, np.inf], [-np.inf, np.inf], [0, np.inf]]
 
-    def _set_gen_new_grid_kwargs(self, gen_new_grid_kwargs: dict | None) -> dict:
-        grid_kwargs = super()._set_gen_new_grid_kwargs(gen_new_grid_kwargs)
-        grid_kwargs.setdefault("range_par", self._range_par)
-        return grid_kwargs
+    def _set_gen_new_box_kwargs(self, gen_new_box_kwargs: dict | None) -> dict:
+        box_kwargs = super()._set_gen_new_box_kwargs(gen_new_box_kwargs)
+        box_kwargs.setdefault("range_par", self._range_par)
+        return box_kwargs
 
-    def _set_gen_new_grid_refine_kwargs(self, gen_new_grid_refine_kwargs: dict | None) -> dict:
-        grid_kwargs = super()._set_gen_new_grid_refine_kwargs(gen_new_grid_refine_kwargs)
-        grid_kwargs.setdefault("range_par", self._range_par)
-        return grid_kwargs
+    def _set_gen_new_box_refine_kwargs(self, gen_new_box_refine_kwargs: dict | None) -> dict:
+        box_kwargs = super()._set_gen_new_box_refine_kwargs(gen_new_box_refine_kwargs)
+        box_kwargs.setdefault("range_par", self._range_par)
+        return box_kwargs

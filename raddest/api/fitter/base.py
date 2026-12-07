@@ -44,15 +44,16 @@ class BootstrapResult(NamedTuple):
     mean_std: np.ndarray | None = None
 
 
-class GridConfidenceSet(NamedTuple):
+class ConfidenceSet(NamedTuple):
     """Result of :meth:`RegressorEnergyPT.confidence_set` and
-    :meth:`RegressorKS.confidence_set`: the grid points ``params`` ``(G, p)``
-    with the two-sample statistic ``stat`` (the energy distance or the KS
-    statistic) and its one-tailed permutation ``p``, the membership
-    ``member`` (``p > alpha``), the axis projections of the set
-    (``lower``/``upper``, NaN where the set does not reach an axis),
-    ``censored`` per axis (the projection touches the grid boundary), and
-    ``empty`` (no member at all)."""
+    :meth:`RegressorKS.confidence_set`: the searched parameter points
+    ``params`` ``(G, p)`` — a grid's or a quasi-random point set's — with the
+    two-sample statistic ``stat`` (the energy distance or the KS statistic)
+    and its one-tailed permutation ``p``, the membership ``member``
+    (``p > alpha``), the axis projections of the set (``lower``/``upper``,
+    NaN where the set does not reach an axis), ``censored`` per axis (the set
+    reaches the edge of the searched region: the end of a grid axis, or the
+    outermost cell of a point set's box), and ``empty`` (no member at all)."""
 
     params: np.ndarray
     stat: np.ndarray
@@ -185,24 +186,41 @@ def _refuse_explicit(method: str, given: dict[str, tuple[object, object]]) -> No
         )
 
 
-def _grid_confidence_set(res_arr: np.ndarray, params_list: list, alpha: float) -> GridConfidenceSet:
-    """The confidence set read off one evaluated grid: the members are the
-    points with ``p > alpha``; each axis projection is the extent of the
-    members along that axis, ``censored`` where it reaches the grid's end."""
-    n_par = len(params_list)
-    params, stat, p = res_arr[:, :n_par], res_arr[:, n_par], res_arr[:, n_par + 1]
-    member = (p > alpha).reshape([len(axis) for axis in params_list])
+def _confidence_set(
+    res_arr: np.ndarray,
+    params: list,
+    alpha: float,
+    *,
+    method: str,
+    n_points: int | None,
+) -> ConfidenceSet:
+    """The confidence set read off one evaluated parameter set: the members
+    are the points with ``p > alpha``; each axis projection is the extent of
+    the members along that axis. ``censored`` marks the axes on which the set
+    reaches the edge of what was searched — the first or last value of a
+    grid axis, or the outermost cell of a point set's box (one cell wide: the
+    box's width over ``n_points`` on that axis). ``params`` is the set in its
+    method's form: the axes of the grid, or the box of the point set."""
+    n_par = len(params)
+    points, stat, p = res_arr[:, :n_par], res_arr[:, n_par], res_arr[:, n_par + 1]
+    member = p > alpha
     lower = np.full(n_par, np.nan)
     upper = np.full(n_par, np.nan)
     censored = np.zeros(n_par, dtype=bool)
     empty = not member.any()
-    for j, axis in enumerate(params_list):
-        projection = member.any(axis=tuple(k for k in range(n_par) if k != j))
-        if projection.any():
-            lower[j] = np.min(axis[projection])
-            upper[j] = np.max(axis[projection])
-            censored[j] = bool(projection[0] or projection[-1])
-    return GridConfidenceSet(params, stat, p, member.ravel(), lower, upper, censored, empty)
+    for j in range(n_par):
+        reached = points[member, j]
+        if reached.size == 0:
+            continue
+        lower[j], upper[j] = reached.min(), reached.max()
+        if method == "grid":
+            axis = np.asarray(params[j], dtype=float)
+            censored[j] = bool(lower[j] == axis[0] or upper[j] == axis[-1])
+        else:
+            low, high = params[j]
+            cell = (high - low) / n_points
+            censored[j] = bool(lower[j] <= low + cell or upper[j] >= high - cell)
+    return ConfidenceSet(points, stat, p, member, lower, upper, censored, empty)
 
 
 class RegressorBase:

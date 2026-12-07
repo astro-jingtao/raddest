@@ -5,7 +5,7 @@
 ### Added
 
 - SKILL.md "Models beyond the shipped ones": the shipped model classes are conveniences; any parametric generator is fitted by subclassing the strategy class (`RegressorML`, `RegressorKS` / `RegressorEnergyPT`, `RegressorEnergyGrad`, or `RegressorGrid` with its own compare constructor), and a shipped model is not to be fitted as a lossy approximation of the model the science asks for.
-- Method guide §3 and §4: `fit(..., n_points=N)` searches a quasi-random point set of each round's box instead of a grid, for models with many parameters.
+- Method guide §3 and §4: `fit(..., params_list=[(low, high), ...], method='qmc', n_points=N)` searches a quasi-random point set of each round's box instead of a grid, for models with many parameters; `method` names the search explicitly.
 - Method guide §1: `raddest.plotting.plot_variance_check(v_obs, v_err)` draws the precheck's variance condition.
 
 ### Changed

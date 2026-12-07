@@ -287,23 +287,23 @@ class TestLogLinearKSFit:
             num_process=2,
             max_i=1,
             verbose=True,
-            gen_new_grid_kwargs={"n": 3},
-            gen_new_grid_refine_kwargs={"n": 3},
+            n_grid=3,
+            n_grid_refine=3,
         )
 
         assert res_arr.shape[1] == 5
         assert abs(params_mean[0] - TRUE_PARAMS["k"]) < 0.8
 
-    def test_unknown_gen_new_grid_rejected(self, session_flows):
+    def test_unknown_gen_new_box_rejected(self, session_flows):
         xflow, yflow = session_flows
-        with pytest.raises(ValueError, match="Unknown gen_new_grid"):
+        with pytest.raises(ValueError, match="Unknown gen_new_box"):
             RegressorGrid(
                 xflow,
                 yflow,
                 lambda x, p: x,
                 parser=lambda r, i: r,
                 print_mean_std=lambda a, b: None,
-                gen_new_grid="bogus",
+                gen_new_box="bogus",
             )
 
 
@@ -398,11 +398,10 @@ class TestLinearKS:
     def test_init_and_ranges(self, session_flows, obs_data):
         xflow, yflow = session_flows
         regressor = LinearKS(xflow, yflow)
-        kwargs = regressor._set_gen_new_grid_kwargs(None)
+        kwargs = regressor._set_gen_new_box_kwargs(None)
         assert len(kwargs["range_par"]) == 3
-        refine_kwargs = regressor._set_gen_new_grid_refine_kwargs(None)
+        refine_kwargs = regressor._set_gen_new_box_refine_kwargs(None)
         assert len(refine_kwargs["range_par"]) == 3
-        assert refine_kwargs["n"] == 20
 
 
 @pytest.mark.slow
