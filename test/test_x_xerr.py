@@ -13,12 +13,14 @@ from raddest.transfer import NegLogPlus, XShiftNegLogPlus
 from raddest.x_xerr import (
     construct_nf_fit_func,
     construct_x_xerr_w,
+    find_uv_bounds,
     flow_params_init,
     gen_xobs_trans,
     gen_xobs_trans_log_rotation,
     gen_xobs_trans_neglogplus,
     gen_xobs_trans_neglogplus_xshift,
     gen_xobs_trans_xshift_neglogplus,
+    nf_fit_frame,
     nf_fit_general,
     nf_fit_trans_log_rotation,
     nf_fit_trans_neglogplus,
@@ -236,6 +238,22 @@ class TestFlowVIFitOptions:
         assert flow_vi.fitted
         assert "KS test p-value" in capsys.readouterr().out
 
+    def test_skip_fitting_check_is_silent_when_not_verbose(self, capsys):
+        x_obs, x_err = make_data(200)
+        flow_vi = FlowVI(x_min=0, x_max=4, x_err_min=0, x_err_max=0.5)
+        flow_vi.fit(
+            x_obs,
+            x_err,
+            n_pre=5,
+            n_train=3,
+            n_node=5,
+            early_stop=False,
+            skip_fitting_if_init_good=True,
+            seed=0,
+        )
+        assert flow_vi.fitted
+        assert capsys.readouterr().out == ""
+
     def test_early_stop_stuck(self):
         x_obs, x_err = make_data(200)
         flow_vi = FlowVI(x_min=0, x_max=4, x_err_min=0, x_err_max=0.5)
@@ -326,6 +344,66 @@ class TestFindUVBounds:
                 n_node=3,
                 early_stop=False,
             )
+
+    def test_a_flow_without_a_bijector_has_no_bounds(self):
+        # a flow that was given no bijector carries no bijector info at all
+        flow = Flow(["x_obs", "x_err"])
+        assert flow._bijector_info is None
+        assert find_uv_bounds(None) is None
+
+    def test_a_built_flow_without_pretraining_or_bounds_raises_at_init(self):
+        # n_pre=0 leaves a flow built here without a bijector: the caller
+        # gets the message naming the two ways out, not a TypeError
+        x_obs, x_err = make_data(100)
+        with pytest.raises(ValueError, match="try to set n_pre > 0"):
+            flow_params_init(x_obs, x_err, x_min=0, x_max=4, x_err_min=0, x_err_max=0.5, n_pre=0)
+
+
+class TestNfFitFrame:
+    """The training loop's bookkeeping on scripted losses: the check
+    classification (worse, close, better), the stuck counter, and the best
+    parameters it returns."""
+
+    @staticmethod
+    def _frame(losses, *, early_stop=True, max_stuck=2) -> tuple:
+        # one check per step; the "parameters" count the steps, so the
+        # returned best tells which check it was taken at
+        scripted = iter(np.asarray(losses, dtype=float))
+        opt = optax.adam(1e-3)
+
+        def log_likelihood(params, u_ext, v_ext, w):
+            return jnp.asarray(next(scripted))
+
+        def update_params(params, opt_state, u_ext, v_ext, w):
+            return params + 1, opt_state
+
+        return nf_fit_frame(
+            None,
+            None,
+            None,
+            jnp.zeros(3),
+            opt,
+            update_params=update_params,
+            log_likelihood=log_likelihood,
+            n_train=len(losses),
+            check_per_step=1,
+            early_stop=early_stop,
+            max_stuck=max_stuck,
+        )
+
+    def test_worse_checks_stop_the_run_and_the_best_is_kept(self):
+        params_best, loss = self._frame([1.0, 2.0, 3.0, 4.0, 5.0], max_stuck=2)
+        # the first loss is the best; the next two are worse, the third
+        # worse one is one past max_stuck and stops before it is recorded
+        assert loss == [1.0, 2.0, 3.0]
+        # the parameters as they were at the first check, after one update
+        np.testing.assert_array_equal(params_best, np.ones(3))
+
+    def test_without_early_stop_every_check_runs(self):
+        params_best, loss = self._frame([1.0, 3.0, 0.5, 9.0, 9.0], early_stop=False)
+        assert loss == [1.0, 3.0, 0.5, 9.0, 9.0]
+        # the best (0.5) was seen at the third check, after three updates
+        np.testing.assert_array_equal(params_best, np.full(3, 3.0))
 
 
 class TestConstructXXerrWMethods:

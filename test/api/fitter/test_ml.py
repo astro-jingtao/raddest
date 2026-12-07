@@ -1,5 +1,6 @@
 import warnings
 
+import emcee
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -82,6 +83,53 @@ class TestMLSeeds:
             ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, check="skip")
         with pytest.raises(ValueError, match="check must be"):
             ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, check="ignore")
+        # params are needed unless the last fit's are taken
+        with pytest.raises(ValueError, match="get_cov needs params"):
+            ml_regressor.get_cov(x_obs, x_err, y_obs, y_err)
+        # a seed given as None is the regressor's: the default design
+        np.testing.assert_array_equal(
+            np.asarray(
+                ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, seed=None, check="skip")
+            ),
+            np.asarray(ml_regressor.get_cov(x_obs, x_err, y_obs, y_err, params, check="skip")),
+        )
+
+    def test_mcmc_takes_sampler_keywords_and_a_sampler(self, ml_regressor, obs_data):
+        x_obs, x_err, y_obs, y_err = obs_data
+        nwalkers = 6
+        chain_kw = {
+            "ndim": 3,
+            "initial_state": jnp.asarray(
+                np.random.default_rng(0).normal([2.0, 0.5, 0.1], 0.05, size=(nwalkers, 3))
+            ),
+            "nsteps": 20,
+        }
+        plain = ml_regressor.get_posterior_mcmc(x_obs, x_err, y_obs, y_err, seed=1, **chain_kw)
+        # the sampler keywords reach the sampler: another move, another chain
+        explicit = ml_regressor.get_posterior_mcmc(
+            x_obs,
+            x_err,
+            y_obs,
+            y_err,
+            seed=1,
+            sampler_kwargs={"moves": [(emcee.moves.DEMove(), 1.0)]},
+            run_mcmc_kwargs={"progress": False},
+            **chain_kw,
+        )
+        assert explicit.get_chain().shape == plain.get_chain().shape
+        assert np.all(np.isfinite(explicit.get_chain()))
+        assert not np.array_equal(explicit.get_chain(), plain.get_chain())
+
+        # a sampler of the caller's keeps its own log probability and comes back
+        def log_prob(theta):
+            return -0.5 * np.sum((np.asarray(theta) - [2.0, 0.5, 0.1]) ** 2, axis=-1)
+
+        own = emcee.EnsembleSampler(nwalkers, 3, log_prob, vectorize=True)
+        returned = ml_regressor.get_posterior_mcmc(
+            x_obs, x_err, y_obs, y_err, sampler=own, **chain_kw
+        )
+        assert returned is own
+        assert own.get_chain().shape == (20, nwalkers, 3)
 
     def test_posterior_tools_reproducible_under_seed(self, ml_regressor, obs_data):
         x_obs, x_err, y_obs, y_err = obs_data

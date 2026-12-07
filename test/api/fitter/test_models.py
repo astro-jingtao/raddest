@@ -11,6 +11,7 @@ from raddest.api.fitter import (
     LogLinearEnergyGrad,
     LogLinearEnergyPT,
     LogLinearKS,
+    LogLinearML,
     LogLinearStudentTML,
     PiecewiseLogLinearML,
     PiecewiseLogLinearStudentTML,
@@ -359,6 +360,37 @@ class TestScatterAndPriorBodies:
             x_obs, x_err, y_obs, y_err, jnp.asarray([2.0, 0.0, 0.5, -0.5, -2.0, 2.0, 0.1])
         )
         assert float(lp_bad[0]) == -jnp.inf
+
+
+class TestCustomLogPrior:
+    """A ``log_prior`` given at construction replaces the family's default
+    prior in the log posterior."""
+
+    @pytest.mark.parametrize(
+        ("cls", "kwargs", "params"),
+        [
+            (LogLinearML, {}, [2.0, 0.5, 0.1]),
+            (SaturatedLogLinearML, {"width": 0.1}, [2.0, 0.0, -0.5, 0.5, -2.0, 2.0, 0.1]),
+            (PiecewiseLogLinearML, {"n_piece": 2}, [0.5, 0.0, 2.0, 2.0, 0.5, 0.1]),
+            (LogLinearStudentTML, {}, [2.0, 0.5, 10.0, 0.1]),
+        ],
+        ids=["loglinear", "saturated", "piecewise", "student_t"],
+    )
+    def test_the_log_posterior_adds_the_given_prior(
+        self, cls, kwargs, params, session_flows, obs_data
+    ):
+        xflow, yflow = session_flows
+        x_obs, x_err, y_obs, y_err = obs_data
+
+        def log_prior(params):
+            return jnp.asarray(-1.5)
+
+        regressor = cls(xflow, yflow, log_prior=log_prior, **kwargs)
+        params = jnp.asarray(params)
+        lp = regressor.log_posterior(x_obs, x_err, y_obs, y_err, params)
+        ll = regressor.log_likelihood(x_obs, x_err, y_obs, y_err, params)
+        # the total log-likelihood, plus the prior
+        assert float(lp[0]) == pytest.approx(float(ll[0]) - 1.5, rel=1e-6)
 
 
 @pytest.mark.slow

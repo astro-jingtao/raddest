@@ -8,7 +8,13 @@ import numpy as np
 import pytest
 
 from raddest.api.flowvi import FlowVI
-from raddest.precheck import PRECHECK_ACTIONS, check_obs_err, run_precheck
+from raddest.precheck import (
+    PRECHECK_ACTIONS,
+    PrecheckFinding,
+    PrecheckReport,
+    check_obs_err,
+    run_precheck,
+)
 from raddest.transfer import NegLogPlus
 
 
@@ -130,6 +136,21 @@ class TestStructuralChecks:
         with pytest.raises(ValueError, match="1-D"):
             check_obs_err(np.ones((10, 2)), np.ones((10, 2)))
 
+    def test_one_usable_point_has_no_variance_table(self):
+        report = check_obs_err([2.0], [0.1])
+        assert _codes(report) == ["too_few_points", "degenerate_error"]
+        assert report.variance_bins == []
+        assert report.variance_p_global is None
+        assert "x_err bin" not in report.summary()
+
+    def test_bins_holding_a_single_point_are_dropped(self):
+        # three points in three requested bins: no bin keeps two points, so
+        # there is no table and no global p-value
+        x_obs, x_err = _good_data(n=3)
+        report = check_obs_err(x_obs, x_err, n_bins=3)
+        assert report.variance_bins == []
+        assert report.variance_p_global is None
+
 
 class TestVarianceBinCount:
     """The default bin count of the variance check: one bin per 50 points,
@@ -164,6 +185,18 @@ class TestVarianceBinCount:
         # the flagged bins lie in the affected range, and only there
         assert max(b.x_err_high for b in flagged) <= 0.5
         assert min(b.x_err_low for b in flagged) < 0.15
+
+
+class TestReportText:
+    def test_summary_without_and_with_the_variance_table(self):
+        bare = PrecheckReport([PrecheckFinding("code", "severity", "message")], [], None)
+        assert bare.summary() == "[severity] code: message"
+        bins = check_obs_err(*_good_data(n=100), n_bins=2).variance_bins
+        assert len(bins) == 2
+        # a table without a global p-value: the rows alone
+        assert "global p" not in PrecheckReport([], bins, None).summary()
+        assert "x_err bin" in PrecheckReport([], bins, None).summary()
+        assert "global p (sum over bins): 0.5" in PrecheckReport([], bins, 0.5).summary()
 
 
 class TestRunPrecheck:

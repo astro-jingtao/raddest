@@ -1,6 +1,7 @@
 import ast
 import itertools
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -334,7 +335,18 @@ class TestPermutationResolution:
         assert permutation_resolution(permutations=0).p_min == 1.0
 
     @pytest.mark.parametrize(
-        ("alpha", "count"), [(0.05, 19), (0.1, 9), (0.02, 49), (0.5, 1), (0.999, 1), (1e-3, 999)]
+        ("alpha", "count"),
+        [
+            (0.05, 19),
+            (0.1, 9),
+            (0.02, 49),
+            (1 / 49, 48),
+            # one ulp below 0.2: 1 / alpha rounds to 5, and 1 / 5 is above alpha
+            (math.nextafter(0.2, 0), 5),
+            (0.5, 1),
+            (0.999, 1),
+            (1e-3, 999),
+        ],
     )
     def test_given_alpha(self, alpha, count):
         res = permutation_resolution(alpha=alpha)
@@ -863,6 +875,14 @@ class TestEnergyNull:
             energy_null(x[:2], y[:1])
         with pytest.raises(ValueError, match="no spread"):
             energy_null(np.zeros((5, 2)), np.zeros((5, 2)))
+        with pytest.raises(ValueError, match="at least 2D"):
+            energy_null(x.ravel(), y.ravel())
+        with pytest.raises(ValueError, match="same feature shape"):
+            energy_null(x, np.c_[y, y[:, 0]])
+        x_nan = x.copy()
+        x_nan[0, 0] = np.nan
+        with pytest.raises(ValueError, match="NaN or Inf"):
+            energy_null(x_nan, y)
         with pytest.raises(ValueError, match="weight must be one of"):
             energy.check_weight("law")
         assert energy.DEFAULT_WEIGHT in energy.NULL_LAWS
@@ -1449,6 +1469,66 @@ class TestMatchYErrJax:
             )
         )
         np.testing.assert_allclose(got, expected, rtol=1e-5)
+
+    def test_a_count_that_fills_the_batches_needs_no_padding(self):
+        rng = np.random.default_rng(3)
+        arrays = [
+            jnp.asarray(a, dtype=jnp.float32)
+            for a in (
+                rng.uniform(-2, 2, size=100),
+                rng.uniform(-2, 2, size=400),
+                rng.uniform(0.1, 1.0, size=400),
+            )
+        ]
+        # 100 predictions fill four batches of 25 exactly
+        unpadded = np.asarray(match_y_err_jax(*arrays, batch_size=25))
+        np.testing.assert_array_equal(unpadded, np.asarray(match_y_err_jax(*arrays)))
+
+
+class TestGridLawHelpers:
+    """The host-side pieces of the jax grid's closed-form weights."""
+
+    @staticmethod
+    def _moments(x, y) -> tuple:
+        centered = energy._centered_distances(cdist(np.r_[x, y], np.r_[x, y]))
+        s2, s3, _ = energy._spectrum_moments(centered)
+        spectrum = np.linalg.eigvalsh(np.asarray(centered, dtype=np.float32)).astype(np.float64)
+        return s2, s3, spectrum[::-1]
+
+    def test_law_p_value_gives_each_law_and_refuses_another(self):
+        x, y = make_samples()
+        full = energy_null(x, y, law="quadratic")
+        s2, s3, spectrum = self._moments(x, y)
+        z = np.array([full.z, 0.5, 3.0])
+        rank = energy._law_p_value("rank_one", z, s2, s3, spectrum)
+        three = energy._law_p_value("three_moment", z, s2, s3, spectrum)
+        quad = energy._law_p_value("quadratic", z, s2, s3, spectrum)
+        np.testing.assert_allclose(rank, scipy_chi2.sf(1 + np.sqrt(2) * z, 1), rtol=1e-9)
+        assert rank[0] == pytest.approx(full.p_rank_one)
+        assert three[0] == pytest.approx(full.p_three_moment, rel=1e-9)
+        assert quad[0] == pytest.approx(full.p_quadratic, rel=1e-9)
+        # one statistic gives one p-value, not a length-one array
+        single = energy._law_p_value("quadratic", 0.5, s2, s3, spectrum)
+        assert np.ndim(single) == 0
+        with pytest.raises(ValueError, match="law must be one of"):
+            energy._law_p_value("chi2", z, s2, s3, spectrum)
+
+    def test_grid_scale_none_a_vector_and_the_preset(self):
+        x_obs, y_obs = np.linspace(1, 3, 50), np.linspace(1, 10, 50)
+        z = jnp.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=jnp.float32)
+        np.testing.assert_array_equal(energy._grid_scale(None, x_obs, y_obs)(z), z)
+        scaled = energy._grid_scale([2.0, 0.5], x_obs, y_obs)(z)
+        assert scaled.dtype == jnp.float32
+        np.testing.assert_allclose(np.asarray(scaled), [[2.0, 1.0], [6.0, 2.0]], rtol=1e-6)
+        preset = energy._grid_scale("unit_variance", x_obs, y_obs)(z)
+        np.testing.assert_allclose(
+            np.asarray(preset), np.asarray(z / jnp.std(z, axis=0)), rtol=1e-6
+        )
+
+    def test_grid_law_p_values_refuse_an_unknown_weight(self):
+        out = np.array([[1.0, 0.0, 1.0, 0.5, 1.0]])
+        with pytest.raises(ValueError, match="weight must be"):
+            energy._grid_law_p_values("chi2", out)
 
 
 class TestConstructEnergyCompare:

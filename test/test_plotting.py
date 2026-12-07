@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from raddest.plotting import _local_linear, _nearest_bandwidth, plot_variance_check
-from raddest.precheck import check_obs_err
+from raddest.precheck import PrecheckReport, check_obs_err
 
 
 def _good_data(n=400, seed=0):
@@ -186,3 +186,13 @@ class TestPlotVarianceCheck:
         assert report.variance_bins[0].x_err_high == np.inf
         ax = plot_variance_check(x_obs, x_err, report)
         assert _labeled_lines(ax)["bin scatter"].get_xdata().tolist() == [0.2]
+
+    def test_a_report_without_bins_draws_the_curve_alone(self):
+        # a report whose variance table is empty (a check on very few points)
+        # adds no bin marks to the picture
+        x_obs, x_err = _good_data(n=60)
+        ax = plot_variance_check(
+            x_obs, x_err, PrecheckReport([], [], None), bandwidth=0.02, n_grid=40
+        )
+        assert set(_labeled_lines(ax)) == {"std(x_obs | x_err), kernel estimate", "rms error"}
+        assert _labeled_lines(ax)["std(x_obs | x_err), kernel estimate"].get_xdata().size == 40

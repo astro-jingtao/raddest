@@ -1,11 +1,14 @@
 import os
+import pickle
 import shutil
 
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
+from pzflow import Flow
 
-from raddest.api.flowvi import FlowVI
+from raddest.api.flowvi import FlowVI, _load_flow
 from raddest.transfer import NegLogPlus, XShiftNegLogPlus
 from raddest.x_xerr import flow_params_init
 
@@ -60,6 +63,14 @@ class TestFlowVILogLikelihood:
         res = flow_vi.log_likelihood(x_obs, x_err, qmc=True)
         assert jnp.isfinite(res)
 
+    def test_the_compiled_likelihood_is_reused_for_the_same_flow(self):
+        flow_vi, x_obs, x_err = fit_session_flowvi()
+        first = np.asarray(flow_vi.log_likelihood(x_obs, x_err))
+        compiled = flow_vi._log_likelihood_fn
+        second = np.asarray(flow_vi.log_likelihood(x_obs, x_err))
+        assert flow_vi._log_likelihood_fn is compiled
+        np.testing.assert_array_equal(first, second)
+
 
 class TestFlowVIEnergyTest:
     def test_two_tailed_default_and_one_tailed(self, session_flows, obs_data):
@@ -104,6 +115,15 @@ class TestFlowVIEnergyTest:
         assert pytest.approx(0.0, abs=1e-9) == E
         assert p == pytest.approx(1 / 51)
         assert overfit is True
+
+    def test_m_above_the_data_size_is_capped(self, session_flows, obs_data, capsys):
+        xflow, _ = session_flows
+        x_obs, x_err, _, _ = obs_data
+        E, p, overfit = xflow.energy_test(x_obs, x_err, N=50, M=10**6, permutations=20, seed=0)
+        assert "M is set to the number of data points" in capsys.readouterr().out
+        assert np.isfinite(E)
+        assert 0 < p <= 1
+        assert isinstance(overfit, bool)
 
 
 class TestFlowVITestsSeeded:
@@ -157,6 +177,21 @@ class TestFlowVILoadPzflow4Format:
             np.quantile(x_err_gen, [0.05, 0.5, 0.95]), [0.0776, 0.1027, 0.1265], rtol=0.05
         )
         assert np.all(x_obs_gen != x_gen)
+
+
+class TestLoadFlow:
+    """How a saved flow file is read under the two pzflow majors."""
+
+    def test_from_file_is_used_when_pzflow_provides_it(self, monkeypatch):
+        sentinel = object()
+        monkeypatch.setattr(Flow, "from_file", staticmethod(lambda path: sentinel), raising=False)
+        assert _load_flow("anywhere") is sentinel
+
+    def test_a_file_that_is_not_a_flow_reraises(self, tmp_path):
+        path = tmp_path / "not_a_flow.pkl"
+        path.write_bytes(pickle.dumps([1, 2, 3]))
+        with pytest.raises(TypeError):
+            _load_flow(str(path))
 
 
 class TestFlowVILatent:
@@ -311,3 +346,30 @@ class TestFlowVIBranches:
         x_gen, x_err_gen, x_obs_gen = out
         assert np.asarray(x_obs_gen).shape == (100,)
         del x_gen, x_err_gen
+
+    def test_fit_takes_an_optimizer(self):
+        rng = np.random.default_rng(0)
+        x = rng.uniform(1, 3, 50)
+        x_err = rng.uniform(0.1, 0.3, 50)
+        x_obs = rng.normal(x, x_err)
+        flow_vi = FlowVI(x_min=0, x_max=4, x_err_min=0, x_err_max=0.5)
+        flow_vi.fit(
+            x_obs,
+            x_err,
+            optimizer=optax.adam(1e-3),
+            n_pre=2,
+            n_train=5,
+            n_node=5,
+            verbose=False,
+            seed=0,
+        )
+        assert flow_vi.fitted
+
+    def test_fit_without_pretraining_needs_the_bounds_derived(self):
+        rng = np.random.default_rng(0)
+        x = rng.uniform(1, 3, 50)
+        x_err = rng.uniform(0.1, 0.3, 50)
+        x_obs = rng.normal(x, x_err)
+        flow_vi = FlowVI(x_min=0, x_max=4, x_err_min=0, x_err_max=0.5)
+        flow_vi.fit(x_obs, x_err, n_pre=0, n_train=5, n_node=5, derive_uv_bounds=True, seed=0)
+        assert flow_vi.fitted

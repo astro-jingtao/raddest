@@ -306,7 +306,7 @@ class TestEnergyGradFitRecord:
 
 
 class TestEnergyGradBootstrap:
-    def test_pairs_and_parametric(self, fitted_regressors):
+    def test_pairs_and_parametric(self, fitted_regressors, capsys):
         _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
         theta, _ = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], N=100, n_step=300)
         kw = {"B": 3, "N": 100, "n_step": 500, "check": "skip"}
@@ -345,6 +345,13 @@ class TestEnergyGradBootstrap:
             regressor_grad.bootstrap(x_obs, y_obs, theta, **{**kw, "B": 1})
         with pytest.raises(ValueError, match="alpha"):
             regressor_grad.bootstrap(x_obs, y_obs, theta, alpha=1.0, **kw)
+        # params are needed unless the last fit's are taken
+        with pytest.raises(ValueError, match="bootstrap needs params"):
+            regressor_grad.bootstrap(x_obs, y_obs, None, **kw)
+        # verbose reports each replicate as it lands and changes nothing else
+        res_verbose = regressor_grad.bootstrap(x_obs, y_obs, theta, **{**kw, "verbose": True})
+        assert "bootstrap 3/3:" in capsys.readouterr().out
+        np.testing.assert_array_equal(res_verbose.params, res.params)
 
     def test_pairs_mean_is_the_design_averaged_estimate(self, fitted_regressors):
         _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors

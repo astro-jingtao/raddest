@@ -83,6 +83,11 @@ class TestGetShift:
             float(np.mean(x_gen) - np.mean(x_obs))
         )
 
+    def test_unknown_method_raises(self):
+        x_obs, x_gen = self.DATA
+        with pytest.raises(ValueError, match="Unknown shift method"):
+            get_shift(x_obs, x_gen, "nope")
+
     def test_histogram(self):
         x_obs, x_gen = self.DATA
         shift = get_shift(x_obs, x_gen, "histogram")

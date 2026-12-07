@@ -91,12 +91,15 @@ def nf_fit_frame(
     return params_best, loss
 
 
-def find_uv_bounds(_bijector_info: tuple) -> tuple | None:
+def find_uv_bounds(_bijector_info: tuple | None) -> tuple | None:
     """Extract (u_min, u_max, v_min, v_max) from a flow's bijector info.
 
     Searches the bijector tree for the (first) ShiftBounds node; returns None
-    when the chain carries no bounds.
+    when the chain carries no bounds, and for a flow that has no bijector
+    yet (``_bijector_info`` None: not given one and not trained).
     """
+    if _bijector_info is None:
+        return None
     if _bijector_info[0] == "Chain":
         for tup in _bijector_info[1]:
             result = find_uv_bounds(tup)

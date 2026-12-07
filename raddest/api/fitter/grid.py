@@ -96,6 +96,10 @@ class RegressorGrid(RegressorBase):
         elif callable(gen_new_grid):
             self.gen_new_grid_name = "custom"
             self.gen_new_grid = gen_new_grid
+        else:
+            raise TypeError(
+                f"gen_new_grid must be 'mean_std', 'quantile', or a callable, not {gen_new_grid!r}"
+            )
 
     def _set_gen_new_grid_kwargs(self, gen_new_grid_kwargs: dict | None) -> dict:
         if gen_new_grid_kwargs is None:

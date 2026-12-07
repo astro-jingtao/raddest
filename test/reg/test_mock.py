@@ -1,9 +1,11 @@
+import jax
 import numpy as np
 
 from raddest.api.flowvi import FlowVI
 from raddest.reg.mock import (
     gen_xy_obs_loglinear,
     gen_xy_obs_loglinear_neglogplus,
+    gen_xy_obs_prepare,
     linear_scatter,
     loglinear_scatter,
     loglinear_scatter_student_t,
@@ -221,3 +223,24 @@ class TestMockSeeds:
             seed=3,
         )
         np.testing.assert_array_equal(n[1], b[1])
+
+    def test_return_numpy_false_keeps_the_device_arrays(self, session_flows):
+        # the arrays the flows sample stay as they are; the numpy route
+        # converts exactly those
+        xflow, yflow = session_flows
+        kw = {
+            "x_range": (0.5, 3.5),
+            "x_err_range": (0.0, 0.4),
+            "y_range": (1.0, 100.0),
+            "y_err_range": (0.0, 10.0),
+            "n": 100,
+            "x_transfer": xflow.transfer,
+            "x_transfer_params": xflow.transfer_params,
+            "y_transfer": yflow.transfer,
+            "y_transfer_params": yflow.transfer_params,
+        }
+        raw = gen_xy_obs_prepare(xflow.flow, yflow.flow, seed=3, **kw)
+        arrays = gen_xy_obs_prepare(xflow.flow, yflow.flow, seed=3, return_numpy=True, **kw)
+        assert all(isinstance(a, jax.Array) for a in raw)
+        for a, b in zip(raw, arrays):
+            np.testing.assert_array_equal(np.asarray(a), b)

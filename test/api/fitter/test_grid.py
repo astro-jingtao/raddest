@@ -68,6 +68,20 @@ class TestRegressorGridInit:
         )
         assert regressor.gen_new_grid_name == "custom"
 
+    def test_gen_new_grid_of_another_type_raises(self, session_flows):
+        # neither a known name nor a callable: refused at construction, not
+        # as a missing attribute at the first fit
+        xflow, yflow = session_flows
+        with pytest.raises(TypeError, match="gen_new_grid must be"):
+            RegressorGrid(
+                xflow,
+                yflow,
+                lambda x, params: params[0] * x + params[1],
+                parser=lambda res, iargs: np.zeros((len(res), 5)),
+                print_mean_std=lambda a, b: None,
+                gen_new_grid=5,
+            )
+
 
 class TestRegressorGridLayering:
     """The grid machinery is statistic-agnostic; KS is one binding of it."""
@@ -95,6 +109,21 @@ class TestRegressorGridLayering:
             print_mean_std=lambda a, b: None,
         )
         assert regressor.compare_constructor is construct_ks_compare
+
+    def test_the_jax_backend_needs_its_batch_compare(self):
+        # a numpy-built regressor binds no jax batch compare: claiming the
+        # jax backend is refused before anything is evaluated
+        regressor = RegressorKS(
+            None,
+            None,
+            lambda x, params: x,
+            parser=lambda res, iargs: res,
+            print_mean_std=lambda a, b: None,
+        )
+        assert regressor.compare_batch_constructor is None
+        regressor.backend = "jax"
+        with pytest.raises(ValueError, match="defines no jax grid backend"):
+            regressor.fit(None, None, params_list=[[1.0]], N=10)
 
     def test_energy_regressor_is_grid_not_ks(self):
         assert issubclass(RegressorEnergyPT, RegressorGrid)

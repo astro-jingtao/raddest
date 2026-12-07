@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 from raddest.api.fitter import LogLinearEnergyGrad, LogLinearEnergyPT, LogLinearKS, RegressorBase
+from raddest.api.fitter.base import _grid_confidence_set, _same
 
 
 class TestRegressorBaseBranches:
@@ -67,3 +68,31 @@ class TestRegressorSeed:
         assert D_a == D_b
         D_c, _ = regressor_pt.ks_test(params, x_obs, y_obs, N=100, M=100, seed=1)
         assert D_c != D_a
+
+
+class TestSame:
+    def test_entries_compare_by_type(self):
+        assert _same(None, None)
+        assert not _same(None, 1)
+        assert not _same(1, None)
+        assert _same({"n": 1, "s": (1.0, 2.0)}, {"n": 1, "s": (1.0, 2.0)})
+        assert not _same({"n": 1}, {"n": 2})
+        assert not _same({"n": 1}, {"m": 1})
+        assert _same([1, 2], (1, 2))
+        assert not _same([1, 2], [1, 3])
+        assert _same(3, 3)
+        assert not _same(3, 4)
+
+
+class TestGridConfidenceSet:
+    def test_an_empty_set_has_no_projections(self):
+        # every p-value at the permutation floor: nothing is a member, so no
+        # axis has an extent, nothing is censored, and the set says it is empty
+        axis = np.linspace(0.0, 1.0, 3)
+        res_arr = np.array([[a, b, 1.0, 1 / 201] for a in axis for b in axis])
+        cs = _grid_confidence_set(res_arr, [axis, axis], alpha=0.05)
+        assert cs.empty
+        assert not cs.member.any()
+        assert np.isnan(cs.lower).all()
+        assert np.isnan(cs.upper).all()
+        assert not cs.censored.any()

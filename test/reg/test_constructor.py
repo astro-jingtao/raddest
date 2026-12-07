@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from raddest.reg.constructor import (
+    _accepts_rng,
     _ks_analytic_p,
     _ks_numerator,
     construct_generator_cond,
@@ -618,6 +619,35 @@ class TestConstructKsCompareJax:
         assert np.all((out[:, 1] >= 0) & (out[:, 1] <= 1))
         with pytest.raises(ValueError, match="2D"):
             self._batch()(np.array([1.0, 0.1, 0.3]))
+
+    def test_defaults_are_the_y_table_range_and_a_fresh_seed(self, monkeypatch):
+        x_gen = np.linspace(1, 2, 80)
+
+        def build(**kw):
+            return construct_ks_compare_jax(
+                linear_scatter_jax,
+                np.linspace(1, 2, 60),
+                np.linspace(1, 3, 60),
+                x_gen,
+                x_gen,
+                y_kdt=np.linspace(0, 5, 200),
+                y_err_kdt=np.full(200, 0.1),
+                **kw,
+            )
+
+        params = np.array([[1.0, 0.1, 0.3], [2.0, 0.0, 0.5]])
+        # the clip is the y table's range and the seed a fresh draw: with
+        # that draw fixed, the defaults give the explicit call's output
+        monkeypatch.setattr("raddest.reg.constructor.fresh_seed", lambda: 3)
+        np.testing.assert_array_equal(build()(params), self._batch()(params))
+
+
+class TestAcceptsRng:
+    def test_only_a_declared_rng_keyword_counts(self):
+        assert _accepts_rng(lambda x, rng=None: x)
+        assert not _accepts_rng(lambda x, rng, /: x)
+        assert not _accepts_rng(lambda **kwargs: 1)
+        assert not _accepts_rng(None)
 
 
 class TestPiecewiseParams:
