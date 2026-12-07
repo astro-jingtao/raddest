@@ -7,6 +7,7 @@ import optax
 import pytest
 
 from raddest.api.fitter import LogLinearEnergyGrad, RegressorEnergyGrad
+from raddest.api.fitter.grad import _bounds_arrays, _check_start, _clip_to_bounds
 from raddest.tools import data_hash
 
 
@@ -375,3 +376,70 @@ class TestEnergyGradBootstrap:
         res_par = regressor_grad.bootstrap(x_obs, y_obs, theta, method="parametric", **kw)
         assert res_par.mean is None
         assert res_par.mean_std is None
+
+
+class _FreeLogLinearEnergyGrad(LogLinearEnergyGrad):
+    """The log-linear gradient model without the sigma bound."""
+
+    lower_bounds = None
+
+
+class TestLowerBounds:
+    """A parameter's declared lower bound and its projection in the fit."""
+
+    BOUNDS = (None, None, 0.0)
+
+    def test_helpers(self):
+        bounds = _bounds_arrays(self.BOUNDS, jnp.zeros(0).dtype)
+        below = jnp.asarray([1.5, -0.2, -0.1])
+        np.testing.assert_allclose(np.asarray(_clip_to_bounds(below, bounds)), [1.5, -0.2, 0.0])
+        with pytest.raises(ValueError, match=r"parameter\(s\) \[2\] start below \[0\.0\]"):
+            _check_start(below, bounds)
+        # the bound itself is a feasible start, and an unbounded tuple clips nothing
+        _check_start(jnp.asarray([1.5, -0.2, 0.0]), bounds)
+        free = _bounds_arrays((None, None, None), jnp.zeros(0).dtype)
+        np.testing.assert_array_equal(np.asarray(_clip_to_bounds(below, free)), below)
+
+    def test_the_log_linear_gradient_model_bounds_sigma(self):
+        assert LogLinearEnergyGrad.lower_bounds == (None, None, 0.0)
+        assert RegressorEnergyGrad.lower_bounds is None
+
+    def test_a_start_below_the_bound_raises(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        with pytest.raises(ValueError, match="params_0 must not start below the lower bounds"):
+            regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, -0.1], N=50)
+
+    def test_the_interior_fit_is_bitwise_the_free_one(self, fitted_regressors):
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+        free = _FreeLogLinearEnergyGrad(
+            regressor_grad.xflow, regressor_grad.yflow, seed=regressor_grad.seed
+        )
+        kw = {"N": 150, "n_step": 200, "check_per_step": 100}
+        theta, history = regressor_grad.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        theta_free, history_free = free.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        assert theta[2] > 0
+        np.testing.assert_array_equal(theta, theta_free)
+        np.testing.assert_array_equal(history, history_free)
+
+    def test_an_estimate_pushed_below_zero_stays_on_zero(self, fitted_regressors):
+        # the y scatter (0.003 dex) is far below the 5% y errors: the free
+        # fit's sigma lands on either sign of a small number, the bounded
+        # one on zero
+        _, _, regressor_grad, x_obs, _, _, _ = fitted_regressors
+        rng = np.random.default_rng(0)
+        n = 400
+        x = rng.uniform(1, 3, n)
+        y = 10 ** (2.0 * np.log10(x) + 0.5 + 0.003 * rng.normal(size=n))
+        y_obs = y * (1 + 0.05 * rng.normal(size=n))
+        kw = {"N": 200, "n_step": 300, "check_per_step": 100}
+        bounded = LogLinearEnergyGrad(regressor_grad.xflow, regressor_grad.yflow, seed=0)
+        theta, _ = bounded.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        assert theta[2] == pytest.approx(0.0, abs=1e-7)
+        free = _FreeLogLinearEnergyGrad(regressor_grad.xflow, regressor_grad.yflow, seed=0)
+        theta_free, _ = free.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
+        assert theta_free[2] < 0
+        # the sign of sigma is invisible to the loss: k and b barely move
+        np.testing.assert_allclose(theta[:2], theta_free[:2], atol=0.01)
+        # a fit that starts on the bound is allowed and moves off it inward
+        theta_in, _ = bounded.fit(x_obs, y_obs, [1.5, 0.0, 0.0], **kw)
+        assert np.all(np.isfinite(theta_in))

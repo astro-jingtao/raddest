@@ -51,6 +51,10 @@ regressor = LogLinearEnergyGrad(xflow, yflow, seed=0)
 params_hat, loss_history = regressor.fit(x_obs, y_obs, jnp.asarray([k0, b0, sig0]), N=1000)
 ```
 
+### The scatter stays non-negative
+
+`sig` is a scatter, and the energy distance cannot tell `sig` from `-sig`: both generate the same distribution. A free optimizer therefore settles on either sign — with a scatter far below the y errors, the estimate comes out negative in about half the seeds. `LogLinearEnergyGrad` declares `sig >= 0` (`RegressorEnergyGrad.lower_bounds`), and `fit` raises every iterate back onto the bound: away from it the fit is the unconstrained one, and an estimate the data push below it stays on it. `params_0` must not start below the bound. `covariance` evaluates its sandwich at the fitted parameters and describes an interior optimum; it does not describe an estimate on the bound.
+
 ### The gradient regressor's seed
 
 The regressor's `seed` is the one authority over its randomness: `fit` draws its whole synthetic sample from it, `covariance` evaluates the sandwich on that same design, and `bootstrap` derives every replicate's draws from a child of it. The stateless tools (`sample`, `ks_test`, `energy_test`) and the ML integration design default their per-call `seed` to the regressor's seed too, so a call on one regressor repeats itself; pass another `seed` for another draw. `FlowVI.fit`, `FlowVI.sample`, and the flow sampling take `seed` per call, None meaning fresh.

@@ -545,9 +545,14 @@ class LogLinearEnergyGrad(RegressorEnergyGrad):
     """Log-linear regression fitted by minimizing the energy distance.
 
     The model is y = 10^(k * log10(x) + b + sig * eps) with eps a fixed
-    unit-normal draw; parameters are (k, b, sig). ``seed`` is the
-    regressor's seed, as in `RegressorEnergyGrad`.
+    unit-normal draw; parameters are (k, b, sig). ``sig`` is a scatter and
+    is constrained to be non-negative (`RegressorEnergyGrad.lower_bounds`),
+    so the estimate never lands on the negative branch that the energy
+    distance cannot tell from the positive one. ``seed`` is the regressor's
+    seed, as in `RegressorEnergyGrad`.
     """
+
+    lower_bounds = (None, None, 0.0)
 
     def __init__(
         self, xflow: FlowVI, yflow: FlowVI, *, seed: int | np.random.Generator | None = None

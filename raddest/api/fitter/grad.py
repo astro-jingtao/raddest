@@ -36,6 +36,35 @@ if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
 
 
+def _bounds_arrays(
+    lower_bounds: tuple[float | None, ...], dtype: jnp.dtype
+) -> tuple[jax.Array, jax.Array]:
+    """``lower_bounds`` as two arrays: the bound of every parameter (0 where
+    unbounded) and which parameters are bounded."""
+    lower = jnp.asarray([0.0 if bound is None else bound for bound in lower_bounds], dtype=dtype)
+    bounded = jnp.asarray([bound is not None for bound in lower_bounds])
+    return lower, bounded
+
+
+def _clip_to_bounds(params: jax.Array, bounds: tuple[jax.Array, jax.Array]) -> jax.Array:
+    """``params`` with every bounded parameter raised to its bound: the
+    projection that keeps the optimizer's iterates feasible."""
+    lower, bounded = bounds
+    return jnp.where(bounded, jnp.maximum(lower, params), params)
+
+
+def _check_start(params: jax.Array, bounds: tuple[jax.Array, jax.Array]) -> None:
+    """Raise when a bounded parameter starts below its bound: the start
+    must be feasible."""
+    lower, bounded = (np.asarray(a) for a in bounds)
+    below = np.flatnonzero(bounded & (np.asarray(params) < lower))
+    if below.size:
+        raise ValueError(
+            "params_0 must not start below the lower bounds of the bounded parameters: "
+            f"parameter(s) {below.tolist()} start below {lower[below].tolist()}"
+        )
+
+
 class RegressorEnergyGrad(RegressorBase):
     """Fit by minimizing the energy distance with gradient descent.
 
@@ -58,7 +87,20 @@ class RegressorEnergyGrad(RegressorBase):
     ``scale`` is a property of the data, not of the regressor:
     :meth:`covariance` and :meth:`bootstrap` take it explicitly and do not
     reuse the fit's unless asked to (``last_fit=True``).
+
+    ``lower_bounds`` is the class's declaration of a bound under which a
+    parameter has no meaning — a scatter below 0 is the scatter of its
+    absolute value, and a free optimizer settles on either sign. After
+    every update a bounded parameter is raised to its bound when the step
+    took it below: away from the bound the fit is the unconstrained one,
+    and an estimate that the data push below the bound stays on it.
+    ``params_0`` must not start below the bound. :meth:`covariance`
+    evaluates its sandwich at the fitted parameters, which describes an
+    interior optimum: an estimate that sits on the bound is not one, and
+    the sandwich does not describe its distribution.
     """
+
+    lower_bounds: tuple[float | None, ...] | None = None
 
     def __init__(
         self,
@@ -173,6 +215,12 @@ class RegressorEnergyGrad(RegressorBase):
             optimizer and its settings — which :meth:`covariance` and
             :meth:`bootstrap` check their arguments against (``check``) or
             reuse (``last_fit=True``).
+
+        Raises
+        ------
+        ValueError
+            A parameter with a lower bound (``lower_bounds``) starts below
+            it.
         """
         ranges = self._resolved_ranges(x_range, x_err_range, y_range, y_err_range)
         params, loss_history = self._fit(
@@ -285,11 +333,14 @@ class RegressorEnergyGrad(RegressorBase):
             y_err_range=y_err_range,
         )
 
+        params = _as_jax_float(params_0)
+        bounds = _bounds_arrays(self.lower_bounds or (None,) * len(params), params.dtype)
+        _check_start(params, bounds)
+
         def loss_and_grad(params: jax.Array) -> tuple[jax.Array, jax.Array]:
             values, grads = zip(*(loss.value_and_grad(params) for loss in losses))
             return jnp.mean(jnp.stack(values), axis=0), jnp.mean(jnp.stack(grads), axis=0)
 
-        params = _as_jax_float(params_0)
         if optimizer is None:
             optimizer = optax.adam(lr)
         opt_state = optimizer.init(params)
@@ -300,7 +351,7 @@ class RegressorEnergyGrad(RegressorBase):
         for i in range(n_step):
             loss_value, grads = loss_and_grad(params)
             updates, opt_state = optimizer.update(grads, opt_state, params)
-            params = optax.apply_updates(params, updates)
+            params = _clip_to_bounds(optax.apply_updates(params, updates), bounds)
 
             if i % check_per_step == 0:
                 loss_history.append(float(loss_value))
