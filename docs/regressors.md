@@ -79,5 +79,5 @@ Every regressor carries one `seed`, a constructor argument of `RegressorBase` th
 
 - `raddest.api.fitter` — the classes above, as a package layered by role: `base.py` (`RegressorBase` with the shared result records and design checks), `ml.py` / `grid.py` / `grad.py` (the three fit strategies), and `models.py` (the concrete regressors that bind a model family to a strategy). Every class is imported from `raddest.api.fitter` itself.
 - `raddest.reg.mock` — scatter families, conditional generators, flow-pair mock draws (statistic-agnostic, shared by all strategies); the `(k, b, sig)` grid parser/printer helpers live with the grid machinery in `raddest.grid_search`.
-- `raddest.reg.ks` — the KS comparators; `raddest.reg.energy` — the energy distance/test and its compare/loss constructors.
+- `raddest.reg.constructor` also carries the KS compare of the grid (`construct_ks_compare`, `construct_ks_compare_jax`, `ks2d2s_permutation(_jax)`); `raddest.reg.energy` — the energy distance/test and its compare/loss constructors.
 - `raddest.reg.constructor` — likelihood/step/generator factories; `raddest.reg.map` — the (obs, err) grid integration; `raddest.reg.func(_jax)` — the model functions and their jax twins.

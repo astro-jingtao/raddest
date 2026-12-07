@@ -14,11 +14,6 @@ from raddest.reg.constructor import (
     ks2d2s_permutation_jax,
 )
 from raddest.reg.func_jax import linear_scatter_jax
-import raddest.reg.ks as ks_mod
-from raddest.reg.ks import (
-    compare_loglinear,
-    get_ks_reg_loglinear,
-)
 from raddest.reg.mock import (
     gen_xy_obs_loglinear,
     gen_xy_obs_loglinear_neglogplus,
@@ -181,77 +176,12 @@ class TestGenXYObsLoglinear:
         assert np.asarray(x_obs_gen).shape == (50,)
 
 
-class TestGetKSRegLoglinear:
-    @staticmethod
-    def _inputs(seed: int) -> tuple[tuple, dict]:
-        rng = np.random.default_rng(seed)
-        x_gen = rng.uniform(1, 10, size=60)
-        y_kdt = np.linspace(2, 100, 200)
-        y_err_kdt = np.full(200, 0.5)
-        x_obs = rng.uniform(1, 10, size=60)
-        y_obs = 10 ** (2 * np.log10(x_obs) + 0.5 + rng.normal(scale=0.1, size=60))
-        return (x_gen, x_gen, y_kdt, y_err_kdt), {"x_obs": x_obs, "y_obs": y_obs}
-
-    PARAMS = (2.0, 0.5, 0.1)
-
-    def test_runs_with_nboot(self):
-        args, kw = self._inputs(3)
-        _D, p = get_ks_reg_loglinear(*args, self.PARAMS, nboot=20, n_jobs=1, **kw)
-        assert 0 <= p <= 1
-
-    def test_bootstrap_follows_the_rng(self, monkeypatch):
-        seen = {}
-
-        def fake_ks2d2s(*args, **kwargs):
-            seen.update(kwargs)
-            return 0.0, 0.5
-
-        monkeypatch.setattr(ks_mod, "ks2d2s", fake_ks2d2s)
-        args, kw = self._inputs(3)
-        rng = np.random.default_rng(7)
-        get_ks_reg_loglinear(*args, self.PARAMS, nboot=50, rng=rng, **kw)
-        assert seen["rng"] is rng
-        assert seen["nboot"] == 50
-
-    def test_bootstrap_reproducible_under_the_rng(self):
-        args, kw = self._inputs(3)
-        results = [
-            get_ks_reg_loglinear(*args, self.PARAMS, nboot=50, rng=np.random.default_rng(7), **kw)
-            for _ in range(2)
-        ]
-        assert results[0] == results[1]
-
-
-class TestCompareLoglinear:
-    def test_runs(self):
-        rng = np.random.default_rng(11)
-        x_gen = rng.uniform(1, 10, size=50)
-        y_kdt = np.linspace(2, 100, 200)
-        y_err_kdt = np.full(200, 0.5)
-        x_obs = rng.uniform(1, 10, size=50)
-        y_obs = 10 ** (2 * np.log10(x_obs) + 0.5 + rng.normal(scale=0.1, size=50))
-
-        np.random.seed(0)
-        _D, p = compare_loglinear(
-            2.0,
-            0.5,
-            0.1,
-            x_gen=x_gen,
-            x_obs_gen=x_gen,
-            y_gen_kdt=y_kdt,
-            y_err_gen_kdt=y_err_kdt,
-            x_obs=x_obs,
-            y_obs=y_obs,
-        )
-        assert 0 <= p <= 1
-
-
 class TestMockSeeds:
     @staticmethod
     def _tables() -> tuple[np.ndarray, np.ndarray]:
         return np.linspace(2, 100, 200), np.full(200, 0.5)
 
-    def test_x2y_and_comparators_follow_the_rng(self):
+    def test_x2y_follows_the_rng(self):
         rng = np.random.default_rng(5)
         x_gen = rng.uniform(1, 10, size=60)
         y_kdt, y_err_kdt = self._tables()
@@ -262,28 +192,6 @@ class TestMockSeeds:
             x_gen, x_gen, y_kdt, y_err_kdt, k=2.0, b=0.5, sig=0.1, rng=np.random.default_rng(3)
         )
         np.testing.assert_array_equal(a[1], b[1])
-        x_obs = rng.uniform(1, 10, size=60)
-        y_obs = 10 ** (2 * np.log10(x_obs) + 0.5 + rng.normal(scale=0.1, size=60))
-        kw = {"x_obs": x_obs, "y_obs": y_obs}
-        da = get_ks_reg_loglinear(
-            x_gen, x_gen, y_kdt, y_err_kdt, (2.0, 0.5, 0.1), rng=np.random.default_rng(3), **kw
-        )
-        db = get_ks_reg_loglinear(
-            x_gen, x_gen, y_kdt, y_err_kdt, (2.0, 0.5, 0.1), rng=np.random.default_rng(3), **kw
-        )
-        assert da == db
-        ca = compare_loglinear(
-            2.0,
-            0.5,
-            0.1,
-            x_gen=x_gen,
-            x_obs_gen=x_gen,
-            y_gen_kdt=y_kdt,
-            y_err_gen_kdt=y_err_kdt,
-            rng=np.random.default_rng(3),
-            **kw,
-        )
-        assert ca == da
 
     def test_gen_xy_obs_loglinear_reproducible_under_seed(self, session_flows):
         xflow, yflow = session_flows
