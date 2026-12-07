@@ -1,10 +1,12 @@
 """Grid-search machinery: weighted result summaries, parallel or batched
-grid evaluation, zoom-in iteration, new-grid generators, and the
-(k, b, sig)-family result parser/printer helpers plugged into the
-``parser``/``print_mean_std`` slots."""
+evaluation of a parameter grid or of a quasi-random point set, zoom-in
+iteration, new-grid generators, and the (k, b, sig)-family result
+parser/printer helpers plugged into the ``parser``/``print_mean_std``
+slots."""
 
 from __future__ import annotations
 
+from functools import partial
 import itertools
 from typing import Callable
 import warnings
@@ -12,6 +14,7 @@ import warnings
 from joblib import Parallel, delayed
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.stats import qmc
 from statsmodels.stats.weightstats import DescrStatsW
 
 
@@ -61,6 +64,31 @@ def child_seeds(seed: int | None, n: int) -> list[int | None]:
     return [int(s) for s in np.random.SeedSequence(seed).generate_state(n, dtype=np.uint64)]
 
 
+def _evaluate_points(
+    func: Callable,
+    iargs: list[tuple],
+    point_seeds: list[int | None],
+    num_process: int,
+    batch_func: Callable | None,
+) -> list[tuple]:
+    """``func`` at every parameter point of ``iargs``: through
+    ``batch_func`` on the whole set at once, or — per-point backend — on
+    joblib workers, each point called with its own seed of ``point_seeds``
+    (as the keyword ``seed``; a None seed is not passed)."""
+    if batch_func is not None:
+        params_grid = np.asarray(iargs, dtype=float)
+        return list(map(tuple, batch_func(params_grid)))
+    with warnings.catch_warnings():
+        # loky starts a worker with fork and exec: the child runs a fresh
+        # interpreter, so the warning jax raises from os.fork (a forked
+        # process cannot carry jax's threads) does not describe these workers.
+        warnings.filterwarnings("ignore", message="os.fork.* was called", category=RuntimeWarning)
+        return Parallel(n_jobs=num_process)(
+            delayed(func)(*args, **({} if s is None else {"seed": s}))
+            for args, s in zip(iargs, point_seeds)
+        )
+
+
 def grid_search(
     func: Callable,
     parmas: list,
@@ -90,23 +118,70 @@ def grid_search(
     measured trade-off.
     """
     iargs = list(itertools.product(*parmas))
-    if batch_func is None:
-        point_seeds = child_seeds(seed, len(iargs))
-        with warnings.catch_warnings():
-            # loky starts a worker with fork and exec: the child runs a fresh
-            # interpreter, so the warning jax raises from os.fork (a forked
-            # process cannot carry jax's threads) does not describe these workers.
-            warnings.filterwarnings(
-                "ignore", message="os.fork.* was called", category=RuntimeWarning
-            )
-            res = Parallel(n_jobs=num_process)(
-                delayed(func)(*args, **({} if s is None else {"seed": s}))
-                for args, s in zip(iargs, point_seeds)
-            )
-    else:
-        params_grid = np.asarray(iargs, dtype=float)
-        res = list(map(tuple, batch_func(params_grid)))
+    res = _evaluate_points(func, iargs, child_seeds(seed, len(iargs)), num_process, batch_func)
     return parser(res, iargs)
+
+
+def _sobol_points(ranges: list, n_points: int, seed: int | None) -> np.ndarray:
+    """``n_points`` scrambled Sobol points of the box whose per-parameter
+    bounds are the first and last value of each element of ``ranges``, as an
+    ``(n_points, n_par)`` array. ``seed`` fixes the scramble."""
+    low = np.array([r[0] for r in ranges], dtype=float)
+    high = np.array([r[-1] for r in ranges], dtype=float)
+    with warnings.catch_warnings():
+        # scipy asks for a power of two for the balance properties of the
+        # sequence; the low-discrepancy coverage holds at any count, which is
+        # all a search asks of the point set.
+        warnings.simplefilter("ignore", UserWarning)
+        unit = qmc.Sobol(d=len(ranges), scramble=True, seed=seed).random(n_points)
+    return qmc.scale(unit, low, high)
+
+
+def qmc_search(
+    func: Callable,
+    ranges: list,
+    parser: Callable,
+    num_process: int = 10,
+    batch_func: Callable | None = None,
+    *,
+    n_points: int,
+    seed: int | None = None,
+) -> np.ndarray:
+    """Evaluate ``func`` at ``n_points`` quasi-random parameter points: the
+    counterpart of :func:`grid_search` for a search that has no grid.
+
+    ``ranges`` has one element per parameter and its first and last value
+    bound the box — a ``(low, high)`` pair, or a grid axis as
+    :func:`zoom_in_grid` passes its rounds. The points are a scrambled Sobol
+    set. At a power of two every axis of the unit box is cut into
+    ``n_points`` equal bins that hold exactly one point each, so each
+    parameter is scanned as finely as the point count allows while the joint
+    box stays uniformly covered; a grid with that per-axis resolution costs
+    ``n_points ** n_par`` evaluations. Any other count is still a
+    low-discrepancy set.
+
+    ``batch_func``, ``num_process`` and ``parser`` are as in
+    :func:`grid_search`, the point set taking the place of the cartesian
+    product. ``seed`` fixes the scramble and, on the per-point backend, gives
+    every point its own child seed; without one the scramble is fresh and
+    ``func`` is called without a ``seed``.
+    """
+    if n_points < 1:
+        raise ValueError(f"n_points must be at least 1, not {n_points}")
+    scramble_seed, *point_seeds = child_seeds(seed, 1 + n_points)
+    points = _sobol_points(ranges, n_points, scramble_seed)
+    iargs = [tuple(p) for p in points]
+    res = _evaluate_points(func, iargs, point_seeds, num_process, batch_func)
+    return parser(res, iargs)
+
+
+def _set_search(n_points: int | None) -> Callable:
+    """The evaluation of one parameter set for :func:`zoom_in_grid` and the
+    regressors' refinement: :func:`grid_search`, or :func:`qmc_search` with
+    ``n_points`` points. None is the grid."""
+    if n_points is None:
+        return grid_search
+    return partial(qmc_search, n_points=n_points)
 
 
 def _settled(
@@ -147,11 +222,18 @@ def zoom_in_grid(
     early_stop: bool = True,
     stop_sigma: float = 2.0,
     stop_patience: int = 2,
+    n_points: int | None = None,
 ) -> np.ndarray:
     """Iterate grid_search with grids regenerated from the weighted fit,
     stopping when the zoom has settled or after max_i rounds. ``seed`` gives
     each round its own child seed for the per-point draws (see
     :func:`grid_search`).
+
+    ``n_points`` replaces every round's grid by ``n_points`` quasi-random
+    points of the box spanned by the round's axes (:func:`qmc_search`): the
+    first and last value of each axis of ``params`` and of every grid
+    ``gen_new_grid`` returns bound the box, and the ``n`` of ``gen_new_grid``
+    is unused. None is the grid.
 
     Settled (:func:`_settled`): for ``stop_patience`` consecutive rounds, the
     weighted center of every parameter moved by less than ``stop_sigma`` times
@@ -165,7 +247,8 @@ def zoom_in_grid(
     zero. ``early_stop=False`` always runs the ``max_i`` rounds."""
     n_par = len(params)
     round_seeds = child_seeds(seed, 1 + max_i)
-    res_arr = grid_search(
+    search = _set_search(n_points)
+    res_arr = search(
         func, params, parser, num_process=num_process, batch_func=batch_func, seed=round_seeds[0]
     )
     res_mean, res_std = get_weighted_res(res_arr[:, :n_par].T, res_arr[:, w_index])
@@ -177,7 +260,7 @@ def zoom_in_grid(
 
     for i in range(max_i):
         params = gen_new_grid(res_arr, n_par=n_par, w_index=w_index)
-        res_arr = grid_search(
+        res_arr = search(
             func,
             params,
             parser,

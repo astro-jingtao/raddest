@@ -64,7 +64,7 @@ Every regressor carries one `seed`, a constructor argument of `RegressorBase` th
 ## The strategy axis
 
 - **`RegressorML`** — maximum likelihood: the flows are integrated into (x_ext, y_ext, w) points and weights, and a jit-compiled gradient trainer maximizes the weighted log-likelihood. Posterior access via QMC or MCMC on the same machinery.
-- **`RegressorGrid`** — distribution-test grid search: each grid point generates a synthetic 2D sample, a two-sample statistic scores it against the observed sample, and the p-value weights the zoom-in grid. The statistic is a bound `compare_constructor`; the base class binds none and `fit` raises without one.
+- **`RegressorGrid`** — distribution-test grid search: each grid point generates a synthetic 2D sample, a two-sample statistic scores it against the observed sample, and the p-value weights the zoom-in grid (`n_points=` searches a quasi-random point set instead, [ks_usage.md](ks_usage.md)). The statistic is a bound `compare_constructor`; the base class binds none and `fit` raises without one.
   - **`RegressorKS`** — the KS binding: `construct_ks_compare` (`ndtest.ksnd.ks2d2s`).
   - **`RegressorEnergyPT`** — the energy binding: the permutation energy-distance test, with a `numpy` backend (one joblib worker per grid point) and a `jax` backend (the whole grid as batched matrix products on the GPU). `LogLinearEnergyPT` runs either; cross-backend parity is pinned by `test/reg/test_energy.py` and `test/api/fitter/test_grid.py`.
 - **`RegressorEnergyGrad`** — no grid: the synthetic sample is generated differentiably from the parameters and the energy distance to the observed sample is minimized directly.

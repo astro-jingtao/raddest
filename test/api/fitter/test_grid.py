@@ -616,3 +616,96 @@ class TestEarlyStop:
         assert ("settled" in out) or ("max iteration reached" in out)
         assert res.shape[1] == 5
         assert np.all(np.isfinite(mean))
+
+
+@pytest.mark.slow
+class TestGridFitQuasiRandomPoints:
+    """``fit(n_points=...)``: every search of the zoom-in and the refinement
+    evaluates a scrambled Sobol point set of the round's box in place of a
+    grid."""
+
+    AXES = [np.linspace(1.5, 2.5, 4), np.linspace(0.2, 0.8, 4), np.linspace(0.05, 0.2, 3)]
+
+    def test_the_first_round_is_the_same_point_set_on_both_backends(self, fitted_regressors):
+        regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"params_list": self.AXES, "N": 100, "max_i": 0, "refine": False, "n_points": 64}
+        res_np = regressor_pt.fit(x_obs, y_obs, num_process=2, **kw)[2]
+        res_jax = regressor_pt_jax.fit(x_obs, y_obs, **kw)[2]
+        assert res_np.shape == res_jax.shape == (64, 5)
+        # the regressors share their seed, which fixes the scramble: both
+        # backends score the same points, inside the initial box
+        np.testing.assert_allclose(res_np[:, :3], res_jax[:, :3])
+        low = [axis[0] for axis in self.AXES]
+        high = [axis[-1] for axis in self.AXES]
+        assert (res_np[:, :3] >= low).all()
+        assert (res_np[:, :3] <= high).all()
+        assert np.corrcoef(res_np[:, 3], res_jax[:, 3])[0, 1] > 0.9
+
+    def test_reproducible_under_the_regressor_seed(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+
+        def fit(seed):
+            regressor = LogLinearEnergyPT(
+                regressor_pt.xflow, regressor_pt.yflow, permutations=20, seed=seed
+            )
+            return regressor.fit(
+                x_obs,
+                y_obs,
+                params_list=self.AXES,
+                N=100,
+                num_process=1,
+                max_i=1,
+                refine=False,
+                n_points=64,
+            )[2]
+
+        np.testing.assert_array_equal(fit(5), fit(5))
+        assert not np.allclose(fit(5)[:, :3], fit(6)[:, :3])
+
+    def test_the_refinement_searches_the_refine_box(self, fitted_regressors):
+        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
+        regressor = LogLinearEnergyPT(
+            regressor_pt.xflow, regressor_pt.yflow, permutations=20, backend="jax", seed=0
+        )
+        boxes = []
+        gen_new_grid = regressor.gen_new_grid
+
+        def recording_gen_new_grid(res_arr, **kwargs):
+            axes = gen_new_grid(res_arr, **kwargs)
+            boxes.append([(axis[0], axis[-1]) for axis in axes])
+            return axes
+
+        regressor.gen_new_grid = recording_gen_new_grid
+        res = regressor.fit(
+            x_obs,
+            y_obs,
+            params_list=self.AXES,
+            N=100,
+            max_i=2,
+            n_points=64,
+            gen_new_grid_kwargs={"n": 3},
+        )[2]
+        # two zoom rounds, then the refinement; every search has n_points
+        # points whatever n the grid generator was given
+        assert len(boxes) == 3
+        assert res.shape == (64, 5)
+        low = [lo for lo, _ in boxes[-1]]
+        high = [hi for _, hi in boxes[-1]]
+        assert (res[:, :3] >= low).all()
+        assert (res[:, :3] <= high).all()
+
+    def test_the_zoom_closes_on_the_truth(self, fitted_regressors):
+        _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+        mean, std, res = regressor_pt_jax.fit(
+            x_obs, y_obs, params_list=self.AXES, N=300, max_i=10, refine=False, n_points=256
+        )
+        assert res.shape == (256, 5)
+        assert np.all(np.isfinite(mean))
+        assert np.all(std > 0)
+        truth = [TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"]]
+        assert np.all(np.abs(mean - truth) < [0.1, 0.06, 0.05])
+
+    def test_n_points_below_one_raises(self, fitted_regressors):
+        _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+        with pytest.raises(ValueError, match="n_points must be at least 1"):
+            regressor_pt_jax.fit(x_obs, y_obs, params_list=self.AXES, N=50, n_points=0)

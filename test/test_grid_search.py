@@ -7,13 +7,17 @@ import pytest
 
 import raddest.grid_search as grid_search_module
 from raddest.grid_search import (
+    _set_search,
     _settled,
+    _sobol_points,
+    child_seeds,
     flag_bad,
     gen_grid,
     gen_new_grid_mean_std,
     gen_new_grid_quantile,
     get_weighted_res,
     grid_search,
+    qmc_search,
     quantile,
     zoom_in_grid,
 )
@@ -23,6 +27,11 @@ def quad_compare(k, b, c):
     # (stat, p) pair minimized near (k, b, c) = (2, 1, 0.5)
     r = (k - 2) ** 2 + (b - 1) ** 2 + (c - 0.5) ** 2
     return r, np.exp(-10 * r)
+
+
+def quad_compare_seeded(k, b, c, seed=None):
+    # the per-point backend hands every point its seed keyword
+    return quad_compare(k, b, c)
 
 
 def parser(res, iargs):
@@ -265,6 +274,124 @@ class TestGridSearchBatch:
         best = res_arr[np.argmax(res_arr[:, 4])]
         assert best[0] == pytest.approx(2.0, abs=0.1)
         assert best[1] == pytest.approx(1.0, abs=0.1)
+
+
+class TestQmcSearch:
+    """The quasi-random counterpart of grid_search: the searched parameter
+    points are a scrambled Sobol set of the box."""
+
+    AXES = [np.linspace(1, 3, 3), np.linspace(0, 2, 3), np.linspace(0, 1, 2)]
+    BATCH = staticmethod(TestGridSearchBatch.quad_batch)
+
+    def test_points_fill_the_box_and_follow_the_seed(self):
+        points = _sobol_points(self.AXES, 128, seed=0)
+        assert points.shape == (128, 3)
+        assert (points >= [1, 0, 0]).all()
+        assert (points <= [3, 2, 1]).all()
+        # a quasi-random set shares no coordinate between two points, where a
+        # grid has n_par - 1 neighbours on every axis of every point
+        for j in range(3):
+            assert np.unique(points[:, j]).size == 128
+        np.testing.assert_array_equal(points, _sobol_points(self.AXES, 128, seed=0))
+        assert not np.array_equal(points, _sobol_points(self.AXES, 128, seed=1))
+        # a (low, high) pair stands for the axis it spans
+        np.testing.assert_allclose(points, _sobol_points([(1, 3), (0, 2), (0, 1)], 128, seed=0))
+
+    def test_power_of_two_scans_every_axis_in_equal_bins(self):
+        unit = _sobol_points([(0, 1)] * 3, 64, seed=0)
+        for j in range(3):
+            counts = np.bincount((unit[:, j] * 64).astype(int), minlength=64)
+            np.testing.assert_array_equal(counts, np.ones(64, dtype=int))
+
+    def test_any_count_is_a_point_set_and_draws_no_warning(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            res = qmc_search(quad_compare, self.AXES, parser, batch_func=self.BATCH, n_points=100)
+        assert res.shape == (100, 5)
+
+    def test_batch_matches_pointwise(self):
+        kw = {"n_points": 128, "seed": 0}
+        res_point = qmc_search(quad_compare_seeded, self.AXES, parser, num_process=2, **kw)
+        res_batch = qmc_search(quad_compare, self.AXES, parser, batch_func=self.BATCH, **kw)
+        np.testing.assert_allclose(res_batch, res_point)
+
+    def test_rows_carry_their_point_and_the_compare_output(self):
+        res = qmc_search(
+            quad_compare, self.AXES, parser, batch_func=self.BATCH, n_points=128, seed=0
+        )
+        points = _sobol_points(self.AXES, 128, child_seeds(0, 129)[0])
+        np.testing.assert_allclose(res[:, :3], points)
+        stat = ((points - [2, 1, 0.5]) ** 2).sum(axis=1)
+        np.testing.assert_allclose(res[:, 3], stat)
+        np.testing.assert_allclose(res[:, 4], np.exp(-10 * stat))
+
+    def test_every_point_gets_its_own_child_seed(self):
+        seen = []
+
+        def compare(k, b, c, seed=None):
+            seen.append(seed)
+            return quad_compare(k, b, c)
+
+        with joblib.parallel_backend("threading", n_jobs=2):
+            qmc_search(compare, self.AXES, parser, num_process=2, n_points=64, seed=3)
+            assert seen == child_seeds(3, 65)[1:]
+            assert len(set(seen)) == 64
+            seen.clear()
+            qmc_search(compare, self.AXES, parser, num_process=2, n_points=8)
+        assert seen == [None] * 8
+
+    def test_n_points_below_one_raises(self):
+        with pytest.raises(ValueError, match="n_points must be at least 1"):
+            qmc_search(quad_compare, self.AXES, parser, batch_func=self.BATCH, n_points=0)
+
+    def test_set_search_is_the_grid_or_the_point_set(self):
+        assert _set_search(None) is grid_search
+        res = _set_search(64)(quad_compare, self.AXES, parser, batch_func=self.BATCH, seed=0)
+        np.testing.assert_allclose(
+            res,
+            qmc_search(quad_compare, self.AXES, parser, batch_func=self.BATCH, n_points=64, seed=0),
+        )
+
+    def test_zoom_in_searches_each_round_s_box(self):
+        boxes = [[(axis[0], axis[-1]) for axis in self.AXES]]
+        searched = []
+
+        def recording_gen(res_arr, **kwargs):
+            axes = gen_new_grid_mean_std(res_arr, n=3, **kwargs)
+            boxes.append([(axis[0], axis[-1]) for axis in axes])
+            return axes
+
+        def recording_batch(points):
+            searched.append(np.array(points, dtype=float))
+            return self.BATCH(points)
+
+        res_arr = zoom_in_grid(
+            quad_compare,
+            self.AXES,
+            4,
+            parser,
+            recording_gen,
+            print_mean_std=lambda m, s: None,
+            max_i=6,
+            batch_func=recording_batch,
+            n_points=64,
+            seed=0,
+        )
+        # every round is a 64-point set whatever n the grid generator was
+        # given, and the points lie in the box the round's axes span
+        assert len(searched) == len(boxes)
+        for points, box in zip(searched, boxes):
+            assert points.shape == (64, 3)
+            assert (points >= [lo for lo, _ in box]).all()
+            assert (points <= [hi for _, hi in box]).all()
+        assert res_arr.shape == (64, 5)
+        best = res_arr[np.argmax(res_arr[:, 4])]
+        assert best[0] == pytest.approx(2.0, abs=0.1)
+        assert best[1] == pytest.approx(1.0, abs=0.1)
+        # the zoom closes on the optimum: the last box is narrower than the first
+        first_width = max(hi - lo for lo, hi in boxes[0])
+        last_width = max(hi - lo for lo, hi in boxes[-1])
+        assert last_width < first_width
 
 
 class TestGenNewGrid:

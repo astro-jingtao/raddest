@@ -13,6 +13,7 @@ from numpy.typing import ArrayLike
 
 from raddest.api.fitter.base import GridConfidenceSet, RegressorBase, _grid_confidence_set
 from raddest.grid_search import (
+    _set_search,
     child_seeds,
     gen_new_grid_mean_std,
     gen_new_grid_quantile,
@@ -211,6 +212,7 @@ class RegressorGrid(RegressorBase):
         refine: bool = True,
         gen_new_grid_kwargs: dict | None = None,
         gen_new_grid_refine_kwargs: dict | None = None,
+        n_points: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Fit model parameters to observed data using grid-based search and refinement.
@@ -221,6 +223,9 @@ class RegressorGrid(RegressorBase):
         distributions via the bound two-sample compare statistic, and iteratively zooms into regions of
         low distribution difference. An optional refinement step performs a final dense
         grid search around the best-fit region obtained from the zoom-in procedure.
+        With ``n_points`` every search evaluates quasi-random parameter points of
+        the round's box instead of a grid
+        (:func:`raddest.grid_search.qmc_search`).
 
         The zoom-in stops early once the grid has settled: for
         ``stop_patience`` consecutive rounds, the p-weighted center of every
@@ -249,7 +254,8 @@ class RegressorGrid(RegressorBase):
             Observed y data.
         params_list : list
             List defining the initial parameter grid. Each element specifies the
-            grid for one model parameter.
+            grid for one model parameter. With ``n_points`` each element sets
+            the initial box of its parameter through its first and last value.
         N : int, default=1000
             Number of samples to generate for the synthetic dataset at each grid
             evaluation.
@@ -292,6 +298,14 @@ class RegressorGrid(RegressorBase):
             grid generation.
         gen_new_grid_refine_kwargs : dict or None, optional
             Keyword arguments passed to ``gen_new_grid`` during the refinement step.
+        n_points : int or None, optional
+            Search quasi-random parameter points instead of a grid: at every
+            zoom-in round, and in the refinement, ``n_points`` scrambled Sobol
+            points of the box spanned by the round's axes are evaluated in
+            place of the cartesian product. The ``n`` of ``gen_new_grid_kwargs``
+            and ``gen_new_grid_refine_kwargs`` is then unused. A power of two
+            gives the finest scan of each parameter. None is the grid.
+            Default is None.
 
         Returns
         -------
@@ -361,6 +375,7 @@ class RegressorGrid(RegressorBase):
             early_stop=early_stop,
             stop_sigma=stop_sigma,
             stop_patience=stop_patience,
+            n_points=n_points,
         )
 
         n_par = len(params_list)
@@ -369,7 +384,7 @@ class RegressorGrid(RegressorBase):
             params_list_refine = self.gen_new_grid(
                 res_arr, n_par=n_par, w_index=w_index, **gen_new_grid_refine_kwargs
             )
-            res_arr = grid_search(
+            res_arr = _set_search(n_points)(
                 compare,
                 params_list_refine,
                 self.parser,
