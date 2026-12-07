@@ -11,11 +11,10 @@ You fit a y-versus-x relation to astronomical-style data where each point carrie
 
 ## Hard Rules
 
-1. **Verify the import first.** Run `import raddest.api.fitter` in the target project's interpreter before any advice executes. If it fails, stop and ask the user which environment has raddest installed — never guess an environment.
-2. **Two flows before any regressor.** Every regressor needs an xflow and a yflow, each a FlowVI fitted to that variable's (value, error) pairs. An unfitted flow passed to a regressor is a defect.
-3. **Never instantiate `PiecewiseLogLinearStudentTML`.** It is documented as not implemented and raises NameError as shipped.
-4. **Never fit a method because it is first in a list.** Pick per the decision table below; the families differ in what they assume and what they cost.
-5. **Fix the seed whenever a result must be reproducible.** Every regressor takes its `seed` at construction (`LogLinearML(xflow, yflow, seed=0)`, `LogLinearEnergyPT(..., seed=0)`, `LogLinearEnergyGrad(..., seed=0)`, the KS grid regressors too): it is the one authority over the regressor's randomness — `fit`, `covariance`, `bootstrap`, `confidence_set`, the ML integration design, and the default of `sample`/`ks_test`/`energy_test` all derive from it, so one regressor repeats itself and `fit` takes no seed. Built without a seed, a regressor draws one at construction (recorded as `seed`), so two such regressors differ. `FlowVI.fit`, `FlowVI.sample`, and the flow sampling still take `seed` per call, None meaning fresh. Examples and tests always pass a seed.
+1. **Two flows before any regressor.** Every regressor needs an xflow and a yflow, each a FlowVI fitted to that variable's (value, error) pairs. An unfitted flow passed to a regressor is a defect.
+2. **Never instantiate `PiecewiseLogLinearStudentTML`.** It is documented as not implemented and raises NameError as shipped.
+3. **Never fit a method because it is first in a list.** Pick per the decision table below; the families differ in what they assume and what they cost.
+4. **Fix the seed whenever a result must be reproducible.** Every regressor takes its `seed` at construction (`LogLinearML(xflow, yflow, seed=0)`, `LogLinearEnergyPT(..., seed=0)`, `LogLinearEnergyGrad(..., seed=0)`, the KS grid regressors too): it is the one authority over the regressor's randomness — `fit`, `covariance`, `bootstrap`, `confidence_set`, the ML integration design, and the default of `sample`/`ks_test`/`energy_test` all derive from it, so one regressor repeats itself and `fit` takes no seed. Built without a seed, a regressor draws one at construction (recorded as `seed`), so two such regressors differ. `FlowVI.fit`, `FlowVI.sample`, and the flow sampling still take `seed` per call, None meaning fresh. Examples and tests always pass a seed.
 
 ## Data Requirements
 
@@ -23,13 +22,12 @@ Four equal-length 1D arrays per dataset: `x_obs`, `x_err`, `y_obs`, `y_err` (obs
 
 ## Workflow
 
-1. Verify the environment (Hard Rule 1).
-2. Collect the four arrays; confirm equal lengths and non-negative errors.
-3. Fit the two flows — one FlowVI per variable (recipe in `references/method-guide.md` §1). `FlowVI.fit` prechecks the data by default and warns: a warning naming `variance_too_small` means the errors are larger than the scatter of the values they should explain, and no flow will pass its goodness-of-fit test on such data — fix the columns (or pass `precheck_action='raise'` to stop) before fitting anything on top.
-4. Choose the fitting family with the decision table.
-5. Fit; for likelihood fits also obtain the covariance (`fit` returns it); for grid families read the weighted mean and std it returns.
-6. Evaluate: run `ks_test` or `energy_test` on the fitted model at the fitted parameters — these are the package's goodness-of-fit tests (there is no separate one); a good fit gives a non-small p-value, and comparing p-values between candidate parameter sets is more informative than one absolute number. For a verdict rather than a comparison, `ks_test(..., permutations=200)` gives the exact permutation p-value (the default is `ndtest`'s analytic approximation, a ranking).
-7. Report parameters with their standard deviations, the method used, and the evaluation p-value.
+1. Collect the four arrays; confirm equal lengths and non-negative errors.
+2. Fit the two flows — one FlowVI per variable (recipe in `references/method-guide.md` §1). `FlowVI.fit` prechecks the data by default and warns: a warning naming `variance_too_small` means the errors are larger than the scatter of the values they should explain, and no flow will pass its goodness-of-fit test on such data — fix the columns (or pass `precheck_action='raise'` to stop) before fitting anything on top.
+3. Choose the fitting family with the decision table.
+4. Fit; for likelihood fits also obtain the covariance (`fit` returns it); for grid families read the weighted mean and std it returns.
+5. Evaluate: run `ks_test` or `energy_test` on the fitted model at the fitted parameters — these are the package's goodness-of-fit tests (there is no separate one); a good fit gives a non-small p-value, and comparing p-values between candidate parameter sets is more informative than one absolute number. For a verdict rather than a comparison, `ks_test(..., permutations=200)` gives the exact permutation p-value (the default is `ndtest`'s analytic approximation, a ranking).
+6. Report parameters with their standard deviations, the method used, and the evaluation p-value.
 
 ## Decision Table — choosing the fitting family
 
@@ -42,7 +40,11 @@ Four equal-length 1D arrays per dataset: `x_obs`, `x_err`, `y_obs`, `y_err` (obs
 
 Parameter conventions: log-linear families fit y = 10^(k·log10(x) + b + sig·ε); linear families y = k·x + b + sig·ε; `sig` is the intrinsic scatter in log10-space (or linear space) and must stay positive.
 
-Full call recipes, including the FlowVI preamble, ranges handling, and per-family fit calls: read `references/method-guide.md` when actually writing the fitting code (steps 3–5).
+Full call recipes, including the FlowVI preamble, ranges handling, and per-family fit calls: read `references/method-guide.md` when actually writing the fitting code (steps 2–4).
+
+## Models beyond the shipped ones
+
+`LogLinearML`, `SaturatedLogLinearML`, `PiecewiseLogLinearML`, `LogLinearKS`, `LogLinearEnergyPT`, `LogLinearEnergyGrad` and the rest are conveniences: common families wired to the fit strategies. The package is not limited to them. Any parametric generator — a scatter function `y = f(x; theta, eps)` with a numpy and a jax version — is fitted by subclassing the strategy class: `RegressorML` (the scatter function and its jax twin), `RegressorKS` or `RegressorEnergyPT` (a grid regressor: the scatter functions, a `parser` and a `print_mean_std` for the parameter layout), `RegressorEnergyGrad` (a differentiable jax scatter function; `lower_bounds` declares a parameter's bound), or `RegressorGrid` with its own `compare_constructor` for another two-sample statistic. `example/fit_loglinear_saturation.ipynb` builds a `RegressorML` by hand and is the template. When the science asks for a model the package does not ship, write that model; do not fit a shipped one as a lossy approximation of it.
 
 ## Out of Scope
 
@@ -52,4 +54,4 @@ Full call recipes, including the FlowVI preamble, ranges handling, and per-famil
 
 ## Supporting Files
 
-- `references/method-guide.md` — worked recipes: flow fitting preamble, one section per family with exact fit calls, evaluation calls, and the parameter vector layouts. Read during steps 3–5; skip when only advising on method choice.
+- `references/method-guide.md` — worked recipes: flow fitting preamble, one section per family with exact fit calls, evaluation calls, and the parameter vector layouts. Read during steps 2–4; skip when only advising on method choice.

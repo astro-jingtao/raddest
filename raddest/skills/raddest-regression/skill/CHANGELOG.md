@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-07
+
+### Added
+
+- SKILL.md "Models beyond the shipped ones": the shipped model classes are conveniences; any parametric generator is fitted by subclassing the strategy class (`RegressorML`, `RegressorKS` / `RegressorEnergyPT`, `RegressorEnergyGrad`, or `RegressorGrid` with its own compare constructor), and a shipped model is not to be fitted as a lossy approximation of the model the science asks for.
+- Method guide §3 and §4: `fit(..., n_points=N)` searches a quasi-random point set of each round's box instead of a grid, for models with many parameters.
+- Method guide §1: `raddest.plotting.plot_variance_check(v_obs, v_err)` draws the precheck's variance condition.
+
+### Changed
+
+- Method guide §5: `LogLinearEnergyGrad` keeps `sig` non-negative (`RegressorEnergyGrad.lower_bounds` declares a parameter's bound on a gradient model); `covariance` describes an interior optimum.
+
+### Removed
+
+- Hard Rule 1 and workflow step 1 (verify the raddest import, never guess an environment) and the `meta.yaml` note that described them: the skill covers the package's use, not the session's environment.
+
 ## 2026-12-03 (late)
 
 ### Added
@@ -40,13 +56,6 @@
 
 - Method guide: the energy grid regressors weight the grid by the three-moment law of the closed-form null by default (`weight='three_moment'`; `'quadratic'` is the exact law, `'rank_one'` the cheapest, `'permutation'` the floored permutation p-value) — the floor paragraph of the energy-grid section is rewritten around it; `energy_null(law=...)` replaces `spectrum=True`.
 - Method guide: `batch_size` on the jax energy grid backend for devices too small for the whole pooled distance matrix (same p-values, about 1.5x the time); not with `weight='quadratic'`.
-# Changelog
-
-## 2026-11-30
-
-### Added
-
-- Method guide: the energy grid regressors weight the grid by the three-moment law of the closed-form null by default (`weight='three_moment'`; `'quadratic'` is the exact law, `'rank_one'` the cheapest, `'permutation'` the floored permutation p-value) — the floor paragraph of the energy-grid section is rewritten around it; `energy_null(law=...)` replaces `spectrum=True`.
 - Method guide: `fit` records what it did as `fit_record_`; `covariance(x_obs, y_obs, last_fit=True)` and `bootstrap(x_obs, y_obs, last_fit=True)` take the fitted estimator's design from it, and with explicit arguments both check them against the record (`check='warn'` / `'raise'` / `'skip'`); `get_cov` on the ML regressors does the same for its integration design.
 
 ### Changed
