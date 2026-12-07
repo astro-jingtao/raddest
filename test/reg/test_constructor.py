@@ -23,6 +23,7 @@ from raddest.reg.constructor import (
     ks2d2s_permutation_jax,
     parse_piecewise_params,
     piecewise_linear_step_factory,
+    piecewise_linear_studentT_step_factory,
     project_to_hyperplane,
 )
 from raddest.reg.energy import construct_energy_compare
@@ -193,6 +194,25 @@ class TestSteps:
     def test_piecewise_step_b_eq_requires_A_eq(self):
         with pytest.raises(ValueError, match="b_eq should be None"):
             piecewise_linear_step_factory(2, A_eq=None, b_eq=[1.0])
+
+    def test_piecewise_student_t_step_clips_and_constrains(self):
+        n_piece = 2
+
+        def d_log_lik(_params, _x, _y, _w):
+            return (jnp.asarray([0.0, 0.0, 1e6, 0.0, -1e6, -1e6, 1e6]),)
+
+        # df and sig are clipped like the linear student-t step; the hyperplane
+        # spans the whole vector, so the projection moves the slopes only
+        A_eq = jnp.asarray([[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]])
+        b_eq = jnp.asarray([1.0])
+        step = piecewise_linear_studentT_step_factory(n_piece, A_eq=A_eq, b_eq=b_eq)(d_log_lik)
+        params = jnp.asarray([0.0, 1.0, 0.4, 0.6, 0.5, 10.0, 0.2])
+        params_new = np.asarray(step(params, None, None, None, lr=1.0))
+        assert params_new[2] + params_new[3] == pytest.approx(1.0, abs=1e-2)
+        assert params_new[2] > 10.0  # pushed up by the gradient, then split by the projection
+        np.testing.assert_allclose(
+            params_new[[0, 1, 4, 5, 6]], [0.0, 1.0, 1e-2, 1e-2, 1e2], rtol=1e-5
+        )
 
 
 class TestPiecewiseParse:

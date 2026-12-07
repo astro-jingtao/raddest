@@ -73,8 +73,6 @@ Every regressor carries one `seed`, a constructor argument of `RegressorBase` th
 
 `LogLinear*` (y = 10^(k log10 x + b + sig ε)), `SaturatedLogLinear*` (sigmoid-blended exponential tails), `PiecewiseLogLinear*` (segmented with optional equality constraints via `A_eq`/`b_eq`), `*StudentTML` (student-t scatter), and `Linear*` (y = k x + b + sig ε). Each model class picks its scatter function and the strategy superclass; `_PositiveSigmaGridMixin` keeps the sigma axis positive for the search-based families.
 
-`PiecewiseLogLinearStudentTML` is currently not instantiable — it references a step factory that does not exist; see `TODO.md` for the pending implement-or-remove decision.
-
 ## Where the pieces live
 
 - `raddest.api.fitter` — the classes above, as a package layered by role: `base.py` (`RegressorBase` with the shared result records and design checks), `ml.py` / `grid.py` / `grad.py` (the three fit strategies), and `models.py` (the concrete regressors that bind a model family to a strategy). Every class is imported from `raddest.api.fitter` itself.

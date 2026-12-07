@@ -260,12 +260,64 @@ class TestOtherMLRegressors:
         )
         assert jnp.all(jnp.isfinite(params_ml))
 
-    def test_piecewise_student_t_ml_is_broken(self, session_flows):
-        # The class references a step factory that does not exist (see
-        # TODO.md); instantiating it raises NameError as shipped.
+    def test_piecewise_student_t_ml(self, session_flows, obs_data):
         xflow, yflow = session_flows
-        with pytest.raises(NameError):
-            PiecewiseLogLinearStudentTML(xflow, yflow, n_piece=2)
+        x_obs, x_err, y_obs, y_err = obs_data
+        regressor = PiecewiseLogLinearStudentTML(xflow, yflow, n_piece=2, width=0.05, seed=0)
+        params_ml, _std, _cov = regressor.fit(
+            x_obs,
+            x_err,
+            y_obs,
+            y_err,
+            params_0=jnp.asarray([0.5, 0.0, 2.0, 2.0, 0.5, 10.0, 0.2]),
+            n_step=1500,
+        )
+        assert jnp.all(jnp.isfinite(params_ml))
+        # the layout is the piecewise one, then (df, sig), both positive
+        assert float(params_ml[-1]) > 0
+        assert float(params_ml[-2]) > 0
+        k_lst, _b_lst, _x_lst, sig, df = regressor.to_each_piece_params(np.asarray(params_ml))
+        assert len(k_lst) == 2
+        assert sig > 0
+        assert df > 0
+        assert sig == pytest.approx(float(params_ml[-1]))
+        assert df == pytest.approx(float(params_ml[-2]))
+
+    def test_piecewise_student_t_ml_with_constraint(self, session_flows, obs_data):
+        # the hyperplane spans the whole vector: df and sig have columns too
+        xflow, yflow = session_flows
+        x_obs, x_err, y_obs, y_err = obs_data
+        A_eq = jnp.asarray([[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]])
+        b_eq = jnp.asarray([4.0])
+        regressor = PiecewiseLogLinearStudentTML(
+            xflow, yflow, n_piece=2, width=0.05, A_eq=A_eq, b_eq=b_eq
+        )
+        params_ml, _std, _cov = regressor.fit(
+            x_obs,
+            x_err,
+            y_obs,
+            y_err,
+            params_0=jnp.asarray([0.5, 0.0, 2.0, 2.0, 0.5, 10.0, 0.2]),
+            n_step=200,
+        )
+        np.testing.assert_allclose(
+            np.asarray(params_ml)[2] + np.asarray(params_ml)[3], 4.0, rtol=1e-4
+        )
+        with pytest.raises(ValueError, match="b_eq should be None"):
+            PiecewiseLogLinearStudentTML(xflow, yflow, n_piece=2, b_eq=b_eq)
+
+    def test_piecewise_student_t_generator_without_a_seed(self, session_flows):
+        # without an rng the scatter draws from scipy's global generator
+        xflow, yflow = session_flows
+        regressor = PiecewiseLogLinearStudentTML(xflow, yflow, n_piece=2, width=0.05)
+        y_pred, _y_err_pred, y_obs_pred = regressor.generator_cond(
+            np.linspace(1.0, 2.0, 20),
+            np.linspace(1.0, 10.0, 30),
+            np.full(30, 0.1),
+            (0.5, 0.0, 2.0, 2.0, 0.5, 10.0, 0.1),
+        )
+        assert y_pred.shape == (20,)
+        assert np.isfinite(y_obs_pred).all()
 
 
 @pytest.mark.slow
@@ -331,6 +383,16 @@ class TestScatterAndPriorBodies:
         out = LinearML(xflow, yflow).sample((2.0, 1.0, 0.1), N=50)
         assert np.asarray(out[1]).shape == (50,)
 
+        # the student-t piecewise scatter draws from the seed it is given
+        piece_t = PiecewiseLogLinearStudentTML(xflow, yflow, n_piece=2, width=0.05)
+        params_t = (0.5, 0.0, 2.0, 2.0, 0.5, 10.0, 0.1)
+        a = piece_t.sample(params_t, N=50, seed=1)
+        b = piece_t.sample(params_t, N=50, seed=1)
+        c = piece_t.sample(params_t, N=50, seed=2)
+        assert np.asarray(a[1]).shape == (50,)
+        np.testing.assert_array_equal(np.asarray(a[1]), np.asarray(b[1]))
+        assert not np.array_equal(np.asarray(a[1]), np.asarray(c[1]))
+
     def test_log_priors_evaluate(self, session_flows, obs_data):
         xflow, yflow = session_flows
         x_obs, x_err, y_obs, y_err = obs_data
@@ -355,6 +417,16 @@ class TestScatterAndPriorBodies:
         )
         assert jnp.all(jnp.isfinite(lp))
 
+        piece_t = PiecewiseLogLinearStudentTML(xflow, yflow, n_piece=2, width=0.05)
+        lp = piece_t.log_posterior(
+            x_obs, x_err, y_obs, y_err, jnp.asarray([0.5, 0.0, 2.0, 2.0, 0.5, 10.0, 0.1])
+        )
+        assert jnp.all(jnp.isfinite(lp))
+        # the prior excludes a non-positive df and a non-positive spacing
+        for bad in ([0.5, 0.0, 2.0, 2.0, 0.5, -1.0, 0.1], [0.5, 0.0, 2.0, 2.0, -0.5, 10.0, 0.1]):
+            lp_bad = piece_t.log_posterior(x_obs, x_err, y_obs, y_err, jnp.asarray(bad))
+            assert float(lp_bad[0]) == -jnp.inf
+
         # SaturatedLogLinearML prior flags a bad configuration (x0 > x1)
         lp_bad = SaturatedLogLinearML(xflow, yflow, width=0.1).log_posterior(
             x_obs, x_err, y_obs, y_err, jnp.asarray([2.0, 0.0, 0.5, -0.5, -2.0, 2.0, 0.1])
@@ -373,8 +445,9 @@ class TestCustomLogPrior:
             (SaturatedLogLinearML, {"width": 0.1}, [2.0, 0.0, -0.5, 0.5, -2.0, 2.0, 0.1]),
             (PiecewiseLogLinearML, {"n_piece": 2}, [0.5, 0.0, 2.0, 2.0, 0.5, 0.1]),
             (LogLinearStudentTML, {}, [2.0, 0.5, 10.0, 0.1]),
+            (PiecewiseLogLinearStudentTML, {"n_piece": 2}, [0.5, 0.0, 2.0, 2.0, 0.5, 10.0, 0.1]),
         ],
-        ids=["loglinear", "saturated", "piecewise", "student_t"],
+        ids=["loglinear", "saturated", "piecewise", "student_t", "piecewise_student_t"],
     )
     def test_the_log_posterior_adds_the_given_prior(
         self, cls, kwargs, params, session_flows, obs_data

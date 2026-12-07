@@ -1,11 +1,6 @@
 # TODO
 
-Deferred `ruff` findings (config: `ruff.toml`, introduced with the ruff setup). The 2026-10-29 lint campaign resolved all 1425 findings from the original triage except the dead-code pair below (user decision: defer the implement-or-remove choice). The ruff-visible half is suppressed since 2026-11-25 with a reasoned `# noqa: F821` at the site (user decision: silence is acceptable for this one known site so that `ruff check` — a required CI gate since then — passes); the pair itself stays here until it is implemented or removed. `ruff check .` currently reports 0 findings.
-
-## Bugs (fix first)
-
-- `raddest/api/fitter/models.py` — `PiecewiseLogLinearStudentTML.__init__` references `piecewise_linear_studentT_step_factory`, which does not exist anywhere in the codebase; instantiating the class raises `NameError`. The class is marked `# TODO: to implement`; the undefined name carries a reasoned `# noqa: F821` (see header). Either implement the student-T piecewise step factory or remove the class until it exists — the noqa goes with whichever outcome. Its method bodies are excluded from coverage for exactly this reason.
-- `raddest/interpolator.py` — `MyPchipInterpolator.__init__` calls `get_inverse_coefficients_breakpoints`, which does not exist anywhere; the class cannot be instantiated, so `transform`/`inverse_transform`/`diff`/`from_params` are unreachable (ruff-invisible because the call goes through `self.`, so no noqa applies). Either implement the inverse-coefficients construction (nontrivial for a PPoly) or drop the module; its bodies are excluded from coverage for this reason.
+Deferred work: planned features and naming decisions. The 2026-10-29 lint campaign's last two findings — the unimplemented `PiecewiseLogLinearStudentTML` step factory and the `MyPchipInterpolator` inverse — were implemented on 2026-12-08; `ruff check .` reports 0 findings with no waiver.
 
 ## Planned features
 

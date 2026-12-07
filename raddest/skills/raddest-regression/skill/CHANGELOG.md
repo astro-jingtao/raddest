@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-08
+
+### Changed
+
+- `PiecewiseLogLinearStudentTML` is implemented: Hard Rule 2 (never instantiate it) is removed, the decision table and the method guide (§2) list it with its parameter layout.
+
 ## 2026-12-07
 
 ### Added

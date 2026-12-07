@@ -57,7 +57,7 @@ params_ml, params_std, cov = regressor.fit(
 
 `fit` runs gradient ascent on the exact likelihood (Gauss-Hermite integration over the error convolution) and returns the ML parameters, their std from the inverse Hessian, and the covariance (evaluated on the integration design the optimizer ran on). Start `sig` (last element) positive; bad starts mostly manifest as slow convergence — check `verbose=True` output. The integration weights rest on a 20000-point KDE sample of p(y); the regressor's `seed` (constructor, as above) fixes that design, and every method of the regressor — `fit`, `log_likelihood`, `log_posterior`, `get_cov`, `get_posterior_qmc`, `get_posterior_mcmc` — builds the same design from it by default, so numbers computed on one regressor are comparable without passing seeds around (`get_cov` after `fit` lands on the fit's design). A per-call `seed=` on any of them overrides the design for that call.
 
-Piecewise variant: `PiecewiseLogLinearML(xflow, yflow, n_piece)` with parameter layout `(b0, x0, k_1..k_n, dx_1..dx_{n-1}, sig)` — intercept and first breakpoint, per-piece slopes, breakpoint spacings (positive), and scatter.
+Piecewise variant: `PiecewiseLogLinearML(xflow, yflow, n_piece)` with parameter layout `(b0, x0, k_1..k_n, dx_1..dx_{n-1}, sig)` — intercept and first breakpoint, per-piece slopes, breakpoint spacings (positive), and scatter; its student-t twin `PiecewiseLogLinearStudentTML(xflow, yflow, n_piece)` appends the degrees of freedom before the scatter, `(b0, x0, k_1..k_n, dx_1..dx_{n-1}, df, sig)`.
 
 ## 3. KS grid family
 

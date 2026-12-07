@@ -12,9 +12,8 @@ You fit a y-versus-x relation to astronomical-style data where each point carrie
 ## Hard Rules
 
 1. **Two flows before any regressor.** Every regressor needs an xflow and a yflow, each a FlowVI fitted to that variable's (value, error) pairs. An unfitted flow passed to a regressor is a defect.
-2. **Never instantiate `PiecewiseLogLinearStudentTML`.** It is documented as not implemented and raises NameError as shipped.
-3. **Never fit a method because it is first in a list.** Pick per the decision table below; the families differ in what they assume and what they cost.
-4. **Fix the seed whenever a result must be reproducible.** Every regressor takes its `seed` at construction (`LogLinearML(xflow, yflow, seed=0)`, `LogLinearEnergyPT(..., seed=0)`, `LogLinearEnergyGrad(..., seed=0)`, the KS grid regressors too): it is the one authority over the regressor's randomness — `fit`, `covariance`, `bootstrap`, `confidence_set`, the ML integration design, and the default of `sample`/`ks_test`/`energy_test` all derive from it, so one regressor repeats itself and `fit` takes no seed. Built without a seed, a regressor draws one at construction (recorded as `seed`), so two such regressors differ. `FlowVI.fit`, `FlowVI.sample`, and the flow sampling still take `seed` per call, None meaning fresh. Examples and tests always pass a seed.
+2. **Never fit a method because it is first in a list.** Pick per the decision table below; the families differ in what they assume and what they cost.
+3. **Fix the seed whenever a result must be reproducible.** Every regressor takes its `seed` at construction (`LogLinearML(xflow, yflow, seed=0)`, `LogLinearEnergyPT(..., seed=0)`, `LogLinearEnergyGrad(..., seed=0)`, the KS grid regressors too): it is the one authority over the regressor's randomness — `fit`, `covariance`, `bootstrap`, `confidence_set`, the ML integration design, and the default of `sample`/`ks_test`/`energy_test` all derive from it, so one regressor repeats itself and `fit` takes no seed. Built without a seed, a regressor draws one at construction (recorded as `seed`), so two such regressors differ. `FlowVI.fit`, `FlowVI.sample`, and the flow sampling still take `seed` per call, None meaning fresh. Examples and tests always pass a seed.
 
 ## Data Requirements
 
@@ -33,7 +32,7 @@ Four equal-length 1D arrays per dataset: `x_obs`, `x_err`, `y_obs`, `y_err` (obs
 
 | Family | Classes | Criterion optimized | Use when | Cost |
 | ------ | ------- | ------------------- | -------- | ---- |
-| ML likelihood | `LogLinearML`, `LinearML`, `SaturatedLogLinearML`, `PiecewiseLogLinearML`, `LogLinearStudentTML` | exact likelihood (autodiff) | a parametric p(y\|x) form fits the science; fastest and gives a covariance | low |
+| ML likelihood | `LogLinearML`, `LinearML`, `SaturatedLogLinearML`, `PiecewiseLogLinearML`, `LogLinearStudentTML`, `PiecewiseLogLinearStudentTML` | exact likelihood (autodiff) | a parametric p(y\|x) form fits the science; fastest and gives a covariance | low |
 | KS grid | `LogLinearKS`, `LinearKS` | 2D two-sample KS via zoom-in search | no usable likelihood form; distribution-distance criterion wanted; a grid suits ≤4 parameters, `method='qmc'` a point set for more | high (points × generation) |
 | Energy grid | `LogLinearEnergyPT` | energy-test p-value via the same zoom-in search, weighted by a closed-form law of the null (no permutation floor) by default | same situations as KS grid, but an exact two-sample test statistic (energy distance) is preferred over KS; the default law has no p-value floor, so it still resolves the points with many data | high; O((N+M)^2) per point plus one matrix product (permutations only with `weight='permutation'`) |
 | Energy gradient | `LogLinearEnergyGrad` | energy distance itself, minimized by adam (differentiable generation) | distribution-distance criterion wanted AND a smooth parametric generator exists; no grid | medium |

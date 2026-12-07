@@ -27,6 +27,7 @@ from raddest.reg.constructor import (
     construct_saturated_linear_step,
     parse_piecewise_params as _parse_piecewise_params,
     piecewise_linear_step_factory,
+    piecewise_linear_studentT_step_factory,
 )
 from raddest.reg.energy import DEFAULT_WEIGHT
 from raddest.reg.func import generate_piecewise_linear, saturated_linear_smooth
@@ -251,10 +252,10 @@ class PiecewiseLogLinearML(RegressorML):
         return _to_each_piece_params(self.n_piece, params)
 
 
-# TODO: to implement
 class PiecewiseLogLinearStudentTML(RegressorML):
-    """Piecewise log-linear ML regressor with student-t scatter (TODO:
-    incomplete — instantiating currently raises NameError; see TODO.md)."""
+    """Piecewise log-linear ML regressor with student-t scatter: the layout
+    of `PiecewiseLogLinearML`, ``(b0, x0, k_lst, dx_lst)``, followed by the
+    degrees of freedom and the scatter, ``(df, sig)``."""
 
     def __init__(
         self,
@@ -268,21 +269,27 @@ class PiecewiseLogLinearStudentTML(RegressorML):
         log_prior: Callable | None = None,
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """Same layout as PiecewiseLogLinearML with a student-t scatter;
-        ``seed``: the regressor's seed."""
-
+        """A_eq/b_eq optionally constrain updates to the hyperplane
+        ``A_eq @ params + b_eq = 0`` over the whole parameter vector (one
+        column per element, ``df`` and ``sig`` included); ``seed``: the
+        regressor's seed."""
         self.n_piece = n_piece
         piecewise_linear = generate_piecewise_linear(n_piece)
         piecewise_linear_jax = generate_piecewise_linear_jax(n_piece)
 
-        def piecewise_loglinear_scatter(x: ArrayLike, params: ArrayLike) -> np.ndarray:
-
+        def piecewise_loglinear_scatter(
+            x: ArrayLike, params: ArrayLike, rng: np.random.Generator | None = None
+        ) -> np.ndarray:
             df, sig = params[-2:]
             b0, x0, k_lst, dx_lst = self.parse_piecewise_params(params[:-2])
             log10_y_pred = piecewise_linear(
                 np.log10(x), b0=b0, x0=x0, k_lst=k_lst, dx_lst=dx_lst, width=width
             )
-            return np.power(10, log10_y_pred + student_t_scipy.rvs(df, scale=sig, size=x.shape))
+            if rng is None:
+                eps = student_t_scipy.rvs(df, size=x.shape)
+            else:
+                eps = rng.standard_t(df, size=x.shape)
+            return np.power(10, log10_y_pred + sig * eps)
 
         @jit
         def piecewise_loglinear_jax(x: jax.Array, params: jax.Array) -> jax.Array:
@@ -297,7 +304,6 @@ class PiecewiseLogLinearStudentTML(RegressorML):
 
         @jit
         def logstudent_t(x: jax.Array, y: jax.Array, params: jax.Array) -> jax.Array:
-            # print(len(params))
             return jnp.where(
                 (x < 0) | (y < 0),
                 0,
@@ -321,11 +327,7 @@ class PiecewiseLogLinearStudentTML(RegressorML):
             xflow,
             yflow,
             p_cond=logstudent_t,
-            # F821: the student-T piecewise step factory is not implemented yet —
-            # instantiating this class raises NameError until it exists (TODO.md).
-            step_constructor=piecewise_linear_studentT_step_factory(  # noqa: F821
-                n_piece, A_eq=A_eq, b_eq=b_eq
-            ),
+            step_constructor=piecewise_linear_studentT_step_factory(n_piece, A_eq=A_eq, b_eq=b_eq),
             get_w_add=get_w_add_lognorm,
             func_x2y=piecewise_loglinear_scatter,
             log_prior=log_prior,

@@ -214,14 +214,21 @@ def project_to_hyperplane(
     return projection
 
 
-def piecewise_linear_step_factory(
+def _piecewise_step_factory(
     n_piece: int,
+    n_tail: int,
     A_eq: ArrayLike | None = None,
     b_eq: ArrayLike | None = None,
 ) -> Callable:
-    """Build the gradient-step constructor for piecewise-linear models,
-    optionally projecting updates onto the equality hyperplane A_eq x + b_eq."""
+    """The gradient-step constructor shared by the piecewise-linear models.
 
+    The parameter vector is ``(b0, x0, k_lst, dx_lst)`` followed by ``n_tail``
+    trailing parameters — the scatter, or the degrees of freedom and the
+    scatter — each clipped to ``[1e-2, 1e2]``; the head is clipped as in
+    :func:`piecewise_linear_step_factory`. With ``A_eq`` the update is
+    projected onto the hyperplane ``A_eq @ params + b_eq = 0`` over the whole
+    vector, trailing parameters included.
+    """
     if A_eq is not None:
         A_eq = jnp.asarray(A_eq)
         if b_eq is None:
@@ -241,21 +248,21 @@ def piecewise_linear_step_factory(
             dparams = d_log_likelihood(params, x_ext, y_ext, w)[0]
             dparams = jnp.nan_to_num(jnp.asarray(dparams), nan=0.0)
 
-            b0, x0, k_lst, dx_lst = parse_piecewise_params(n_piece, params[:-1])
-            sig = params[-1]
+            head, tail = params[:-n_tail], params[-n_tail:]
+            dhead, dtail = dparams[:-n_tail], dparams[-n_tail:]
+
+            b0, x0, k_lst, dx_lst = parse_piecewise_params(n_piece, head)
             k_lst = jnp.asarray(k_lst)
             dx_lst = jnp.asarray(dx_lst)
-
-            db0, dx0, dk_lst, ddx_lst = parse_piecewise_params(n_piece, dparams[:-1])
-            dsig = dparams[-1]
+            db0, dx0, dk_lst, ddx_lst = parse_piecewise_params(n_piece, dhead)
 
             b0 = jnp.clip(b0 + lr * db0, -1e2, 1e2)
             x0 = jnp.clip(x0 + lr * dx0, -1e2, 1e2)
             k_lst = jnp.clip(k_lst + lr * dk_lst, -1e2, 1e2)
             dx_lst = jnp.clip(dx_lst + lr * ddx_lst, 1e-2, 1e2)
-            sig = jnp.clip(sig + lr * dsig, 1e-2, 1e2)
+            tail = jnp.clip(tail + lr * dtail, 1e-2, 1e2)
 
-            params_new = jnp.asarray((*flat_piecewise_params(b0, x0, k_lst, dx_lst), sig))
+            params_new = jnp.asarray((*flat_piecewise_params(b0, x0, k_lst, dx_lst), *tail))
 
             if A_eq is not None:
                 params_new = project_to_hyperplane(params_new, A_eq, b_eq)
@@ -265,6 +272,31 @@ def piecewise_linear_step_factory(
         return step
 
     return constructor
+
+
+def piecewise_linear_step_factory(
+    n_piece: int,
+    A_eq: ArrayLike | None = None,
+    b_eq: ArrayLike | None = None,
+) -> Callable:
+    """Build the gradient-step constructor for piecewise-linear models with a
+    normal scatter, ``(b0, x0, k_lst, dx_lst, sig)``, optionally projecting
+    updates onto the equality hyperplane A_eq x + b_eq."""
+    return _piecewise_step_factory(n_piece, n_tail=1, A_eq=A_eq, b_eq=b_eq)
+
+
+def piecewise_linear_studentT_step_factory(
+    n_piece: int,
+    A_eq: ArrayLike | None = None,
+    b_eq: ArrayLike | None = None,
+) -> Callable:
+    """Build the gradient-step constructor for piecewise-linear models with a
+    student-t scatter, ``(b0, x0, k_lst, dx_lst, df, sig)``: the layout of
+    :func:`piecewise_linear_step_factory` with the degrees of freedom before
+    the scatter, both clipped to ``[1e-2, 1e2]`` as in
+    :func:`construct_linear_student_t_step`. ``A_eq`` has one column per
+    element of that whole vector when the hyperplane is used."""
+    return _piecewise_step_factory(n_piece, n_tail=2, A_eq=A_eq, b_eq=b_eq)
 
 
 def construct_log_likelihood(

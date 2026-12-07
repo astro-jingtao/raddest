@@ -74,9 +74,15 @@ class RegressorML(RegressorBase):
             params: jax.Array, x_ext: jax.Array, y_ext: jax.Array, w: jax.Array, n_sample: int
         ) -> jax.Array:
             # we use the mean of the log-likelihood as the loss
-            # here we multiply the number of samples to get the truu log-likelihood
-            return self._log_likelihood_ext(params, x_ext, y_ext, w) * n_sample + self.log_prior(
-                params
+            # here we multiply the number of samples to get the true log-likelihood
+            log_prior = self.log_prior(params)
+            # outside the prior's support the posterior is -inf whatever the
+            # likelihood evaluates to there (a student-t density at df <= 0
+            # is NaN, and NaN + -inf would be NaN)
+            return jnp.where(
+                jnp.isneginf(log_prior),
+                -jnp.inf,
+                self._log_likelihood_ext(params, x_ext, y_ext, w) * n_sample + log_prior,
             )
 
         self._log_posterior_ext = _log_posterior_ext
