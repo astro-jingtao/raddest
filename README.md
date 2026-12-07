@@ -4,31 +4,15 @@ The JAX-based Python implementation of the raddest (Regression for Astronomical 
 
 ## Installation
 
-It is recommended to use a Python virtual environment to install and run `raddest`. First, create a virtual environment:
+`raddest` needs Python 3.9 or newer (`python<3.9` is not supported, `optax` requires it). Create an environment, install JAX for your hardware following [its instructions](https://jax.readthedocs.io/en/latest/installation.html) (the GPU version is recommended), then install `raddest`:
 
 ```bash
-conda create -n raddest python=3.9 matplotlib ipykernel
+conda create -n raddest python=3.9 ipykernel
 conda activate raddest
-```
-
-The `python==3.9` is the development version of `raddest`, and the `python>3.9` should also work. If you find any issues with higher versions, please let me know by raising an issue.
-
-The `python<3.9` is not supported due to the requirement of `optax`.
-
-`matplotlib` and `ipykernel` are used for running the jupyter notebook example.
-
-Install the `JAX` package following the instructions on the [official website](https://jax.readthedocs.io/en/latest/installation.html). Choose CPU or GPU version based on your hardware, the GPU version is recommended (if your machine supports it) for faster computation.
-
-Then, install `raddest` using pip:
-
-```bash
 pip install git+https://github.com/astro-jingtao/raddest.git
 ```
 
-Another package `ndtest` is required for using the `raddest` package. Install it following the instructions in [astro-jingtao/ndtest](https://github.com/astro-jingtao/ndtest?tab=readme-ov-file#installation) (or [its gitee mirror](https://gitee.com/the-wind-is-still-like-snow/ndtest#installation) for the user have trouble with using github).
-
-
-Now. `raddest` should be ready to use.
+The two-sample KS test needs [ndtest](https://github.com/astro-jingtao/ndtest?tab=readme-ov-file#installation), which is not on PyPI (a [gitee mirror](https://gitee.com/the-wind-is-still-like-snow/ndtest#installation) exists for users who have trouble with GitHub). `matplotlib` is installed with `raddest`; `ipykernel` is for the example notebooks. If you find an issue with a Python version above 3.9, please report it in an issue.
 
 ## Usage
 
@@ -52,7 +36,7 @@ regressor = LogLinearML(xflow, yflow, seed=0)
 params, params_std, cov = regressor.fit(x_obs, x_err, y_obs, y_err, params_0=[1.0, 0.0, 0.1])
 ```
 
-`x_obs`, `x_err`, `y_obs`, `y_err` are the observed values and their errors (arrays of equal length); `params` is `(k, b, sig)`. `FlowVI.fit` checks the data first — finite values, positive errors, and errors no larger than the scatter of the values they should explain — and warns when the flow cannot describe them ([docs/usage.md](docs/usage.md)). The energy-distance gradient fitter estimates the same model without a likelihood — only `(x_obs, y_obs)` — and its uncertainty is one more call each:
+`x_obs`, `x_err`, `y_obs`, `y_err` are the observed values and their errors (arrays of equal length); `params` is `(k, b, sig)`. `FlowVI.fit` checks the data first and warns when the flow cannot describe them ([docs/usage.md](docs/usage.md)). The energy-distance gradient fitter estimates the same model without a likelihood, from `(x_obs, y_obs)` alone; its uncertainty is one more call each:
 
 ```python
 import numpy as np
@@ -60,15 +44,11 @@ from raddest.api.fitter import LogLinearEnergyGrad
 
 regressor = LogLinearEnergyGrad(xflow, yflow, seed=0)
 params_hat, loss_history = regressor.fit(x_obs, y_obs, np.array([1.0, 0.0, 0.1]), N=1000)
-sandwich = regressor.covariance(
-    x_obs, y_obs, last_fit=True
-)  # the covariance, in a data and a simulation part
-boot = regressor.bootstrap(
-    x_obs, y_obs, last_fit=True, B=50
-)  # the replicates, the normal interval, boot.mean and boot.mean_std
+sandwich = regressor.covariance(x_obs, y_obs, last_fit=True)  # the covariance matrix
+boot = regressor.bootstrap(x_obs, y_obs, last_fit=True, B=50)  # replicates and interval
 ```
 
-The KS grid search estimates it by zooming a grid of synthetic samples weighted by the p-value of a two-sample KS test against the data, and inverts that test for a joint confidence set:
+The KS grid search zooms a grid of synthetic samples weighted by the p-value of a two-sample KS test against the data, and inverts that test for a joint confidence set:
 
 ```python
 from raddest.api.fitter import LogLinearKS
@@ -78,7 +58,7 @@ params_mean, params_std, res_arr = regressor.fit(
     x_obs,
     y_obs,
     params_list=[np.linspace(0.5, 1.5, 7), np.linspace(-0.1, 0.3, 7), np.linspace(0.1, 0.3, 5)],
-)  # the p-weighted mean of the final grid, its p-weighted width (not a confidence interval), and every point's (k, b, sig, D, p)
+)  # the p-weighted mean and width of the final grid (the width is not an interval), and every (k, b, sig, D, p)
 params_list = [
     np.linspace(params_mean[0] - 0.5, params_mean[0] + 0.5, 11),
     np.linspace(params_mean[1] - 0.4, params_mean[1] + 0.4, 11),
@@ -86,19 +66,19 @@ params_list = [
 ]
 cs = regressor.confidence_set(
     x_obs, y_obs, params_list, permutations=200
-)  # the exact 95% set {theta : p(theta) > 0.05}; cs.lower / cs.upper are its axis projections, cs.censored the axes where the grid was too narrow
+)  # the exact 95% set {theta : p(theta) > 0.05}; cs.lower / cs.upper project it on the axes
 ```
 
-`example/` has a notebook for every method; `fit_loglinear.ipynb` and `fit_loglinear_energy.ipynb` run the three above end to end (they need `corner`, `pip install corner`).
+`example/` has a notebook for every method (`fit_loglinear.ipynb` and `fit_loglinear_energy.ipynb` run the three above; they need `corner`, `pip install corner`).
 
 ### Documentation
 
-- [docs/usage.md](docs/usage.md) — start here: the flows every method shares (ranges, the data precheck, goodness of fit of a flow, the training knobs), the likelihood fit with its covariance and posteriors, and the map of the three families.
-- [docs/ks_usage.md](docs/ks_usage.md) — the KS grid: the zoom-in and its early stop, the numpy and jax backends and why the jax one is fast, `ks_test`, and what the KS statistic does and does not see.
-- [docs/energy_usage.md](docs/energy_usage.md) — the energy-distance machinery in use: the p-value-weighted grid search with its two backends, the gradient fit's seed, variance and design, the three uncertainty methods, the goodness-of-fit test and the closed-form null.
-- [docs/regressors.md](docs/regressors.md) — the regressor classes and how the fit-strategy and model-family axes compose.
-- [docs/test_inversion.md](docs/test_inversion.md) — the confidence sets both grid families produce by inverting their two-sample test: the principle, the energy and KS implementations and their backends, what the set does and does not mean, the power of the two statistics against the three parameter shifts, and the width against `N`.
-- [docs/energy_theory.md](docs/energy_theory.md) — the derivations behind the energy machinery: the generator, the energy distance with its permutation test and null, the sandwich covariance and the bootstrap, each with its measured validity.
+- [docs/usage.md](docs/usage.md) — start here: the flows every method shares, the likelihood fit, and the map of the three families.
+- [docs/energy_usage.md](docs/energy_usage.md) — the energy-distance methods: the p-value-weighted grid search, the gradient fit, their uncertainties and their goodness-of-fit test.
+- [docs/ks_usage.md](docs/ks_usage.md) — the KS grid: the zoom-in, the two backends, `ks_test`, and what the KS statistic sees.
+- [docs/test_inversion.md](docs/test_inversion.md) — the confidence sets both grid families obtain by inverting their test, and how to read them.
+- [docs/regressors.md](docs/regressors.md) — the regressor classes and how fit strategy and model family compose.
+- [docs/energy_theory.md](docs/energy_theory.md) — the derivations behind the energy machinery, each with its measured validity.
 
 ## Development
 
