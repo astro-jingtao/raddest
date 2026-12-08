@@ -24,16 +24,12 @@ if TYPE_CHECKING:
 
 
 class BootstrapResult(NamedTuple):
-    """Replicates of :meth:`RegressorEnergyGrad.bootstrap`: the refitted
-    ``params`` ``(B, p)``, their ``std`` ``(p,)``, the normal interval
-    ``ci_lower``/``ci_upper`` around the estimate, the ``method`` used,
-    ``n_unique`` ``(B,)`` — the number of distinct data points per replicate —
-    and, for ``'pairs'``, the design-averaged estimate ``mean`` (the replicate
-    mean: every replicate drew a fresh synthetic design, so it averages the
-    ``B * n_seeds`` designs of the refits) with its standard error against the
-    truth ``mean_std`` (the sandwich's data part and ``std / sqrt(B)`` in
-    quadrature); both None for ``'parametric'``, whose replicates are centred
-    on the single-design estimate and do not average the design away."""
+    """Replicates of :meth:`RegressorEnergyGrad.bootstrap`: refitted
+    ``params`` ``(B, p)``, replicate ``std`` ``(p,)``, normal interval
+    ``ci_lower``/``ci_upper`` around the estimate, ``method``, distinct point
+    counts ``n_unique`` ``(B,)``, and (for ``'pairs'`` only; None for
+    ``'parametric'``) design-averaged replicate ``mean`` and its standard
+    error ``mean_std``."""
 
     params: np.ndarray
     std: np.ndarray
@@ -47,14 +43,11 @@ class BootstrapResult(NamedTuple):
 
 class ConfidenceSet(NamedTuple):
     """Result of :meth:`RegressorEnergyPT.confidence_set` and
-    :meth:`RegressorKS.confidence_set`: the searched parameter points
-    ``params`` ``(G, p)`` — a grid's or a quasi-random point set's — with the
-    two-sample statistic ``stat`` (the energy distance or the KS statistic)
-    and its one-tailed permutation ``p``, the membership ``member``
-    (``p > alpha``), the axis projections of the set (``lower``/``upper``,
-    NaN where the set does not reach an axis), ``censored`` per axis (the set
-    reaches the edge of the searched region: the end of a grid axis, or the
-    outermost cell of a point set's box), and ``empty`` (no member at all)."""
+    :meth:`RegressorKS.confidence_set`: evaluated ``params`` ``(G, p)``,
+    two-sample ``stat`` and permutation ``p``, membership mask ``member``
+    (``p > alpha``), axis projections ``lower``/``upper`` (NaN if empty),
+    per-axis ``censored`` flags (set reaches the search boundary), and
+    ``empty``."""
 
     params: np.ndarray
     stat: np.ndarray
@@ -217,20 +210,15 @@ def _confidence_set(
 
 
 class RegressorBase:
-    """Common base: holds the two axis flows, the conditional generator, and
-    the regressor's seed.
+    """Common regressor base holding the two axis flows, conditional
+    generator, and constructor ``seed``.
 
-    ``seed`` is the one authority over the regressor's randomness (the
-    estimator convention: a seed is a constructor argument). It is resolved
-    once, at construction, to the int attribute ``seed`` — the value given, or
-    a fresh draw when none was — and every random draw of the object's
-    methods defaults to it: ``sample``, ``ks_test``, ``energy_test`` on this
-    class, and on the subclasses ``fit``, ``covariance``, ``bootstrap``,
-    ``confidence_set``, and the ML integration design. Two calls on one
-    regressor therefore repeat each other; a regressor built without a seed
-    draws one at construction, so two such regressors differ, and
-    ``type(reg)(..., seed=reg.seed)`` repeats a regressor's randomness. The
-    stateless tools keep a per-call ``seed`` as an explicit override.
+    ``seed`` is resolved once at construction to an ``int`` (drawing a fresh
+    seed when None) and governs all default randomness of the regressor's
+    methods, so repeated calls on one instance match and
+    ``type(reg)(..., seed=reg.seed)`` reproduces it. Stateless tools
+    (``sample``, ``ks_test``, ``energy_test``) accept a per-call ``seed``
+    override.
     """
 
     def __init__(
@@ -299,48 +287,27 @@ class RegressorBase:
         y_err_range: tuple[float, float] | None = None,
         seed: int | np.random.Generator | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """
-        Generate N data points.
+        """Generate ``N`` synthetic ``(x, y)`` observations and latent values.
 
         Parameters
         ----------
-        params : dict
-            Modle parameters used for the data generations.
-        N : int, optional
-            Number of points to generate. Default is 10000.
-        x_range : tuple of (float, float), optional
-            Range (min, max) for x values. Default is None.
-            If None, x_range is set to [self.xflow.x_min, self.xflow.x_max].
-        x_err_range : tuple of (float, float), optional
-            Range (min, max) for x errors. Default is None.
-            If None, x_err_range is set to [self.xflow.x_err_min, self.xflow.x_err_max].
-        y_range : tuple of (float, float), optional
-            Range (min, max) for y values. Default is None.
-            If None, y_range is set to [self.yflow.x_min, self.yflow.x_max].
-        y_err_range : tuple of (float, float), optional
-            Range (min, max) for y errors. Default is None.
-            If None, y_err_range is set to [self.yflow.x_err_min, self.yflow.x_err_max].
-        seed : int, numpy.random.Generator or None, optional
-            Seeds every random draw of the synthetic sample (both flow draws,
-            their observation noise, the scatter, and the y observation
-            noise); None (the default) uses the regressor's seed, so the same
-            call on the same regressor returns the same sample — pass another
-            seed for another draw. Default is None.
+        params : array_like
+            Model parameters passed to the conditional generator.
+        N : int, default=10000
+            Number of synthetic points to draw.
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float) or None, optional
+            Bounds for latent values and errors (None uses the flows' bounds).
+        seed : int, numpy.random.Generator, or None, optional
+            Seed override for this draw; None uses ``self.seed``.
 
         Returns
-        --------
-        x_obs_gen : array_like
-            Generated x values.
-        y_obs_gen : array_like
-            Generated y values.
-        x_err_gen : array_like
-            Generated x errors.
-        y_err_gen : array_like
-            Generated y errors.
-        x_gen : array_like
-            Generated x values.
-        y_gen : array_like
-            Generated y values.
+        -------
+        x_obs_gen, y_obs_gen : ndarray
+            Generated observed (noisy) x and y values.
+        x_err_gen, y_err_gen : ndarray
+            Generated observational errors for x and y.
+        x_gen, y_gen : ndarray
+            Generated latent (error-free) x and y values.
         """
 
         self._check_generator_cond()
@@ -394,63 +361,36 @@ class RegressorBase:
         y_err_range: tuple[float, float] | None = None,
         seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float] | tuple[list[float], list[float]]:
-        """
-        Perform 2D-KS test with K times of iterations. N data points are generated, and M observed data points are selected for each iteration.
+        """Run ``K`` iterations of the 2D two-sample KS test against observed data.
 
         Parameters
         ----------
-        params : dict
-            Parameters used for the data generator.
-        x_obs : array_like
-            Observed x values.
-        y_obs : array_like
-            Observed y values.
-        N : int, optional
-            Number of points to generate for the test. Default is 10000.
-        M : int, optional
-            Number of data points to select for the test. If None, M is set to the number of x_obs. Default is None.
-        K : int, optional
-            Number of iterations for the test. Default is 1.
+        params : array_like
+            Model parameters passed to the conditional generator.
+        x_obs, y_obs : ndarray
+            Observed ``(x, y)`` data.
+        N : int, default=10000
+            Synthetic sample size per iteration.
+        M : int or None, optional
+            Observed points sub-sampled per iteration (None uses all data;
+            clamped to ``x_obs.size`` with a notice if larger).
+        K : int, default=1
+            Number of independent test iterations.
         permutations : int or None, optional
-            Which p-value the KS statistic is read with. None (the default)
-            takes the analytic approximation of ``ndtest.ksnd.ks2d2s``, a
-            cheap ranking that is not a calibrated test on a regression
-            plane: at the true parameters of the log-linear mock its median
-            is 0.27 to 0.36 and it rejects a true null in 24 to 35% of
-            datasets at level 0.2 (300 null datasets per configuration) —
-            compare p-values between candidate parameter sets rather than
-            reading one as a verdict. An int takes the exact permutation
-            p-value of the same statistic
-            (:func:`raddest.reg.constructor.ks2d2s_permutation`): the pooled
-            sample relabelled ``permutations`` times,
-            ``p = (1 + #(D_perm >= D)) / (1 + permutations)``, exact under the
-            null and floored at ``1 / (1 + permutations)``, at the cost of one
-            statistic evaluation per relabelling (about 1 ms at ``N = 1000``
-            against ``M = 2000``); for a verdict pass ``permutations=200``.
-            Default is None.
-        x_range : tuple of (float, float), optional
-            Range (min, max) for generating x values. Default is None.
-        x_err_range : tuple of (float, float), optional
-            Range (min, max) for generating x errors. Default is None.
-        y_range : tuple of (float, float), optional
-            Range (min, max) for generating y values. Default is None.
-        y_err_range : tuple of (float, float), optional
-            Range (min, max) for generating y errors. Default is None.
-        seed : int, numpy.random.Generator or None, optional
-            Seeds each iteration's synthetic sample, observed-subset
-            selection, and relabellings; None (the default) uses the
-            regressor's seed, so the same call on the same regressor repeats
-            its result. Default is None.
+            None (default) uses ``ndtest.ksnd.ks2d2s``'s analytic p-value (for
+            ranking only; uncalibrated on a regression plane). An ``int``
+            computes the exact permutation p-value via
+            :func:`raddest.reg.constructor.ks2d2s_permutation` (use e.g. 200
+            for a goodness-of-fit verdict; see ``docs/ks_usage.md``).
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float) or None, optional
+            Bounds passed to :meth:`sample`.
+        seed : int, numpy.random.Generator, or None, optional
+            Seed override; None uses ``self.seed``.
 
         Returns
-        --------
-        D or D_lst : float or list of float
-            Single D value if K=1, otherwise list of D values.
-        p or p_lst : float or list of float
-            Single p value if K=1, otherwise list of p values.
-        Notes
-        ------
-        If M is larger than the number of data points, M is set to the number of data points, and a warning is issued.
+        -------
+        D, p : float or list of float
+            KS statistic and p-value (scalars if ``K == 1``, else lists).
         """
 
         self._check_generator_cond()
@@ -519,73 +459,45 @@ class RegressorBase:
         y_err_range: tuple[float, float] | None = None,
         seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float, bool] | tuple[float, float] | tuple[list, list, list]:
-        """
-        Run the energy two-sample test with K iterations between synthetic data
-        generated from `params` and the observed data. N data points are
-        generated, and M observed data points are selected for each iteration.
-        Two-tailed by default: besides the statistic and the p-value, each
-        iteration returns the overfit flag — a small p-value is a misfit when
-        it is False and overfitting when it is True (the synthetic sample is
-        closer to the observed sample than random splits are, at level
-        `alpha`); the grid fitters' weights stay one-tailed.
+        """Run ``K`` iterations of the energy two-sample test against observed data.
+
+        Two-tailed by default: a small p-value signals misfit when ``overfit``
+        is False and overfitting when ``overfit`` is True (search fitters'
+        weights stay one-tailed). See ``docs/energy_usage.md`` for details.
 
         Parameters
         ----------
-        params : dict
-            Parameters used for the data generator.
-        x_obs : array_like
-            Observed x values.
-        y_obs : array_like
-            Observed y values.
-        N : int, optional
-            Number of points to generate for the test. Default is 10000.
-        M : int, optional
-            Number of data points to select for the test. If None, M is set to the number of x_obs. Default is None.
-        K : int, optional
-            Number of iterations for the test. Default is 1.
-        permutations : int, optional
-            Number of permutations per iteration; the p-value resolution is
-            1 / (1 + permutations). Default is 200.
-        two_tailed : bool, optional
-            Two-tailed p-value plus the overfit flag. Default is True.
-        alpha : float, optional
-            Lower-tail level of the overfit flag. Default is 0.05.
-        scale : array_like, str or None, optional
-            Per-feature multipliers ``(2,)`` of the energy distance on the
-            ``(x, y)`` plane, or ``'unit_variance'`` (``1 / std`` of every
-            feature of the pooled synthetic-and-observed sample, computed per
-            iteration; see `raddest.reg.energy.energy_test`): the raw units
-            weight the features by their spread, so an axis spanning a wider
-            range dominates the test. Default is None.
-        seed : int, numpy.random.Generator or None, optional
-            Seeds each iteration's synthetic sample, observed-subset
-            selection, and permutation draws; None (the default) uses the
-            regressor's seed, so the same call on the same regressor repeats
-            its result. Default is None.
-        x_range : tuple of (float, float), optional
-            Range (min, max) for generating x values. Default is None.
-            If None, the range is set from the flows (see `sample`).
-        x_err_range : tuple of (float, float), optional
-            Range (min, max) for generating x errors. Default is None.
-        y_range : tuple of (float, float), optional
-            Range (min, max) for generating y values. Default is None.
-        y_err_range : tuple of (float, float), optional
-            Range (min, max) for generating y errors. Default is None.
+        params : array_like
+            Model parameters passed to the conditional generator.
+        x_obs, y_obs : ndarray
+            Observed ``(x, y)`` data.
+        N : int, default=10000
+            Synthetic sample size per iteration.
+        M : int or None, optional
+            Observed points sub-sampled per iteration (None uses all data;
+            clamped to ``x_obs.size`` with a notice if larger).
+        K : int, default=1
+            Number of independent test iterations.
+        permutations : int, default=200
+            Permutations per iteration (p-value floor ``1 / (1 + permutations)``).
+        two_tailed : bool, default=True
+            Return two-tailed p-values and the lower-tail ``overfit`` flag.
+        alpha : float, default=0.05
+            Lower-tail significance level for the ``overfit`` flag.
+        scale : array_like, {'unit_variance'}, or None, optional
+            Per-feature multipliers ``(2,)`` for the energy distance, or
+            ``'unit_variance'`` (pooled inverse std per iteration).
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float) or None, optional
+            Bounds passed to :meth:`sample`.
+        seed : int, numpy.random.Generator, or None, optional
+            Seed override; None uses ``self.seed``.
 
         Returns
-        --------
-        E or E_lst : float or list of float
-            Single energy distance if K=1, otherwise list of energy distances.
-        p or p_lst : float or list of float
-            Single p value if K=1, otherwise list of p values.
-        overfit or overfit_lst : bool or list of bool
-            Only with `two_tailed`: True when the synthetic sample lies in the
-            lower tail of the permutation null at level `alpha`.
-        Notes
-        ------
-        If M is larger than the number of data points, M is set to the number of data points, and a warning is issued.
-        Each iteration costs O((N + M)^2 * permutations); reduce N or
-        permutations for large datasets.
+        -------
+        E, p : float or list of float
+            Energy distance and p-value (scalars if ``K == 1``, else lists).
+        overfit : bool or list of bool, optional
+            Returned only when ``two_tailed=True``.
         """
 
         self._check_generator_cond()

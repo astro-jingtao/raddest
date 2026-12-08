@@ -1,15 +1,7 @@
-"""Parameter-space search machinery: weighted result summaries, parallel or
-batched evaluation of a parameter grid or of a quasi-random point set, the
-zoom-in iteration that regenerates the search region from the weighted fit,
-the region generators, and the (k, b, sig)-family result parser/printer
-helpers plugged into the ``parser``/``print_mean_std`` slots.
-
-Two searches share this module and nothing else. :func:`grid_search` takes a
-grid, one axis of values per parameter, and evaluates its cartesian product.
-:func:`qmc_search` takes a box, one ``(low, high)`` pair per parameter, and
-evaluates a scrambled Sobol point set of it. :func:`zoom_in_search` runs
-whichever is named by ``method`` round after round on the box a generator
-returns.
+"""Parameter-space search machinery: grid and QMC Sobol evaluation
+(:func:`grid_search`, :func:`qmc_search`), entry-point normalization,
+adaptive zoom-in iteration (:func:`zoom_in_search`), box generators, and
+result summary helpers.
 """
 
 from __future__ import annotations
@@ -142,25 +134,14 @@ def grid_search(
     *,
     seed: int | None = None,
 ) -> np.ndarray:
-    """Evaluate ``func`` on the cartesian product of ``grid``: one 1-D array
-    of values per parameter.
+    """Evaluate ``func`` on the cartesian product of ``grid`` (one 1-D axis
+    per parameter).
 
-    ``batch_func``, when given, replaces the per-point ``func`` calls: it
-    receives the whole grid as one ``(G, n_par)`` array and returns an
-    ``(G, n_out)`` array, one output row per grid point. This is the hook a
-    jax backend uses to evaluate the grid inside one process (no joblib
-    workers).
-
-    ``seed`` (per-point backend only) gives every grid point its own child
-    seed, passed to ``func`` as the keyword ``seed`` — the point's draws are
-    then reproducible and independent of numpy's global RNG. Without a seed
-    ``func`` is called as ``func(*args)``. Ignored with ``batch_func``.
-
-    The per-point backend runs on joblib's default process backend (loky)
-    unless a ``joblib.parallel_backend`` context is active. A thread backend
-    is faster for a KS grid and slower for an energy grid when each thread
-    gets the BLAS budget loky gives its workers; `docs/energy_usage.md` has the
-    measured trade-off.
+    When ``batch_func`` is given, it evaluates the whole ``(G, n_par)`` array
+    in-process (used by the jax backend) and ``num_process``/``seed`` are
+    ignored. Otherwise joblib workers call ``func(*args)`` (or
+    ``func(*args, seed=s)`` with one child seed per point when ``seed`` is
+    set). See ``docs/ks_usage.md`` for joblib threading notes.
     """
     grid = _as_grid(grid)
     iargs = list(itertools.product(*grid))
@@ -185,21 +166,13 @@ def qmc_search(
     n_points: int,
     seed: int | None = None,
 ) -> np.ndarray:
-    """Evaluate ``func`` at ``n_points`` quasi-random parameter points of the
-    ``box``: the counterpart of :func:`grid_search` for a search that has no
-    grid.
+    """Evaluate ``func`` at ``n_points`` scrambled Sobol points inside ``box``
+    (one ``(low, high)`` pair per parameter).
 
-    ``box`` holds one ``(low, high)`` pair per parameter. The points are a
-    scrambled Sobol set of the box; ``n_points`` is rounded up to a power of
-    two with a printed notice (:func:`raddest.tools.ensure_power_of_two`), the count at which each
-    parameter takes ``n_points`` distinct, evenly spread values while the
-    points cover the joint box uniformly — a grid with that many values on
-    every axis would need ``n_points ** n_par`` evaluations.
-
-    ``batch_func``, ``num_process``, ``parser`` and ``seed`` are as in
-    :func:`grid_search`, the point set taking the place of the cartesian
-    product; ``seed`` fixes the scramble and, on the per-point backend, gives
-    every point its own child seed.
+    ``n_points`` rounds up to a power of two with a printed notice
+    (:func:`raddest.tools.ensure_power_of_two`). ``batch_func``,
+    ``num_process``, ``parser``, and ``seed`` behave as in :func:`grid_search`
+    (``seed`` also fixes the Sobol scramble).
     """
     box = _as_box(box)
     n_points = ensure_power_of_two(n_points, name="n_points")
@@ -576,43 +549,22 @@ def zoom_in_search(
     gen_new_box_refine: Callable | None = None,
     refine_seed: int | None = None,
 ) -> np.ndarray:
-    """Iterate a parameter search with the region regenerated from the
-    weighted fit, stopping when the zoom has settled or after ``max_i``
-    rounds.
+    """Iteratively zoom a parameter search over ``box``, stopping once
+    settled or after ``max_i`` rounds, with an optional final refinement.
 
-    ``box`` is always one ``(low, high)`` pair per parameter, regardless of
-    ``method``. ``method`` names the search explicitly: ``'grid'`` lays a
-    cartesian grid on each round's box (``n_grid`` in each zoom round, default
-    10; ``n_grid_init`` defaults to ``n_grid``; ``n_grid_refine`` defaults to
-    ``2 * n_grid``), and ``'qmc'`` evaluates a scrambled Sobol point set of
-    each round's box (``n_points`` defaults to the power of two closest to
-    ``10 ** n_par``; ``n_points_init`` defaults to ``n_points``;
-    ``n_points_refine`` defaults to ``2 ** n_par * n_points``, which equals
-    the power of two closest to ``20 ** n_par`` at default ``n_points``; each
-    explicit count rounded up to a power of two). Passing count
-    arguments that belong to the other method is handled by ``check``:
-    ``'raise'`` (default), ``'warn'``, or ``'skip'``.
+    ``box`` is one ``(low, high)`` pair per parameter for both methods.
+    ``method='grid'`` uses ``n_grid`` (default 10), ``n_grid_init`` (default
+    ``n_grid``), and ``n_grid_refine`` (default ``2 * n_grid``).
+    ``method='qmc'`` uses scrambled Sobol sets with ``n_points`` (default
+    nearest power of two to ``10 ** n_par``), ``n_points_init`` (default
+    ``n_points``), and ``n_points_refine`` (default ``2 ** n_par * n_points``;
+    explicit counts round up to a power of two). Cross-method count arguments
+    are checked under ``check`` (``'raise'``, ``'warn'``, or ``'skip'``).
 
-    After every round ``gen_new_box(res_arr, n_par=..., w_index=...,
-    d_cell=...)`` returns the next region as a box, whatever the method —
-    ``d_cell`` is the width of one cell of the round just evaluated, per axis,
-    which lets a generator floor its box at a resolution it knows. With
-    ``refine`` the loop ends with one more search on the box that
-    ``gen_new_box_refine`` (by default ``gen_new_box``) reads off the last
-    round. ``seed`` gives each round its own child seed for the per-point
-    draws and the scramble; ``refine_seed`` is the refinement round's seed
-    (None: a child of ``seed``, like any round).
-
-    Settled (:func:`_settled`): for ``stop_patience`` consecutive rounds, the
-    weighted center of every parameter moved by less than ``stop_sigma`` times
-    its standard error under the weights — the weighted std over the square
-    root of the effective number of points, ``(sum w)^2 / sum w^2`` — or by
-    less than ``atol + rtol * |center|`` where that is larger. Every round
-    draws fresh synthetic noise, so the center wanders round to round at that
-    scale even when the region has stopped moving; a plain relative tolerance
-    on the center does not fire at that noise, and a relative tolerance is
-    meaningless for a parameter whose center sits near zero. ``early_stop=False``
-    always runs the ``max_i`` rounds.
+    Each round calls ``gen_new_box(res_arr, n_par=..., w_index=...,
+    d_cell=...)`` for the next box. When ``early_stop=True``, the loop stops
+    after ``stop_patience`` consecutive rounds in which every parameter center
+    moves by less than ``max(stop_sigma * se, atol + rtol * |center|)``.
     """
     box = _as_box(box)
     search, cell_widths, n_init, n, n_refine = normalize_search(
@@ -688,14 +640,9 @@ def _half_width_floor(
     d_par_min: float | list,
     n_par: int,
 ) -> np.ndarray:
-    """The resolution-relative floor of a box's half-width per parameter:
-    ``n_cell`` cells of the current round plus ``d_par_min``. The cell term
-    keeps the next box spanning at least ``n_cell`` cells on each side of the
-    center however narrow the weighted std has become — weights collapsed
-    onto one point (std zero) regenerate a box that still contains the
-    optimum, at most one cell away — and shrinks with the zoom, where an
-    absolute floor alone either pins the box or, set to zero, locks the zoom
-    on the collapsed point."""
+    """Resolution-relative half-width floor per parameter:
+    ``n_cell * d_cell + d_par_min`` so collapsed weights still span ``n_cell``
+    current cells and shrink with the zoom."""
     n_cell = np.asarray(_per_parameter(n_cell, n_par), dtype=float)
     d_par_min = np.asarray(_per_parameter(d_par_min, n_par), dtype=float)
     return n_cell * np.asarray(d_cell, dtype=float) + d_par_min
@@ -765,13 +712,7 @@ def gen_new_box_quantile(
 
 
 def flag_bad(x: ArrayLike) -> np.ndarray:
-    """
-    It returns True if the input is NaN or Inf, and False otherwise
-
-    :param x: the input data
-    :return: A boolean array of the same shape as x, where True indicates that the corresponding element
-    of x is NaN or +/-inf.
-    """
+    """Return True where ``x`` is NaN or +/-inf, and False otherwise."""
     return np.isnan(x) | np.isinf(x)
 
 
@@ -781,41 +722,23 @@ def quantile(
     weights: ArrayLike | None = None,
     N_min: int = 2,
 ) -> list | np.ndarray:
-    """
-    Compute sample quantiles with support for weighted samples.
-
-    Note
-    ----
-    When ``weights`` is ``None``, this method simply calls numpy's percentile
-    function with the values of ``q`` multiplied by 100.
+    """Compute sample quantiles at ``q`` (in ``[0, 1]``), optionally weighted.
 
     Parameters
     ----------
-    x : array_like[nsamples,]
-       The samples.
-
-    q : array_like[nquantiles,]
-       The list of quantiles to compute. These should all be in the range
-       ``[0, 1]``.
-
-    weights : Optional[array_like[nsamples,]]
-        An optional weight corresponding to each sample.
-
-    N_min : int
-        The minimum number of samples required in an output bin. If there are
-        not enough samples, the bin will be returned as `nan`.
+    x : array_like
+        Input samples (NaN/inf values are dropped).
+    q : array_like
+        Quantile levels in ``[0, 1]``.
+    weights : array_like or None, optional
+        Sample weights matching ``x``; None delegates to ``np.percentile``.
+    N_min : int, default=2
+        Minimum finite sample count; fewer samples return NaNs.
 
     Returns
     -------
-    quantiles : array_like[nquantiles,]
-        The sample quantiles computed at ``q``.
-
-    Raises
-    ------
-    ValueError
-        For invalid quantiles; ``q`` not in ``[0, 1]`` or dimension mismatch
-        between ``x`` and ``weights``.
-
+    list or ndarray
+        Quantiles evaluated at ``q``.
     """
     x = np.asarray(x)
 
