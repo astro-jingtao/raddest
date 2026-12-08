@@ -14,6 +14,10 @@ Deferred work: planned features and naming decisions. The 2026-10-29 lint campai
 
 Both layers wait for a more general sample set: the pass/fail pattern of the presets measured on the current mock samples does not carry over to real data, so a preset list or a gate threshold chosen from them would encode the wrong ranking. The sample set comes first; the ladder, then the search, follow.
 
+### Row-batched ML evaluation and default flow batching
+
+`RegressorML.fit`, `RegressorML.get_cov`, and the posterior helpers (`log_likelihood`, `log_posterior`, `get_posterior_qmc`, `get_posterior_mcmc`) pass the entire integration design `(N, n_node^2)` into one likelihood, gradient, or Hessian call, and `RegressorML.get_ext_data` defaults `flow_batch_size` to `None` (evaluating all `N * n_node^2` nodes through each flow at once). For custom `p_cond` families whose conditional density carries an inner quadrature or large intermediate tensors, whole-design Hessian and flow passes exceed 32 GB device memory at a few thousand observed points. Add an optional `batch_size` (in design rows) to `RegressorML` so the mean log-likelihood, its gradient, its Hessian, and the posterior evaluations accumulate row-count-weighted batch means — matching whole-design values up to floating-point summation order — and set a sensible finite default for `flow_batch_size` in `get_ext_data`.
+
 ### Packaging: `ndtest` in `install_requires`
 
 `raddest.api.fitter.base`, `raddest.api.flowvi`, `raddest.api.post_processor`, `raddest.reg.constructor`, `raddest.shrink`, and `raddest.x_xerr` import `ndtest` unconditionally, while `setup.py`'s `install_requires` omits it because `ndtest` is currently a git dependency rather than a PyPI release (the README instructs installing it separately). Once `ndtest` (>= 0.4.0) is published to PyPI, add `ndtest>=0.4.0` to `install_requires` (or defer the import with an actionable error message if a non-PyPI distribution stays permanent).
