@@ -420,25 +420,8 @@ def get_p_flow(
     x_err: ArrayLike,
     batch_size: int | None = None,
 ) -> jax.Array:
-    """Calculate probabilities in batches to avoid OOM errors.
-
-    Parameters
-    ----------
-    flow : pzflow flow model
-        The flow model whose log-probability is evaluated.
-    x : array_like
-        Array of x values.
-    x_err : array_like
-        Array of x error values.
-    batch_size : int or None, optional
-        Number of samples to process in each batch. If None, process all at
-        once. Default is None.
-
-    Returns
-    -------
-    array
-        Array of probabilities.
-    """
+    """Evaluate ``exp(flow._log_prob)`` over ``(x, x_err)``, optionally in
+    chunks of ``batch_size`` samples to bound memory."""
 
     if batch_size is None:
         # If n_batch is None, process the entire array

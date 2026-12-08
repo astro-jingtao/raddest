@@ -231,98 +231,62 @@ class FlowVI:
         verbose: bool = False,
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """
-        Fit the normalizing flow model of data and uncertainty joint distribution (x, x_err),
-        by maximizing the likelihood of observed data and uncertainty joint distribution (x_obs, x_err).
+        """Fit the normalizing flow for the latent ``(x, x_err)`` distribution
+        by maximizing the observed ``(x_obs, x_err)`` likelihood.
 
-        It supports optional transfer functions, automatic initialization, early stopping, and post-estimation of transfer parameters. Training is performed using a two-stage procedure consisting of a pre-training phase followed by full optimization.
+        Runs an optional shrinkage pre-training stage followed by full
+        optimization, storing the result in ``self.flow``, ``self.loss``, and
+        ``self.fitted = True``. See ``docs/usage.md`` for training guidance.
 
         Parameters
         ----------
-        x_obs : array_like
-            Observed data values.
-        x_err : array_like
-            Measurement uncertainties associated with ``x_obs``.
-        optimizer : optax.GradientTransformation, default=optax.adam(1e-3)
-            Optimizer used to train the model.
+        x_obs, x_err : array_like
+            Observed values and measurement uncertainties.
+        optimizer : optax.GradientTransformation or None, optional
+            Optax optimizer; None uses ``optax.adam(1e-3)``.
         n_pre : int, default=100
-            Number of pre-training steps.
+            Pre-training steps on the shrinkage guess.
         n_train : int, default=500
-            Number of training steps after pre-training.
+            Full-likelihood training steps after pre-training.
         n_node : int, default=21
-            Number of nodes used in numerical integration or quadrature.
-        int_method : {'ghq', 'qmc', 'inter_grid'} default='ghq'
-            Integration method used during training.
-        x_min : float or None, optional
-            Minimum allowed x value. If None, ``self.x_min`` is used.
-        x_max : float or None, optional
-            Maximum allowed x value. If None, ``self.x_max`` is used.
-        x_err_min : float or None, optional
-            Minimum allowed x error. If None, ``self.x_err_min`` is used.
-        x_err_max : float or None, optional
-            Maximum allowed x error. If None, ``self.x_err_max`` is used.
+            Integration nodes per observation.
+        int_method : {'ghq', 'qmc', 'inter_grid'}, default='ghq'
+            Numerical integration scheme during training.
+        x_min, x_max, x_err_min, x_err_max : float or None, optional
+            Bounds for ``x`` and ``x_err``; None falls back to instance bounds.
         guess_method : {'gg', 'auto', 'poisson', 'SNR', 'none'}, default='gg'
-            Method used to generate `x_guess` used for pre-training.
+            Shrinkage method generating ``x_guess`` for pre-training.
         guess_recalibrate : bool or None, optional
-            Whether to recalibrate `x_guess`.
+            Whether to recalibrate ``x_guess``.
         guess_verbose : bool, default=False
-            If True, print diagnostic information during generating `x_guess`.
+            Print shrinkage diagnostics.
         derive_uv_bounds : bool, default=False
-            If True, derive bounds in the latent (u, v) space automatically.
+            Derive ShiftBounds in transformed ``(u, v)`` space automatically.
         skip_fitting_if_init_good : bool, default=False
-            If True, skip training when the initial pre-trained model already provides
-            a sufficiently good fit.
+            Skip full training when the pre-trained flow passes the KS check.
         init_good_threshold : float, default=0.05
-            Threshold used to decide whether the initial pre-trained model is good enough to skip training.
+            KS p-value threshold for skipping full training.
         init_check_N : int, default=10000
-            Number of samples used to assess the quality of the initial pre-trained model.
+            Sample size used for the initialization KS check.
         check_per_step : int, default=10
-            Frequency (in training steps) at which convergence or stopping
-            criteria are checked.
+            Steps between loss/early-stop checks.
         early_stop : bool, default=True
-            If True, enable early stopping based on training progress.
+            Stop when loss stalls for ``max_stuck`` checks.
         max_stuck : int, default=5
-            Maximum number of consecutive checks with insufficient improvement
-            before stopping.
+            Consecutive stalled checks before early stopping.
         stuck_frac : float, default=0.05
-            Fractional improvement threshold used to detect stalled training.
+            Minimum fractional loss improvement to reset the stall counter.
         re_estimate_transer_params : bool, default=False
-            If True, re-estimate the parameters of the transfer function after
-            training, if a transfer function is used.
+            Re-estimate transfer parameters from ``x_guess`` when a transfer is set.
         precheck : bool, default=True
-            Check the data before fitting (:func:`raddest.precheck.check_obs_err`):
-            structural conditions (finite values, positive errors, enough
-            points, a non-degenerate error column, the declared ranges,
-            duplicate rows) and the one condition no fitted flow can make up
-            for — within an x_err bin the scatter of x_obs must be at least
-            the size of the errors, ``Var(x_obs | x_err) >= E[x_err^2]``,
-            which the observation noise alone contributes; where it is
-            violated the errors are overestimated (or mislabeled) and the
-            flow will fail its goodness-of-fit test however it is trained.
+            Run :func:`raddest.precheck.check_obs_err` before fitting.
         precheck_action : {'warn', 'raise'}, default='warn'
-            What a finding does: ``'warn'`` emits the report as a UserWarning
-            and fits anyway; ``'raise'`` raises it as ValueError.
+            Emit precheck findings as a ``UserWarning`` or raise ``ValueError``.
         verbose : bool, default=False
-            If True, print progress information during training.
-        seed : int, numpy.random.Generator or None, optional
-            Fixes every random draw of the fit: the pre-training's batching,
-            the noise of a 'poisson', 'SNR', or 'auto' shrinkage guess, the
-            random initialization of a flow built here, the sample of the
-            initialization check (skip_fitting_if_init_good), and the QMC
-            nodes (int_method='qmc'); the full training itself is a
-            full-batch gradient loop with no randomness. None (default)
-            draws fresh randomness, so two fits of the same data differ like
-            two training runs; pass a seed for a reproducible flow.
-
-        Returns
-        -------
-        None
-
-        Notes
-        -----
-        After successful execution, the trained flow model is stored in
-        ``self.flow``, the final loss value in ``self.loss``, and the attribute
-        ``self.fitted`` is set to True.
+            Print training progress.
+        seed : int, numpy.random.Generator, or None, optional
+            Seeds pre-training batching, shrinkage noise, flow init, init check,
+            and QMC nodes (None draws fresh randomness).
         """
         if optimizer is None:
             # built here, not in the default argument: a default-argument
@@ -407,19 +371,12 @@ class FlowVI:
         on_short: Literal["truncate", "raise"] = "truncate",
         seed: int | np.random.Generator | None = None,
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """
+        """Draw ``N`` in-range ``(x_gen, x_err_gen, x_obs_gen)`` triples.
 
-        return:
-            x_gen: generated x values
-            x_err_gen: generated x error values
-            x_obs_gen: generated x observation values
-        on_short:
-            'truncate' (default) returns fewer than N points when fewer than N
-            of the 2N drawn samples lie inside the range; 'raise' raises
-            ValueError instead.
-        seed:
-            Seeds the flow draw and the observation noise; None draws fresh
-            randomness. Default is None.
+        ``on_short='truncate'`` (default) returns fewer than ``N`` points when
+        fewer than ``N`` of the ``2N`` draws survive the range filter;
+        ``'raise'`` raises ``ValueError``. ``seed`` fixes the flow draw and
+        observation noise (None draws fresh).
         """
 
         self.check_fit()
@@ -501,52 +458,32 @@ class FlowVI:
         x_err_max: float | None = None,
         seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float] | tuple[list[float], list[float]]:
-        """
-        Perform 2D-KS test.
+        """Run ``K`` iterations of the 2D KS test between flow samples and data.
 
         Parameters
-        -----------
-        x_obs : array_like
-            Observed x values.
-        x_err : array_like
-            Observed x errors.
-        N : int, optional
-            Number of points to generate for the test. Default is 10000.
-        M : int, optional
-            Number of data points to select for the test. If None, M is set to the number of x_obs. Default is None.
-        K : int, optional
-            Number of iterations for the test. Default is 1.
+        ----------
+        x_obs, x_err : array_like
+            Observed values and errors.
+        N : int, default=10000
+            Generated sample size per iteration.
+        M : int or None, optional
+            Observed points sub-sampled per iteration (None uses all data;
+            clamped to ``x_obs.size`` with a notice if larger).
+        K : int, default=1
+            Number of independent test iterations.
         permutations : int or None, optional
-            Which p-value the KS statistic is read with. None (the default)
-            takes the analytic approximation of ``ndtest.ksnd.ks2d2s``; an int
-            takes the exact permutation p-value of the same statistic
-            (:func:`raddest.reg.constructor.ks2d2s_permutation`): the pooled
-            sample relabelled ``permutations`` times,
-            ``p = (1 + #(D_perm >= D)) / (1 + permutations)``, floored at
-            ``1 / (1 + permutations)``, one statistic evaluation per
-            relabelling. Default is None.
-        x_min : float, optional
-            Minimum x value for the generated data. Default is None.
-        x_max : float, optional
-            Maximum x value for the generated data. Default is None.
-        x_err_min : float, optional
-            Minimum x error value for the generated data. Default is None.
-        x_err_max : float, optional
-            Maximum x error value for the generated data. Default is None.
-        seed : int, numpy.random.Generator or None, optional
-            Seeds each iteration's generated sample, observed-subset
-            selection, and relabellings; None draws fresh randomness.
-            Default is None.
+            None uses ``ndtest.ksnd.ks2d2s``'s analytic p-value; an ``int``
+            computes the exact permutation p-value via
+            :func:`raddest.reg.constructor.ks2d2s_permutation`.
+        x_min, x_max, x_err_min, x_err_max : float or None, optional
+            Sampling bounds passed to :meth:`sample`.
+        seed : int, numpy.random.Generator, or None, optional
+            Seed for sampling, sub-sampling, and permutations (None draws fresh).
 
         Returns
-        --------
-        D or D_lst : float or list of float
-            Single D value if K=1, otherwise list of D values.
-        p or p_lst : float or list of float
-            Single p value if K=1, otherwise list of p values.
-        Notes
-        ------
-        If M is larger than the number of data points, M is set to the number of data points, and a warning is issued.
+        -------
+        D, p : float or list of float
+            KS statistic and p-value (scalars if ``K == 1``, else lists).
         """
 
         N_data = x_obs.size
@@ -614,75 +551,44 @@ class FlowVI:
         x_err_max: float | None = None,
         seed: int | np.random.Generator | None = None,
     ) -> tuple[float, float, bool] | tuple[float, float] | tuple[list, list, list]:
-        """Two-sample energy-distance test between the flow and the data.
+        """Run ``K`` iterations of the energy test between flow samples and data.
 
-        ``N`` points are drawn from the flow (as in :meth:`sample`) and
-        compared with ``M`` selected data points on the ``(x_obs, x_err)``
-        plane through the energy permutation test
-        (:func:`raddest.reg.energy.energy_test`), ``K`` times. The energy
-        distance weights the features by their spread, so in the raw units
-        (``x_obs`` spanning the data range, ``x_err`` a fraction of it) the
-        test looks almost only at ``x_obs``; ``scale`` rebalances the two.
+        Compares ``N`` flow draws with ``M`` observed ``(x_obs, x_err)`` points
+        via :func:`raddest.reg.energy.energy_test`. Pass ``scale`` (e.g.
+        ``'unit_variance'``) when ``x_obs`` and ``x_err`` span very different
+        ranges.
 
         Parameters
-        -----------
-        x_obs : array_like
-            Observed x values.
-        x_err : array_like
-            Observed x errors.
-        N : int, optional
-            Number of points to generate for the test. Default is 10000.
-        M : int, optional
-            Number of data points to select for the test. If None, M is set to
-            the number of x_obs. Default is None.
-        K : int, optional
-            Number of iterations for the test. Default is 1.
-        permutations : int, optional
-            Number of permutations per iteration; the p-value resolution is
-            ``1 / (1 + permutations)``. Default is 200.
-        two_tailed : bool, optional
-            Two-tailed p-value plus the overfit flag (the generated sample is
-            closer to the data than random splits of the pooled sample are,
-            at level ``alpha``) — the signature of a flow that reproduces the
-            data it was fitted on too closely. Default is True.
-        alpha : float, optional
-            Lower-tail level of the overfit flag. Default is 0.05.
-        scale : array_like, str or None, optional
-            Per-feature multipliers ``(2,)`` of the energy distance on the
-            ``(x_obs, x_err)`` plane, or ``'unit_variance'`` for ``1 / std``
-            of the pooled generated-and-observed sample (both features then
-            enter with unit variance, and the test stays exact because the
-            pooled-sample scale is permutation-invariant; see
-            `raddest.reg.energy.energy_test`). Default is None.
-        x_min : float, optional
-            Minimum x value for the generated data. Default is None.
-        x_max : float, optional
-            Maximum x value for the generated data. Default is None.
-        x_err_min : float, optional
-            Minimum x error value for the generated data. Default is None.
-        x_err_max : float, optional
-            Maximum x error value for the generated data. Default is None.
-        seed : int, numpy.random.Generator or None, optional
-            Seeds each iteration's generated sample, observed-subset
-            selection, and permutation draws; None draws fresh randomness.
-            Default is None.
+        ----------
+        x_obs, x_err : array_like
+            Observed values and errors.
+        N : int, default=10000
+            Generated sample size per iteration.
+        M : int or None, optional
+            Observed points sub-sampled per iteration (None uses all data;
+            clamped to ``x_obs.size`` with a notice if larger).
+        K : int, default=1
+            Number of independent test iterations.
+        permutations : int, default=200
+            Permutations per iteration (p-value floor ``1 / (1 + permutations)``).
+        two_tailed : bool, default=True
+            Return two-tailed p-values and lower-tail ``overfit`` flag.
+        alpha : float, default=0.05
+            Lower-tail significance level for ``overfit``.
+        scale : array_like, {'unit_variance'}, or None, optional
+            Per-feature multipliers ``(2,)`` or ``'unit_variance'`` (pooled
+            inverse std; permutation-invariant).
+        x_min, x_max, x_err_min, x_err_max : float or None, optional
+            Sampling bounds passed to :meth:`sample`.
+        seed : int, numpy.random.Generator, or None, optional
+            Seed for sampling, sub-sampling, and permutations (None draws fresh).
 
         Returns
-        --------
-        E or E_lst : float or list of float
-            Energy distance(s) between the generated and the observed sample.
-        p or p_lst : float or list of float
-            Permutation p-value(s); two-tailed by default.
-        overfit or overfit_lst : bool or list of bool
-            Only with ``two_tailed``: True when the generated sample lies in
-            the lower tail of the permutation null at level ``alpha``.
-
-        Notes
-        ------
-        If M is larger than the number of data points, M is set to the number
-        of data points, and a warning is issued. Each iteration costs
-        ``O((N + M)^2 permutations)``; reduce N or permutations for large
-        samples.
+        -------
+        E, p : float or list of float
+            Energy distance and p-value (scalars if ``K == 1``, else lists).
+        overfit : bool or list of bool, optional
+            Returned only when ``two_tailed=True``.
         """
 
         N_data = x_obs.size

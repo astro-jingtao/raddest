@@ -116,38 +116,23 @@ def plot_variance_check(
     xlabel: str | None = "x_err",
     ylabel: str | None = "standard deviation",
 ) -> Axes:
-    """Plot the variance condition of :func:`raddest.precheck.check_obs_err`:
-    the scatter of the values conditional on the error, against the size of
-    the error.
+    """Plot the variance condition of :func:`raddest.precheck.check_obs_err`.
 
-    The curve is the conditional standard deviation of ``x_obs`` at each
-    ``x_err``: the squared residuals around a local-linear conditional mean,
-    averaged with a kernel. The dashed line is the error itself, the
-    root-mean-square error a point with that ``x_err`` carries. The
-    condition is that the curve stays above the line: below it the values
-    scatter less than the observation noise alone produces, so the errors
-    are overestimated there, or the columns are not what they say. The
-    points are the equal-count bins of ``report`` (a fresh check when none
-    is given): a bin's scatter against a bin's root-mean-square error, the
-    bins the check flags at ``alpha`` in another color. The bins are the
-    test; the curve has no calibration and serves to locate the ``x_err``
-    range at fault by eye.
+    Draws the kernel-estimated conditional std of ``x_obs`` versus ``x_err``
+    (evaluated at ``n_grid`` points) against the ``y = x_err`` reference line,
+    plus the equal-count bin scatter/rms-error markers from ``report`` (run at
+    ``alpha`` if None, with flagged bins highlighted). Points below the line
+    indicate overestimated errors. Non-finite values and non-positive errors
+    are dropped.
 
-    ``bandwidth`` is the kernel width in the x_err coordinate. None takes,
-    at every grid point, the distance to the ``max(50, n // 200)``-th nearest
-    error, and the curve covers the range where a window holds half that
-    many errors on either side; an error column with one distinct value has
-    no such distance and raises. ``log_scale`` draws logarithmic axes and
-    smooths in ``log10(x_err)``: the choice for an error column spanning
-    decades. Non-finite values and non-positive errors are left out.
-
-    ``curve_kwargs``, ``ref_kwargs``, ``bin_err_kwargs``, ``bin_scatter_kwargs``
-    and ``flagged_kwargs`` forward keyword arguments to the corresponding
-    ``ax.plot`` calls (overriding defaults such as color, marker, linestyle,
-    markersize, alpha, zorder, and label). ``legend`` toggles ``ax.legend``
-    and ``legend_kwargs`` forwards keywords to it (no default location is
-    forced). ``xlabel`` and ``ylabel`` set axis labels when not None.
-    Returns the Axes.
+    ``bandwidth`` sets the kernel width (None uses the ``max(50, n // 200)``-th
+    nearest error; raises if ``x_err`` has one unique value). ``log_scale``
+    uses log axes and smooths in ``log10(x_err)``. ``ax`` draws into an
+    existing Axes (created if None). ``curve_kwargs``, ``ref_kwargs``,
+    ``bin_err_kwargs``, ``bin_scatter_kwargs``, and ``flagged_kwargs`` override
+    the corresponding ``ax.plot`` defaults; ``legend`` / ``legend_kwargs``
+    control the legend (no forced ``loc``); ``xlabel`` / ``ylabel`` set axis
+    labels when not None. Returns the ``Axes``.
     """
     x_obs = np.asarray(x_obs, dtype=float)
     x_err = np.asarray(x_err, dtype=float)

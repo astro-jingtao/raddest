@@ -251,58 +251,33 @@ def check_obs_err(
     alpha: float = 0.01,
     min_points: int = 50,
 ) -> PrecheckReport:
-    """Check an observed (value, error) pair before fitting a flow to it.
+    """Check an observed ``(x_obs, x_err)`` pair before fitting a flow.
 
-    The flow models each value as a latent x plus Gaussian noise of the
-    given error. That model needs the data to satisfy a few conditions,
-    and one of them no fitted flow can make up for: within a narrow range of
-    the error, the scatter of the values must be at least the size of the
-    errors, ``Var(x_obs | x_err) >= E[x_err^2 | x_err]``, because the
-    observation noise alone contributes that much. Where it is smaller the
-    errors are overestimated (or the columns are not what they say), and
-    the data's conditional variance is below anything the model class can
-    produce — a flow fitted to such data fails its own goodness-of-fit test
-    everywhere the condition is violated, and no amount of tuning fixes it.
-
-    The check bins the data by x_err into equal-count bins and tests each
-    bin with the exact one-sided chi-square of the conservative null
-    ``Var(x | bin) = 0`` (so a bin's own spread of x only makes the test
-    more conservative), flags a bin at ``alpha / n_bins`` and the sum of the
-    bin statistics at ``alpha`` (a chi-square under the same null, which
-    sees a mild underestimate spread over many bins that no single bin
-    flags), and returns the per-bin table so the x_err range at fault can
-    be read off. Equal counts give every bin the same degrees of freedom.
-
-    The structural checks: equal lengths; finite values; strictly positive
-    errors; at least ``min_points`` points; an error column with more than
-    one distinct value; values and errors inside the declared ranges when
-    given; and exact duplicate (value, error) rows.
+    Runs structural checks (finite values, positive non-degenerate errors, at
+    least ``min_points`` points, declared ranges, duplicate rows) and tests
+    the variance condition ``Var(x_obs | x_err) >= E[x_err^2 | x_err]`` across
+    equal-count ``x_err`` bins using one-sided chi-square tests under the
+    conservative null ``Var(x | bin) = 0`` (flagging bins at ``alpha / n_bins``
+    and the global sum at ``alpha``). See ``docs/usage.md``.
 
     Parameters
     ----------
     x_obs, x_err : array_like
-        The observed values and their errors.
+        Observed values and measurement errors.
     x_min, x_max, x_err_min, x_err_max : float or None, optional
-        The declared ranges of the fit; points outside are reported. None
-        skips a range.
+        Declared bounds; points outside are flagged (None skips a bound).
     n_bins : int or None, optional
-        x_err bins of the variance check. None takes ``n // 50`` — one bin
-        per 50 points, with no upper limit (one bin below 100 points). A
-        wide x_err range needs the narrow bins: the test's null sets the
-        latent spread inside a bin to zero, so where that spread is large
-        against the errors, as at the low end of a wide range, a bin that is
-        too wide has no power left. Default is None.
-    alpha : float, optional
-        Level of the variance check (global; per bin it is divided by the
-        bin count). Default is 0.01.
-    min_points : int, optional
-        Fewer points draw a warning. Default is 50.
+        Equal-count ``x_err`` bins for the variance test; None uses
+        ``max(1, n // 50)``.
+    alpha : float, default=0.01
+        Global significance level (per-bin threshold is ``alpha / n_bins``).
+    min_points : int, default=50
+        Minimum usable sample size before flagging a warning.
 
     Returns
     -------
     PrecheckReport
-        The findings (``ok()`` is True when there are none), the per-bin
-        table, and the global p-value.
+        Findings (``ok()`` is True when none), per-bin table, and global p-value.
     """
     x_obs_arr, x_err_arr = np.asarray(x_obs, dtype=float), np.asarray(x_err, dtype=float)
     if x_obs_arr.ndim != 1 or x_err_arr.ndim != 1 or x_obs_arr.shape != x_err_arr.shape:

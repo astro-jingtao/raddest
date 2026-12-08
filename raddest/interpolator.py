@@ -32,36 +32,27 @@ def _is_increasing_on_pieces(c: np.ndarray, x: np.ndarray) -> bool:
 def get_inverse_coefficients_breakpoints(
     coefficients: ArrayLike, breakpoints: ArrayLike
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The inverse of a strictly monotone cubic PPoly as a cubic PPoly.
-
-    The inverse breakpoints are the forward polynomial's values at its own
-    breakpoints. The exact inverse of a cubic is not a polynomial, so each
-    inverse piece is the cubic Hermite interpolant of the inverse function
-    over that piece: the knot values are the forward breakpoints and the knot
-    slopes the reciprocals of the forward knot slopes. The forward PCHIP is
-    C^1 and strictly monotone, so its inverse is C^1 too, and the Hermite
-    interpolant matches it to fourth order in the piece width.
+    """Approximate the inverse of a strictly monotone cubic PPoly as a cubic
+    Hermite PPoly matching knot values and reciprocal knot slopes.
 
     Parameters
     ----------
     coefficients : array_like, shape (4, m)
-        The PPoly coefficients of the forward polynomial, scipy's order: the
-        highest power first, per piece.
+        Forward PPoly coefficients (highest power first, scipy order).
     breakpoints : array_like, shape (m + 1,)
-        The forward breakpoints, increasing.
+        Strictly increasing forward breakpoints.
 
     Returns
     -------
     inv_coefficients : ndarray, shape (4, m)
     inv_breakpoints : ndarray, shape (m + 1,)
-        The PPoly of the inverse, on increasing breakpoints whatever the
-        forward's direction.
+        Inverse cubic PPoly on strictly increasing breakpoints.
 
     Raises
     ------
     ValueError
-        The shapes do not fit a PPoly, the breakpoints are not increasing, or
-        the polynomial is not strictly monotone.
+        If shapes are invalid, breakpoints are not increasing, or the
+        polynomial is not strictly monotone.
     """
     c = np.asarray(coefficients, dtype=float)
     x = np.asarray(breakpoints, dtype=float)
