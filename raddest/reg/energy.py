@@ -1,38 +1,22 @@
-"""Energy-distance based distribution comparison for regression fitting.
+"""Energy-distance distribution comparison for regression fitting.
 
-The energy distance between two samples ``X`` and ``Y`` is
-``E = 2 E||X - Y|| - E||X - X'|| - E||Y - Y'||`` (with the Euclidean metric).
-It is zero if and only if the two samples come from the same distribution and
-grows with their separation, which makes it usable both as a two-sample test
-statistic and, being differentiable almost everywhere, as a fitting loss.
+Computes ``E = 2 E||X - Y|| - E||X - X'|| - E||Y - Y'||`` (Euclidean metric)
+across four entry points:
 
-Three flavors are provided for the fitting optimizers:
+- :func:`energy_test` — numpy (jax-free, worker-safe) permutation test with
+  optional chunked sub-sampling, plus :func:`construct_energy_compare`.
+- :func:`energy_distance_jax` and :class:`EnergyLoss` /
+  :func:`construct_energy_loss` — differentiable U-statistic jax loss, scores,
+  and sandwich covariance for gradient fitting.
+- :func:`energy_test_jax` and :func:`construct_energy_compare_jax` —
+  vectorized jax permutation test and in-process batch search comparator.
+- :func:`energy_null` — closed-form permutation null (exact mean/sd plus
+  rank-one, three-moment, or quadratic Imhof p-value with no floor).
 
-- :func:`energy_test` — a permutation test (numpy, jax-free) returning the test
-  statistic and a p-value; used inside grid-search worker processes, where a
-  jax import would allocate a GPU context per worker. With
-  ``chunk_size``/``chunk_iter`` each distance is estimated on sub-samples
-  (the chunked arithmetic of pted 1.4.1's ``pted_chunk_numpy``).
-- :func:`energy_distance_jax` — the differentiable jax energy distance used as
-  an autodiff loss, plus :func:`construct_energy_loss`, which wires a
-  differentiable conditional generator into that loss.
-- :func:`energy_test_jax` — the permutation test vectorized in jax (mask
-  quadratic form), plus :func:`construct_energy_compare_jax`, which evaluates
-  a whole parameter grid in one jax process — the GPU-parallel alternative to
-  the multiprocess numpy path.
-- :func:`energy_null` — the permutation null in closed form: the exact mean
-  and standard deviation of the statistic over the random splits of the pooled
-  sample, and a law for the null's shape — the rank-one law, the three-moment
-  law, or the exact Gaussian quadratic form (Imhof) — giving a p-value with
-  no permutation floor; the grid comparators and the energy grid regressors
-  weight a grid by it under a closed-form ``weight`` (the default).
-
-The flavors' statistics are checked against recorded reference values (see
-``test/reg/test_energy.py``). The jax flavors compute in float32 — in float64
-only when jax's 64-bit mode is on and the inputs are float64; the squared
-distances are exact to float32 rounding (:func:`_jax_cdist_sq`), so the
-float32 loss, Hessian and scores agree with the float64 evaluation of the
-same design to about 1e-5.
+Jax paths compute in float32 by default (float64 when jax's x64 mode is
+enabled with float64 inputs, except :func:`construct_energy_compare_jax`,
+which stays float32). See ``docs/energy_theory.md`` and
+``docs/energy_usage.md`` for details.
 """
 
 from __future__ import annotations
@@ -53,35 +37,12 @@ from raddest.tools import check_n_eps, exact_dot, fresh_seed
 
 
 def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
-    """Pairwise squared Euclidean distances between rows of ``x`` and ``y``,
-    as the squared differences summed over the features.
+    """Pairwise squared Euclidean distances between rows of ``x`` and ``y``.
 
-    Notes
-    -----
-    The squared-norm identity ``||x_i||^2 + ||y_j||^2 - 2 x_i . y_j`` (one
-    matmul, no ``(nx, ny, d)`` tensor) cancels in float32 for near-coincident
-    points: its absolute error is about ``(||x||^2 + ||y||^2) * 2^-24``, so at
-    coordinate scale 30 (error about 1e-4) a pair closer than 3e-3 computes
-    to a squared distance of 0 about two thirds of the time and a pair 1e-2
-    apart is off by about 20%. The loss floors such a pair and its gradient
-    gives it zero weight, so the cancellation silently changes which pairs
-    count: on the example mock at ``M = 2000, N = 500`` the float32 Hessian
-    of :class:`EnergyLoss` under the identity deviates from the float64
-    evaluation of the same design by 3% (standard errors by 17%, the small
-    covariance entries by a factor of three), and at ``M = 400, N = 150`` by
-    2e-5; the difference form agrees with float64 to 1e-5 at both sizes and
-    is no slower (the Hessian takes 0.85 ms against 1.5 ms). Its cost is the
-    ``(nx, ny, d)`` tensor, ``d`` times the distance matrix, which XLA fuses
-    into the elementwise reduction; the planes of this package have
-    ``d = 2``. Computing in float64 still needs jax's 64-bit mode, which the
-    library does not switch on for the user: set
-    ``jax.config.update("jax_enable_x64", True)`` before any jax array is
-    created and pass float64 inputs; :func:`energy_distance_jax`,
-    :func:`energy_test_jax`, and :class:`EnergyLoss` then compute in float64
-    (3e-9 relative against the same reference; without the mode jax itself
-    casts every array to float32). The jax search backend
-    (:func:`construct_energy_compare_jax`) always computes in float32,
-    whatever the mode.
+    Uses direct coordinate differences rather than ``||x||^2 + ||y||^2 - 2 x.y``
+    to avoid catastrophic cancellation in float32 for near-coincident points.
+    Computes in input dtype (float64 requires enabling ``jax_enable_x64`` with
+    float64 inputs; :func:`construct_energy_compare_jax` always uses float32).
     """
     return jnp.sum((x[:, None, :] - y[None, :, :]) ** 2, axis=-1)
 
@@ -92,29 +53,12 @@ def _jax_cdist(x: jax.Array, y: jax.Array) -> jax.Array:
 
 
 def energy_distance_jax(x: jax.Array, y: jax.Array) -> jax.Array:
-    """Differentiable energy distance between two samples of 2D points.
+    """V-statistic energy distance ``2 E||x - y|| - E||x - x'|| - E||y - y'||``
+    between samples ``x`` ``(N, D)`` and ``y`` ``(M, D)``.
 
-    Parameters
-    ----------
-    x : jax.Array
-        First sample, shape ``(N, D)``.
-    y : jax.Array
-        Second sample, shape ``(M, D)``; ``D`` must match ``x``.
-
-    Returns
-    -------
-    jax.Array
-        Scalar energy distance ``2 E||x - y|| - E||x - x'|| - E||y - y'||``,
-        kept as a jax array.
-
-    Notes
-    -----
-    This is the V-statistic form (within-sample means include the zero
-    self-distances on the diagonal), matching the recorded pted 1.4.1
-    reference statistic exactly. Its gradient with respect to the sample values is NOT finite
-    (the derivative of ``sqrt`` at the zero diagonal), so for gradient-based
-    fitting use the U-statistic loss built by :func:`construct_energy_loss`
-    instead of differentiating this function.
+    Includes zero self-distances on the diagonal, so gradients with respect to
+    sample values are not finite; use :func:`construct_energy_loss` (U-statistic
+    form) for gradient fitting.
     """
     if x.shape[1:] != y.shape[1:]:
         raise ValueError(f"x and y must have the same feature shape, not {x.shape} and {y.shape}")
@@ -155,21 +99,8 @@ def _energy_distance_u_jax(x: jax.Array, y: jax.Array) -> jax.Array:
 
 
 def energy_distance_numpy(x: np.ndarray, y: np.ndarray) -> float:
-    """Numpy energy distance between two samples (worker-safe reference form).
-
-    Parameters
-    ----------
-    x : np.ndarray
-        First sample, shape ``(N, D)``.
-    y : np.ndarray
-        Second sample, shape ``(M, D)``; ``D`` must match ``x``.
-
-    Returns
-    -------
-    float
-        Scalar energy distance, the same statistic :func:`energy_distance_jax`
-        computes.
-    """
+    """Numpy (worker-safe) V-statistic energy distance between ``x`` ``(N, D)``
+    and ``y`` ``(M, D)``, matching :func:`energy_distance_jax`."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     if x.shape[1:] != y.shape[1:]:
@@ -318,50 +249,33 @@ def permutation_resolution(
     alpha: float | None = None,
     two_tailed: bool = False,
 ) -> PermutationResolution:
-    """The p-value floor of the energy permutation test, in both directions.
+    """Map between permutation count and p-value floor/spacing of the energy test.
 
-    All arguments are keyword-only; exactly one of ``permutations`` and
-    ``alpha`` is given. Given ``permutations``, the smallest p-value the test can return is
-    ``p_min = 1 / (1 + permutations)`` — the smallest significance level at
-    which it can reject — and the attainable p-values near that floor are
-    spaced by ``step``: ``1 / (1 + permutations)`` one-tailed, where the
-    p-values are ``k / (1 + permutations)`` for ``k = 1 .. permutations + 1``;
-    ``2 / (1 + permutations)`` two-tailed, where the p-value doubles the
-    smaller tail count but not the ``+1``, so it takes only the odd numerators
-    ``1, 3, 5, ..`` (capped at ``1``).
-
-    Given ``alpha``, the smallest ``permutations`` with which the test can
-    reject at level ``alpha``, with the ``p_min`` and ``step`` of that count:
-    ``19`` at ``alpha = 0.05``, ``9`` at ``0.1``. The count is the same in both
-    modes because the floor is; a two-tailed test at that minimal count has
-    only one p-value below ``alpha + step``, so raise the count when the
-    p-values themselves are to be read, not only the reject/keep decision.
-    In two-tailed mode the count is also the one the overfit flag needs: the
-    flag fires on a lower-tail p-value, which has the same floor.
+    Pass exactly one of ``permutations`` or ``alpha`` (keyword-only): returns
+    ``PermutationResolution(permutations, p_min, step)`` with
+    ``p_min = 1 / (1 + permutations)`` and ``step = p_min`` (one-tailed) or
+    ``2 * p_min`` (two-tailed). When ``alpha`` is given, ``permutations`` is
+    the smallest count that can reject at level ``alpha``.
 
     Parameters
     ----------
     permutations : int or None, optional
-        The permutation count to describe. Default is None.
+        Non-negative permutation count to describe.
     alpha : float or None, optional
-        The significance level to reach; strictly between 0 and 1. Default is
-        None.
-    two_tailed : bool, optional
-        Describe the two-tailed p-value instead of the one-tailed one.
-        Default is False.
+        Target significance level strictly in ``(0, 1)``.
+    two_tailed : bool, default=False
+        Use the two-tailed spacing ``2 / (1 + permutations)``.
 
     Returns
     -------
     PermutationResolution
-        ``(permutations, p_min, step)``; ``permutations`` is the given count,
-        or the smallest count reaching ``alpha``.
+        ``(permutations, p_min, step)``.
 
     Raises
     ------
     ValueError
-        If not exactly one of ``permutations`` and ``alpha`` is given,
-        ``permutations`` is negative, or ``alpha`` is not strictly between 0
-        and 1.
+        If neither or both of ``permutations`` and ``alpha`` are given,
+        ``permutations < 0``, or ``alpha`` is outside ``(0, 1)``.
     """
     if (permutations is None) == (alpha is None):
         raise ValueError("give exactly one of permutations and alpha")
@@ -533,31 +447,11 @@ def _qf_mu(spectrum: ArrayLike, sq_sum: float) -> np.ndarray:
 
 
 def _qf_sf(z: float, mu: np.ndarray) -> tuple[float, bool]:
-    """``P(Q > z)`` for ``Q = sum_j mu_j (Z_j^2 - 1)`` with ``sum mu_j^2 = 1/2``
-    (so ``var Q = 1``): the exact asymptotic null of the standardized
-    statistic, by Imhof's inversion of its characteristic function, and
-    whether the inversion was carried out.
-
-    ``sf(z) = 1/2 + (1/pi) int_0^inf sin(theta(t)) / (t rho(t)) dt``,
-    ``theta(t) = 1/2 sum_j arctan(2 t mu_j) - t (z + sum_j mu_j)``,
-    ``log rho(t) = 1/4 sum_j log1p(4 t^2 mu_j^2)``.
-
-    For ``z >= 0`` theta decreases monotonically (``theta' <= -z``), so the
-    integrand is an oscillation of local period ``2 pi / (z + sum mu_j)``
-    under a decaying envelope; the integral is taken as one Gauss-Legendre
-    panel of 16 nodes per such period (the integrand is analytic within a
-    panel: machine precision per panel), out to the ``t`` where the envelope
-    is below 1e-12. Validated against ``chi2.sf`` for one term (ratio
-    1.000000) and against 2e7 Monte-Carlo draws for a ridge spectrum at
-    n = 400 (0.998-1.000). Where the work would exceed ``n_panels n_terms =
-    _QF_WORK`` (2e7) the three-moment law stands in and the second element
-    is False; the panel count grows linearly with ``z``, so on a ridge
-    spectrum the stand-in starts at a p-value of about 2e-18 at n = 10^4
-    and 6e-75 at n = 2400, and at n = 400 only beyond the double-precision
-    range (``z`` of about 1200). The result is clipped to [0, 1]: an
-    inversion of order 1e-16 can come out as -1e-16 where the tail has long
-    vanished.
-    """
+    """Survival probability ``P(Q > z)`` for ``Q = sum_j mu_j (Z_j^2 - 1)``
+    (``sum mu_j^2 = 1/2``) via Imhof's characteristic-function inversion
+    (16-node Gauss-Legendre per oscillation period), returning ``(p, exact)``.
+    Falls back to :func:`_three_moment_sf` with ``exact=False`` when
+    ``n_panels * len(mu) > _QF_WORK``."""
     mu = np.asarray(mu, dtype=np.float64)
     mu = np.sort(mu[mu > 0])[::-1]
     s = float(mu.sum())
@@ -621,26 +515,12 @@ def _check_law(law: str) -> None:
 
 
 class EnergyNull(NamedTuple):
-    """The permutation null of the energy distance in closed form, as
-    returned by :func:`energy_null`.
-
-    ``stat`` is the observed energy distance, ``mean`` and ``sd`` the exact
-    mean and standard deviation of its permutation null (identities of the
-    permutation distribution, holding for any two samples), ``z`` the
-    standardized statistic. ``p`` is the p-value of the requested ``law`` and
-    the other fields what each law needs: ``p_rank_one`` (always),
-    ``p_three_moment`` and ``skew``/``d_eff`` once the third spectral moment
-    is known, ``p_quadratic``, ``quadratic_exact``, ``kurtosis`` and
-    ``top_share`` once the spectrum is. ``skew`` and ``kurtosis`` are the
-    predicted skewness and excess kurtosis of the null (near ``sqrt(8)`` and
-    ``12`` when the rank-one law holds, smaller otherwise), ``top_share`` the
-    fraction of the spectral second moment in the first eigenvalue,
-    ``d_eff`` the degrees of freedom of the three-moment law, ``8 / skew^2``
-    (1 under the rank-one law, larger for a wider spectrum), and
-    ``quadratic_exact`` whether ``p_quadratic`` is the inversion itself or
-    the three-moment law standing in beyond the work cap (then it equals
-    ``p_three_moment`` to the float32 agreement of the two routes, about
-    1e-5)."""
+    """Closed-form permutation null returned by :func:`energy_null`:
+    observed ``stat``, exact permutation ``mean`` and ``sd``, standardized
+    ``z``, selected ``law`` and its ``p``, ``p_rank_one``, plus spectral
+    fields populated as required by ``law`` (``p_three_moment``,
+    ``p_quadratic``, ``quadratic_exact``, ``skew``, ``kurtosis``,
+    ``top_share``, ``d_eff``)."""
 
     stat: float
     mean: float
@@ -661,78 +541,34 @@ class EnergyNull(NamedTuple):
 def energy_null(
     x: ArrayLike, y: ArrayLike, *, scale: ArrayLike | None = None, law: str = DEFAULT_NULL_LAW
 ) -> EnergyNull:
-    """Closed form of the permutation null of the energy distance between two
-    samples: its exact mean and standard deviation, the standardized observed
-    statistic, and the p-value of a law for the null's shape — with no
-    permutations and no p-value floor.
+    """Closed-form permutation null of the energy distance between ``x`` and ``y``.
 
-    Over the random splits of the pooled sample the energy distance is a
-    quadratic form ``a' A a`` in the subset indicator ``a``, with
-    ``A = -C d C`` the negated, double-centred pooled distance matrix. The
-    expectation of ``a' A a`` and of its square follow from the probabilities
-    that the distinct indices of each term all lie in the random subset —
-    ratios of falling factorials — so the null's mean and sd are two sums
-    over ``A`` (:func:`_null_moments_from_sums`), available for the price of
-    the distance matrix the test computes anyway and exact for any two
-    samples at any size. The *shape* of the null is fixed by the spectrum
-    ``lambda_j`` of ``A``: it is the Gaussian quadratic form
-    ``Q = sum_j mu_j (Z_j^2 - 1)`` with ``mu_j = lambda_j / sqrt(2 S2)``,
-    ``S_k = sum_j lambda_j^k``. Three laws approximate it, by how much of
-    the spectrum they use:
-
-    - ``'rank_one'``: ``Q`` as one term — ``1 + sqrt(2) z`` is ``chi2_1``.
-      Exact when one eigenvalue carries the spectrum (the pooled sample is a
-      ridge, the typical regression plane), conservative (the p-value too
-      large) by factors 1.3-30 otherwise, never anti-conservative; the
-      heaviest-tailed member of the family (Szekely & Bakirov 2003). Needs
-      ``S1`` and ``S2`` only: ``O(n^2)``.
-    - ``'three_moment'``: ``Q`` as a scaled ``chi2_d`` with ``d = 8 /
-      skew^2``, ``skew = sqrt(8) S3 / S2^1.5`` — mean, variance and skewness
-      matched. Calibrated within 15% down to p = 1e-3 on every sample family
-      measured (ridges and isotropic alike), 10-20% anti-conservative at
-      1e-4 (the far tail of a ridge is heavier than a ``chi2_d`` of its
-      skewness). Needs ``S3 = tr A^3``: one matmul, ``O(n^3)`` but no
-      eigendecomposition.
-    - ``'quadratic'``: the exact distribution of ``Q`` — Imhof's inversion of
-      its characteristic function over all eigenvalues (:func:`_qf_sf`).
-      Calibrated within 10% down to 1e-4 on every family measured. Where the
-      inversion's work cap binds — on a ridge spectrum at a p-value below
-      about 2e-18 at n = 10^4 and 6e-75 at n = 2400, at n = 400 only beyond
-      the double-precision range — the three-moment law stands in, and the
-      result says so (``quadratic_exact=False``). Needs the spectrum: an
-      eigendecomposition, ``O(n^3)``.
-
-    The table in ``docs/energy_theory.md`` compares the three with the permutation
-    test (cost, measured time, direction and size of the deviation).
+    Computes the exact permutation mean and standard deviation from sums of the
+    double-centred pooled distance matrix, plus a floor-free p-value under the
+    chosen spectral ``law``: ``'rank_one'`` (O(n^2) ``chi2_1`` bound),
+    ``'three_moment'`` (O(n^3) skewness-matched ``chi2_d``), or ``'quadratic'``
+    (Imhof inversion over all eigenvalues; falls back to three-moment past the
+    work cap with ``quadratic_exact=False``). See ``docs/energy_theory.md`` §5.
 
     Parameters
     ----------
-    x : array_like
-        First sample, shape ``(N, D)``.
-    y : array_like
-        Second sample, shape ``(M, D)``; ``D`` must match ``x``.
-    scale : array_like, str or None, optional
-        Per-feature multipliers, or the ``"unit_variance"`` preset, as in
-        :func:`energy_test`; the null is that of the rescaled statistic.
-        Default is None.
-    law : {'rank_one', 'three_moment', 'quadratic'}, optional
-        Which law's p-value goes in ``p`` (the cheaper laws' p-values and
-        the diagnostics they need are computed along the way). Default is
-        ``'three_moment'``.
+    x, y : array_like
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
+    scale : array_like, {'unit_variance'}, or None, optional
+        Per-feature multipliers or ``'unit_variance'``, as in :func:`energy_test`.
+    law : {'three_moment', 'rank_one', 'quadratic'}, default='three_moment'
+        Spectral law whose p-value is placed in ``p``.
 
     Returns
     -------
     EnergyNull
-        ``stat``, ``mean``, ``sd``, ``z``, ``law``, ``p``, ``p_rank_one``,
-        and the further fields as the law needs them (``quadratic_exact``
-        with ``'quadratic'``).
+        Observed statistic, exact null moments, ``z``, ``p``, and law fields.
 
     Raises
     ------
     ValueError
-        For a bad ``law``, mismatched shapes, non-finite input, an empty
-        sample, fewer than 4 pooled points, or a pooled sample without
-        spread (the null is a single point).
+        For invalid ``law``, mismatched shapes, non-finite/empty input, fewer
+        than 4 pooled points, or zero pooled spread.
     """
     _check_law(law)
     x = np.asarray(x, dtype=float)
@@ -878,97 +714,48 @@ def energy_test(
 ) -> tuple[float, float] | tuple[float, float, bool]:
     """Two-sample permutation test on the energy distance (numpy, jax-free).
 
-    The energy distance is not invariant to the units of the features: an
-    axis that spans a wider range dominates the distances, so the test looks
-    mostly at that axis. ``scale`` rescales the features before the distances
-    are taken (see the parameter below).
-
-    The pooled distance matrix is computed once; every permutation is a
-    membership mask and its statistic is the mask quadratic form
-    ``masks @ d``, evaluated a block of permutations per matmul (the same
-    statistic, permutation scheme, and p-value formulas as ``pted.pted`` in
-    pted 1.4.1).
-    One-tailed (default), the p-value is the right-tail fraction
-    ``(1 + #{permuted stats >= observed stat}) / (1 + permutations)``: small
-    when the samples differ. Two-tailed, the p-value doubles the smaller tail
-    and a third value, the overfit flag, is returned: True when the statistic
-    falls in the lower tail of the permutation null at level ``alpha`` — the
-    two samples are closer than random splits of the pooled sample, the
-    signature of a generator that reproduces the data it was fitted on.
-
-    With ``chunk_size``/``chunk_iter`` given, each energy distance (observed
-    and permuted) is instead *estimated* on random sub-samples of
-    ``chunk_size`` points per sample, averaged over ``chunk_iter`` draws —
-    the chunked mode of pted 1.4.1 (``pted_chunk_numpy``), useful for large
-    samples: the per-estimate cost drops from O(n^2) to
-    O(chunk_size^2 * chunk_iter). The permutation test stays exact; only its
-    sensitivity to the difference between the samples decreases.
+    Computes the pooled distance matrix once and evaluates permutations via
+    blocked mask products. One-tailed by default; when ``two_tailed=True``,
+    doubles the smaller tail and returns an ``overfit`` flag for lower-tail
+    hits at level ``alpha``. Passing ``chunk_size`` and ``chunk_iter``
+    estimates each distance on random sub-samples (cost
+    ``O(chunk_size^2 * chunk_iter)``) while keeping the test exact. See
+    ``docs/energy_usage.md`` and ``docs/energy_theory.md``.
 
     Parameters
     ----------
-    x : array_like
-        First sample, shape ``(N, D)``.
-    y : array_like
-        Second sample, shape ``(M, D)``; ``D`` must match ``x``.
-    permutations : int, optional
-        Number of permutations. The smallest p-value is ``1 / (1 +
-        permutations)`` (0.005 at the default); :func:`permutation_resolution`
-        gives the floor and the spacing of the attainable p-values for any
-        count, and the smallest count reaching a given ``alpha``. Default is
-        200.
-    rng : numpy.random.Generator, optional
-        Generator used for the permutations. A fresh default generator is used
-        when None. Default is None.
-    scale : array_like, str or None, optional
-        One positive multiplier per feature, shape ``(D,)``, applied to both
-        samples before the distances; the returned statistic is the energy
-        distance of the rescaled points. The preset ``"unit_variance"`` is
-        ``1 / std`` of every feature of the pooled sample, so each feature
-        enters with unit variance. A common factor on all features leaves the
-        p-value unchanged (the statistic and every permutation scale
-        together), so only the relative weights matter, and a scale computed
-        from the pooled sample (the preset included) keeps the test exact
-        because it is itself permutation-invariant. None applies no scaling.
-        Default is None.
-    chunk_size : int or None, optional
-        Number of points per sub-sample in chunked estimation; must be given
-        together with ``chunk_iter``, and left as None for the full-sample
-        computation. Default is None.
-    chunk_iter : int or None, optional
-        Number of chunked estimates averaged per energy distance. Default is
-        None.
-    two_tailed : bool, optional
-        Two-tailed p-value plus the overfit flag instead of the one-tailed
-        p-value. Default is False.
-    alpha : float, optional
-        Lower-tail level of the overfit flag (two-tailed mode only). The
-        flag needs ``permutations >= 1 / alpha - 1`` (19 at the default
-        alpha; :func:`permutation_resolution` gives the count for any
-        ``alpha``); fewer permutations draw a UserWarning and the flag stays
-        False. Default is 0.05.
+    x, y : array_like
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
+    permutations : int, default=200
+        Number of permutations (p-value floor ``1 / (1 + permutations)``; see
+        :func:`permutation_resolution`).
+    rng : numpy.random.Generator or None, optional
+        RNG for permutations (None creates a fresh default generator).
+    scale : array_like, {'unit_variance'}, or None, optional
+        Positive per-feature multipliers ``(D,)`` applied before distances, or
+        ``'unit_variance'`` (pooled inverse std; permutation-invariant).
+    chunk_size, chunk_iter : int or None, optional
+        Sub-sample size and draw count for chunked estimation (provide both or
+        neither).
+    two_tailed : bool, default=False
+        Return two-tailed p-value and lower-tail ``overfit`` flag.
+    alpha : float, default=0.05
+        Lower-tail level for ``overfit`` (two-tailed mode; warns if
+        ``permutations < 1 / alpha - 1``).
 
     Returns
     -------
     test_stat : float
         Energy distance between ``x`` and ``y``.
     p_value : float
-        Permutation p-value; one-tailed (small when the samples differ), or
-        two-tailed when ``two_tailed`` (small also when the samples are too
-        similar).
-    overfit : bool
-        Only with ``two_tailed``: True when ``test_stat`` lies in the lower
-        tail of the permutation null at level ``alpha``.
+        One-tailed or two-tailed permutation p-value.
+    overfit : bool, optional
+        Returned only when ``two_tailed=True``.
 
     Raises
     ------
     ValueError
-        If ``alpha`` is not strictly between 0 and 1 (two-tailed mode).
-
-    Warns
-    -----
-    UserWarning
-        In two-tailed mode, when ``permutations < 1 / alpha - 1``: the
-        lower-tail p-value cannot reach ``alpha``, so the flag cannot fire.
+        If ``two_tailed=True`` and ``alpha`` is outside ``(0, 1)``.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
@@ -1153,19 +940,10 @@ def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array, jax.
 def _pooled_stats_blocked(
     z: jax.Array, nx: int, masks: jax.Array | None, batch_size: int, weight: str
 ) -> jax.Array:
-    """:func:`_batch_point_output`'s statistic and closed-form moments of one
-    pooled sample without holding the distance matrix whole: the row means
-    and the total of ``d`` first, then the negated double-centred matrix
-    ``A`` rebuilt slab by slab (``A_ij = -(d_ij - row_i - row_j + g)``) for
-    the form ``eye_masks @ d`` and the sums the laws need — ``tr A``,
-    ``sum A_ii^2``, ``S2 = sum A^2``, and ``S3 = tr A^3 = sum_ij (A^2)_ij
-    A_ij`` with every row block of ``A^2`` built from the slabs of ``A``
-    (``(A^2)_I = sum_J A_IJ A_J``, the ``n^3`` work of the whole product
-    spread over ``(batch_size, n)`` slabs, each slab of ``A`` rebuilt where
-    it is used). Nothing larger than a few ``(batch_size, n)`` slabs and the
-    ``(1 + P, n)`` accumulation is held. Returns what
-    :func:`_batch_point_output` returns under ``weight`` ('permutation',
-    'rank_one' or 'three_moment')."""
+    """Slab-blocked equivalent of :func:`_batch_point_output` for
+    ``weight`` in ``('permutation', 'rank_one', 'three_moment')``: walks
+    ``(batch_size, n)`` row slabs of the distance matrix instead of holding
+    the full ``(n, n)`` array."""
     n = z.shape[0]
     m0 = _split_masks(nx, n, z.dtype)
     eye_masks = jnp.concatenate([m0[None], masks], axis=0) if weight == "permutation" else m0[None]
@@ -1230,11 +1008,8 @@ def _pooled_stats_blocked(
 
 
 def _batch_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> jax.Array | None:
-    """The permutation masks shared by the grid under ``weight='permutation'``
-    (one set on purpose: each grid point's p-value is exact against these
-    shared splits, and per-point masks raise the per-grid-point cost by
-    28-61% without a measurable reduction of the fit's spread across noise
-    seeds); None under a closed-form law, which permutes nothing."""
+    """Shared permutation masks across the batch for ``weight='permutation'``,
+    or None for closed-form laws."""
     if weight != "permutation":
         return None
     return _permutation_masks(n, nx, permutations, seed)
@@ -1258,18 +1033,12 @@ def _batch_point_output(
     permutations: int,
     batch_size: int | None = None,
 ) -> jax.Array:
-    """One grid point of :func:`construct_energy_compare_jax`: the synthetic
-    sample at ``params`` (the recipe of :class:`EnergyLoss`) and its scaled
-    pooled distance matrix; under ``weight='permutation'`` the statistic with
-    its permutation p-value ``(stat, p)``; under a closed-form law the
-    statistic with what the host needs for its p-value
-    (:func:`_batch_law_p_values`): ``(stat, mean, sd)`` for ``'rank_one'``,
-    plus ``S2`` and ``S3 = tr A^3`` (one device matmul) for
-    ``'three_moment'``, plus ``S2`` and the spectrum of ``A`` for
-    ``'quadratic'`` — the device's float32 eigendecomposition, whose
-    eigenvalues reproduce the float64 quantiles of the quadratic form to 5
-    digits at n = 400 and 2400. With ``batch_size`` the matrix is never held
-    whole (:func:`_pooled_stats_blocked`; not for ``'quadratic'``)."""
+    """Evaluate one parameter point for :func:`construct_energy_compare_jax`.
+
+    Returns ``(stat, p)`` under ``weight='permutation'``, or the host inputs
+    needed by :func:`_batch_law_p_values` under closed-form laws
+    (``(stat, mean, sd[, S2, S3_or_spectrum])``). Uses
+    :func:`_pooled_stats_blocked` when ``batch_size`` is set."""
     params, eps_scatter, eps_obs = inputs
     y_pred = func_x2y_jax(x_gen_j, params, eps_scatter)
     y_pred = jnp.clip(y_pred, y_min, y_max)
@@ -1361,62 +1130,39 @@ def energy_test_jax(
     alpha: float = 0.05,
     batch_size: int | None = None,
 ) -> tuple[float, float] | tuple[float, float, bool]:
-    """Vectorized two-sample permutation test on the energy distance (jax).
+    """Vectorized jax counterpart of :func:`energy_test`.
 
-    Same statistic, permutation scheme, and p-value definition (including the
-    two-tailed mode and its overfit flag) as :func:`energy_test`, computed on
-    the jax default device with the
-    permutations batched through a mask quadratic form instead of a python
-    loop over matrix re-indexing. Used by the jax backend of the energy
-    grid-search regressor; standalone use gives a fast single-pair test.
+    Uses the same statistic, permutation scheme, scaling, and two-tailed
+    ``overfit`` flag on the jax device (float32 by default; float64 when
+    ``jax_enable_x64`` is set with float64 inputs).
 
     Parameters
     ----------
-    x : array_like
-        First sample, shape ``(N, D)``.
-    y : array_like
-        Second sample, shape ``(M, D)``; ``D`` must match ``x``.
-    permutations : int, optional
-        Number of permutations; the p-value floor is ``1 / (1 + permutations)``
-        as in :func:`energy_test` (:func:`permutation_resolution`). Default is
-        200.
+    x, y : array_like
+        Samples of shapes ``(N, D)`` and ``(M, D)`` with matching ``D``.
+    permutations : int, default=200
+        Number of permutations (see :func:`permutation_resolution`).
     seed : int or None, optional
-        Seed of the permutation draws; None draws fresh randomness. Default
-        is None.
-    scale : array_like, str or None, optional
-        Per-feature multipliers applied to both samples before the distances,
-        or the ``"unit_variance"`` preset, as in :func:`energy_test` (the
-        preset is computed in float64 before the float32 distances). Default
-        is None.
-    two_tailed : bool, optional
-        Two-tailed p-value plus the overfit flag, as in :func:`energy_test`.
-        Default is False.
-    alpha : float, optional
-        Lower-tail level of the overfit flag (two-tailed mode only); the
-        ``permutations >= 1 / alpha - 1`` requirement and its warning are as
-        in :func:`energy_test`. Default is 0.05.
+        Seed for permutation masks (None draws fresh randomness).
+    scale : array_like, {'unit_variance'}, or None, optional
+        Per-feature multipliers ``(D,)`` or ``'unit_variance'``, as in
+        :func:`energy_test`.
+    two_tailed : bool, default=False
+        Return two-tailed p-value and lower-tail ``overfit`` flag.
+    alpha : float, default=0.05
+        Lower-tail level for ``overfit`` (two-tailed mode).
     batch_size : int or None, optional
-        Row block of the pooled distance matrix. None (the default) holds
-        the whole ``(n, n)`` matrix on the device at once (``4 n^2`` bytes
-        in float32: 0.4 GB at n = 10400, 3.6 GB at n = 30000); given, the
-        mask forms are accumulated over ``(batch_size, n)`` slabs and
-        nothing larger than a slab is held, with the same statistic and
-        p-value to float32 roundoff. Default is None.
+        Row-slab size for accumulating the pooled distance matrix without
+        holding the full ``(n, n)`` array on device.
 
     Returns
     -------
     test_stat : float
         Energy distance between ``x`` and ``y``.
     p_value : float
-        Permutation p-value; one-tailed or two-tailed as requested.
-    overfit : bool
-        Only with ``two_tailed``: the statistic lies in the lower tail of the
-        permutation null at level ``alpha``.
-
-    Notes
-    -----
-    Computed in float32, or in float64 when jax's 64-bit mode is on and the
-    inputs are float64 (:func:`_jax_cdist_sq`).
+        One-tailed or two-tailed permutation p-value.
+    overfit : bool, optional
+        Returned only when ``two_tailed=True``.
     """
     if two_tailed and not 0 < alpha < 1:
         raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
@@ -1465,70 +1211,39 @@ def construct_energy_compare(
     y_min: float | None = None,
     y_max: float | None = None,
 ) -> Callable[..., tuple[float, float]]:
-    """Build a grid-search compare function based on the energy test.
+    """Build a numpy (worker-safe) energy-test compare callable for search fitting.
 
-    Mirrors :func:`raddest.reg.constructor.construct_ks_compare`: for each
-    parameter point the conditional generator produces synthetic observations,
-    which are compared to the observed sample as 2D points ``(x, y)`` via
-    :func:`energy_test`. The closure references only numpy objects, so it is
-    safe to run inside joblib worker processes (no jax import). It accepts a
-    keyword ``seed``: given, the point's scatter, observation noise, and
-    permutations all come from ``numpy.random.default_rng(seed)``; without it
-    they come from numpy's global RNG and a fresh generator, and neither the
-    generator nor the test receives an ``rng`` keyword. A closed-form
-    ``weight`` (``'three_moment'``, ``'rank_one'``, or ``'quadratic'``)
-    replaces the permutation p-value by a law's
-    (:func:`energy_null`): no permutations, a p-value with no floor — for
-    guiding a grid, not for a test.
+    Returns ``energy_compare(*params, seed=None) -> (test_stat, p_value)``,
+    mirroring :func:`raddest.reg.constructor.construct_ks_compare`. When
+    ``seed`` is passed, scatter, observation noise, and permutations use
+    ``np.random.default_rng(seed)``; otherwise they use numpy's global RNG.
 
     Parameters
     ----------
     generator_cond : callable
-        Conditional generator built by ``construct_generator_cond``;
-        ``generator_cond(x_gen, y_kdt, y_err_kdt, params, y_min=..., y_max=...) ->
-        (y_pred, y_err_pred, y_obs_pred)``.
-    x_gen : np.ndarray
-        Latent x draws used as generator input.
-    x_obs_gen : np.ndarray
-        Observed-side x values paired with the generated y values.
-    y_kdt : np.ndarray
-        y sample of the yflow, used for error matching in the generator.
-    y_err_kdt : np.ndarray
-        y error values paired with ``y_kdt``.
-    x_obs : np.ndarray
-        Observed x values.
-    y_obs : np.ndarray
-        Observed y values.
-    permutations : int, optional
-        Number of permutations per grid point. Default is 200.
-    chunk_size : int or None, optional
-        Chunked-estimation sub-sample size per :func:`energy_test`;
-        full-sample computation when None. Default is None.
-    chunk_iter : int or None, optional
-        Chunked-estimation iterations per :func:`energy_test`. Default is
-        None.
-    scale : array_like, str or None, optional
-        Per-feature multipliers of the test, or the ``"unit_variance"``
-        preset (computed on each grid point's own pooled synthetic-and-
-        observed sample), as in :func:`energy_test`. Default is None.
-    weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, optional
-        ``'permutation'``: the permutation p-value, floored at
-        ``1 / (permutations + 1)``; a law: its closed-form p-value
-        (:func:`energy_null` describes the three), with ``permutations``
-        unused — the energy grid regressors default to ``'three_moment'``.
-        Default is 'permutation'.
-    y_min : float or None, optional
-        Clip lower bound for the predicted y; the minimum of ``y_kdt`` when
-        None. Default is None.
-    y_max : float or None, optional
-        Clip upper bound for the predicted y; the maximum of ``y_kdt`` when
-        None. Default is None.
+        Conditional generator from ``construct_generator_cond``.
+    x_gen, x_obs_gen : np.ndarray
+        Latent and observed-side x draws shared across parameter points.
+    y_kdt, y_err_kdt : np.ndarray
+        ``yflow`` sample and errors used for nearest-neighbor error matching.
+    x_obs, y_obs : np.ndarray
+        Observed ``(x, y)`` sample.
+    permutations : int, default=200
+        Permutations per point when ``weight='permutation'``.
+    chunk_size, chunk_iter : int or None, optional
+        Sub-sampling options forwarded to :func:`energy_test`.
+    scale : array_like, {'unit_variance'}, or None, optional
+        Per-feature multipliers or ``'unit_variance'`` (per point).
+    weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, default='permutation'
+        P-value source: exact permutations or a closed-form law from
+        :func:`energy_null` (search regressors default to ``'three_moment'``).
+    y_min, y_max : float or None, optional
+        Clip bounds for predicted y (None uses ``y_kdt``'s range).
 
     Returns
     -------
     callable
-        ``energy_compare(*params, seed=None) -> (test_stat, p_value)`` —
-        the permutation p-value, or the law's under a closed-form ``weight``.
+        ``energy_compare(*params, seed=None) -> (test_stat, p_value)``.
     """
     check_weight(weight)
     is_unit_variance(scale)
@@ -1575,100 +1290,51 @@ def construct_energy_compare_jax(
     batch_size: int | None = None,
     n_eps: int = 1,
 ) -> Callable[[np.ndarray], np.ndarray]:
-    """Build a jax batch compare function for grid-search energy fitting.
+    """Build an in-process jax batch compare callable for energy search fitting.
 
-    The batch counterpart of :func:`construct_energy_compare`: instead of one
-    joblib worker per grid point (numpy, fresh noise per point), the whole
-    grid is evaluated inside one jax process — synthetic samples are
-    generated differentiably-style from fixed reparameterized noise draws
-    (exactly as in :func:`construct_energy_loss`), and the permutation test
-    of each grid point runs through the vectorized mask form of
-    :func:`energy_test_jax`. Every grid point gets its own scatter and
-    observation noise draw (a fresh block per call, reproducible from
-    ``seed``), as the numpy backend does, so no single noise realization
-    shifts the whole grid; the permutation masks are shared across the grid.
-    A closed-form ``weight`` evaluates no permutations: each grid point's
-    statistic is standardized by the closed-form moments of its own null
-    (computed on the device in float32) and the law gives the p-value
-    (:func:`energy_null`) — ``'three_moment'`` adds one device
-    matmul per point for ``tr A^3``, ``'quadratic'`` the device's float32
-    eigendecomposition and, on the host, the Imhof inversion per point.
-    Running in a single process is what avoids the per-worker GPU-context
-    OOM of the multiprocess numpy backend; the parallelism comes from the
-    batched ``(P, n) @ (n, n)`` statistic matmuls on the device. By default
-    each grid point holds its whole pooled distance matrix and its
-    double-centred copy on the device; ``batch_size`` walks them in row
-    slabs instead, for devices whose memory the whole matrices would exceed.
+    Returns ``energy_compare_batch(params) -> (G, 2)`` rows of
+    ``(test_stat, p_value)`` in float32. Each parameter point draws its own
+    scatter and observation noise (fresh block per call from ``seed``), while
+    permutation masks are shared across the batch when ``weight='permutation'``.
 
     Parameters
     ----------
     func_x2y_jax : callable
-        Differentiable scatter function, ``func_x2y_jax(x, params, eps) ->
-        y_pred`` where ``eps`` is a fixed ``(n_eps, N)`` unit-normal draw
-        (the model indexes the streams it needs: ``eps[0]``, ``eps[1]``, ...).
-    x_obs : np.ndarray
-        Observed x values.
-    y_obs : np.ndarray
-        Observed y values.
-    x_gen : np.ndarray
-        Latent x draws used as generator input.
-    x_obs_gen : np.ndarray
-        Observed-side x values paired with the generated y values.
-    y_kdt : np.ndarray
-        y sample of the yflow, used for error matching.
-    y_err_kdt : np.ndarray
-        y error values paired with ``y_kdt``.
-    y_min : float or None, optional
-        Clip lower bound for the predicted y; the minimum of ``y_kdt`` when
-        None. Default is None.
-    y_max : float or None, optional
-        Clip upper bound for the predicted y; the maximum of ``y_kdt`` when
-        None. Default is None.
-    permutations : int, optional
-        Number of permutations per grid point. Default is 200.
+        Differentiable scatter function ``func_x2y_jax(x, params, eps) -> y``
+        with ``eps`` of shape ``(n_eps, N)``.
+    x_obs, y_obs : np.ndarray
+        Observed ``(x, y)`` sample.
+    x_gen, x_obs_gen : np.ndarray
+        Latent and observed-side x draws shared across parameter points.
+    y_kdt, y_err_kdt : np.ndarray
+        ``yflow`` sample and errors used for nearest-neighbor error matching.
+    y_min, y_max : float or None, optional
+        Clip bounds for predicted y (None uses ``y_kdt``'s range).
+    permutations : int, default=200
+        Shared permutation masks when ``weight='permutation'``.
     seed : int or None, optional
-        Seed of the noise draws (a fresh block per grid point and per call)
-        and of the shared permutation masks; None draws fresh randomness,
-        fixed for the lifetime of the returned closure. Default is None.
-    n_eps : int, optional
-        The number of unit-normal scatter streams drawn per point. Default is 1.
-    scale : array_like, str or None, optional
-        Per-feature multipliers ``(2,)`` of the test, or the
-        ``"unit_variance"`` preset: ``1 / std`` of each grid point's own
-        pooled synthetic-and-observed sample, computed on the device inside
-        the grid evaluation (so the scale follows the synthetic sample, which
-        depends on the parameters), as in :func:`energy_test`. Default is
-        None.
-    weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, optional
-        ``'permutation'``: the permutation p-value, floored at
-        ``1 / (permutations + 1)``; a law: its closed-form p-value
-        (:func:`energy_null` describes the three), with ``permutations``
-        unused and no masks built — the energy grid regressors default to
-        ``'three_moment'``. Default is 'permutation'.
+        Seed for per-point noise draws and shared masks (None draws fresh).
+    scale : array_like, {'unit_variance'}, or None, optional
+        Per-feature multipliers ``(2,)`` or ``'unit_variance'`` (computed per
+        point on device).
+    weight : {'permutation', 'rank_one', 'three_moment', 'quadratic'}, default='permutation'
+        P-value source: exact permutations or a closed-form law from
+        :func:`energy_null`.
     batch_size : int or None, optional
-        Row block of the pooled distance matrix of each grid point. None
-        (the default) holds the whole ``(n, n)`` matrix and its
-        double-centred copy on the device (two ``4 n^2``-byte float32
-        arrays plus the statistic matmul's workspace: 0.9 GB at
-        n = 10400, 7 GB at n = 30000); given, nothing larger than a few
-        ``(batch_size, n)`` slabs is held and the p-values are the same to
-        float32 roundoff (the ``n^3`` product of ``'three_moment'`` is
-        spread over slabs: the same work, a fraction of the memory). Not
-        available with ``weight='quadratic'``: the eigendecomposition needs
-        the whole matrix whatever this is. Default is None.
+        Row-slab size to bound distance-matrix device memory (unavailable with
+        ``weight='quadratic'``).
+    n_eps : int, default=1
+        Number of unit-normal scatter streams drawn per point.
 
     Returns
     -------
     callable
-        ``energy_compare_batch(params) -> (G, 2)`` array of
-        ``(test_stat, p_value)`` rows, one per parameter point — the
-        permutation p-value, or the law's under a closed-form ``weight``.
+        ``energy_compare_batch(params) -> (G, 2)`` array of ``(stat, p)`` rows.
 
     Raises
     ------
     ValueError
-        If ``batch_size`` is given with ``weight='quadratic'``, or is not a
-        positive int.
+        If ``batch_size`` is invalid or combined with ``weight='quadratic'``.
     """
     check_weight(weight)
     batch_size = check_batch_size(batch_size)
@@ -1752,31 +1418,9 @@ def construct_energy_compare_jax(
 def match_y_err_jax(
     y_pred: jax.Array, y_kdt: jax.Array, y_err_kdt: jax.Array, batch_size: int = 512
 ) -> jax.Array:
-    """Match each predicted y with the error of its nearest ``y_kdt`` sample.
-
-    Mirrors the KDTree nearest-neighbor error matching of
-    ``construct_generator_cond``. The matching indices are piecewise-constant
-    in ``y_pred``, so their dependence on the parameters is cut off with
-    ``stop_gradient``: the matched errors track the current prediction while
-    the loss gradient treats them as constants.
-
-    Parameters
-    ----------
-    y_pred : jax.Array
-        Predicted y values, shape ``(N,)``.
-    y_kdt : jax.Array
-        y sample of the yflow, shape ``(M,)``.
-    y_err_kdt : jax.Array
-        y error values paired with ``y_kdt``, shape ``(M,)``.
-    batch_size : int, optional
-        Row batch for the pairwise comparison, bounding the ``(batch, M)``
-        intermediate. Default is 512.
-
-    Returns
-    -------
-    jax.Array
-        Matched y errors, shape ``(N,)``.
-    """
+    """Match each predicted ``y_pred`` ``(N,)`` to the error of its nearest
+    ``y_kdt`` sample ``(M,)`` in row batches of ``batch_size``, stopping
+    gradients through the piecewise-constant match index."""
 
     def match_one(yi: jax.Array) -> jax.Array:
         idx = jnp.argmin(jnp.abs(y_kdt - yi))
@@ -1792,74 +1436,35 @@ def match_y_err_jax(
 
 
 class EnergyLoss:
-    """Differentiable energy-distance loss on a fixed synthetic-side design.
+    """Differentiable U-statistic energy-distance loss on a fixed synthetic design.
 
-    A synthetic sample is generated differentiably from the parameters as
-    ``y_obs_gen = clip(func_x2y_jax(x_gen, params, eps_scatter)) +
-    eps_obs * y_err_matched`` with the unit-normal draws ``eps_scatter``
-    (``n_eps`` streams, shape ``(n_eps, N)``) and ``eps_obs`` fixed at
-    construction (reparameterization), exactly mirroring
-    ``construct_generator_cond`` composed with a scatter function whose noise
-    is injected from outside.
-
-    The loss is the U-statistic energy distance between the 2D points
-    ``(x_obs, y_obs)`` and ``(x_obs_gen, y_obs_gen)``: within-sample means run
-    over off-diagonal pairs and every ``sqrt`` is floored, so gradients with
-    respect to ``params`` are finite (differentiating the V-statistic
-    :func:`energy_distance_jax` hits the zero self-distances on the diagonal
-    of the distance matrix and yields NaN gradients). ``scale`` (one positive
-    multiplier per feature) is applied to both samples before the distances,
-    as in :func:`energy_test`: it decides which feature the loss weights, so
-    a scale that weights ``y`` more makes the fit look harder at ``y``. A
-    common factor scales the loss and its gradient by the same factor and
-    leaves the minimizer and the covariance unchanged. Only a numeric vector
-    is accepted here: the synthetic sample moves with ``params``, so a scale
-    computed from the pooled sample would make the metric depend on
-    ``params`` (the ``"unit_variance"`` preset of the tests is refused).
-
-    Calling the instance evaluates the loss; :meth:`value_and_grad` returns
-    the loss and its gradient. Both run through module-level jitted kernels
-    that take the fixed inputs as arguments, so they compile once per input
-    shapes and scatter function, not once per instance or call.
-
-    The inputs are cast to their own floating dtype, so the loss computes in
-    float32 unless jax's 64-bit mode is on and the observed data are float64
-    (:func:`_jax_cdist_sq` describes the float32 resolution and the route to
-    float64).
+    Reparameterizes synthetic observations as
+    ``clip(func_x2y_jax(x_gen, params, eps_scatter)) + eps_obs * y_err_matched``
+    with fixed unit-normal draws, and computes the off-diagonal U-statistic
+    energy distance (finite gradients). Module-level jitted kernels back
+    ``__call__``, :meth:`value_and_grad`, :meth:`hessian`, and :meth:`scores`
+    (compile once per shape and scatter function; compute in input dtype).
 
     Parameters
     ----------
     func_x2y_jax : callable
-        Differentiable scatter function, ``func_x2y_jax(x, params, eps) ->
-        y_pred`` where ``eps`` is a fixed ``(n_eps, N)`` unit-normal draw
-        (the model indexes the streams it needs: ``eps[0]``, ``eps[1]``, ...).
-    x_obs : np.ndarray
-        Observed x values.
-    y_obs : np.ndarray
-        Observed y values.
-    x_gen : np.ndarray
-        Latent x draws used as generator input.
-    x_obs_gen : np.ndarray
-        Observed-side x values paired with the generated y values.
-    y_kdt : np.ndarray
-        y sample of the yflow, used for error matching.
-    y_err_kdt : np.ndarray
-        y error values paired with ``y_kdt``.
-    y_min : float or None, optional
-        Clip lower bound for the predicted y; the minimum of ``y_kdt`` when
-        None. Default is None.
-    y_max : float or None, optional
-        Clip upper bound for the predicted y; the maximum of ``y_kdt`` when
-        None. Default is None.
-    seed : int, numpy.random.Generator or None, optional
-        Seed or generator for the fixed unit-normal draws; None draws
-        fresh randomness. Default is None.
+        Differentiable scatter function ``func_x2y_jax(x, params, eps) -> y``
+        with ``eps`` of shape ``(n_eps, N)``.
+    x_obs, y_obs : np.ndarray
+        Observed ``(x, y)`` sample.
+    x_gen, x_obs_gen : np.ndarray
+        Latent and observed-side x draws.
+    y_kdt, y_err_kdt : np.ndarray
+        ``yflow`` sample and errors for nearest-neighbor error matching.
+    y_min, y_max : float or None, optional
+        Clip bounds for predicted y (None uses ``y_kdt``'s range).
+    seed : int, numpy.random.Generator, or None, optional
+        Seed for the fixed noise draws (None draws fresh randomness).
     scale : array_like or None, optional
-        One positive multiplier per feature, shape ``(2,)``, applied to both
-        samples before the distances (None: no scaling). Default is None.
-    n_eps : int, optional
-        The number of unit-normal scatter streams: ``eps`` has shape
-        ``(n_eps, N)``. Default is 1.
+        Positive per-feature multipliers ``(2,)`` (numeric vector only;
+        ``'unit_variance'`` is refused).
+    n_eps : int, default=1
+        Number of unit-normal scatter streams (``eps`` shape ``(n_eps, N)``).
     """
 
     def __init__(
@@ -1983,28 +1588,10 @@ def _energy_scores(
     *,
     func_x2y_jax: Callable,
 ) -> tuple[jax.Array, jax.Array]:
-    """Per-point scores of the loss gradient at ``params``: its Hoeffding
-    projection onto the observed points ``A`` ``(M, p)`` and onto the
-    synthetic points ``B`` ``(N, p)``.
-
-    The gradient is ``G = (1/M) sum_i a_i + (1/N) sum_j b_j + remainder`` up
-    to centering, with ``a_i = 2 d/dtheta [(1/N) sum_j d(x_i, y_j)]``, and
-    ``b_j`` the sum of the cross term's projection onto ``y_j``,
-    ``(2/M) sum_i w_ij J_j``, and the within-synthetic term's projection,
-    ``-(2/(N-1)) sum_{j' != j} u_jj' (J_j - J_j')`` — the factor 2 because
-    ``y_j`` sits in both slots of the order-2 U-statistic. Here
-    ``J_j = d y_j / d theta``, ``w_ij = d d(x_i, y_j) / d y_j`` and
-    ``u_jj' = d d(y_j, y_j') / d y_j`` (y coordinates only; the x coordinate
-    of the synthetic points is fixed). ``Var(G) = Cov(A) / M + Cov(B) / N``
-    to first order.
-
-    A pair whose squared distance falls to the ``_SQRT_FLOOR`` gets zero
-    weight, as in the loss gradient (the derivative of ``jnp.maximum`` is
-    zero on the floor branch). The squared distances are exact
-    (:func:`_jax_cdist_sq`), so only a bitwise coincidence reaches the
-    floor; without the mask its ratio ``dy / d`` would blow up to
-    ``dy / 1e-6`` and dominate the score covariances.
-    """
+    """Hoeffding-projection scores ``(A, B)`` of the loss gradient onto the
+    ``M`` observed points ``(M, p)`` and ``N`` synthetic points ``(N, p)``
+    (``Var(G) ≈ Cov(A)/M + Cov(B)/N``; pairs at ``_SQRT_FLOOR`` get zero
+    weight to match the loss gradient)."""
     obs_2d, x_gen, *_ = inputs
     m, n = obs_2d.shape[0], x_gen.shape[0]
     pts = _synthetic_points(params, inputs, func_x2y_jax=func_x2y_jax)
@@ -2063,38 +1650,20 @@ class SandwichCovariance(NamedTuple):
         return np.sqrt(np.diag(self.cov))
 
     def at_n_seeds(self, n_seeds: int) -> SandwichCovariance:
-        """The sandwich of the estimator that averages ``n_seeds`` designs
-        instead of this sandwich's ``n_seeds``: the data part as it is (the
-        data are shared by every design) and the simulation part scaled by
-        ``self.n_seeds / n_seeds``.
+        """Rescale this sandwich to an estimator averaging ``n_seeds`` designs.
 
-        Averaging designs shrinks the simulation part of the variance as
-        ``1 / n_seeds`` and leaves the data part alone, so one evaluation
-        gives the uncertainty of a fit at any ``n_seeds`` before that fit is
-        paid for. What it carries of its own is the design noise of one
-        evaluation's Hessian and scores, against
-        ``RegressorEnergyGrad.covariance`` with ``n_seeds=K``, which
-        evaluates on ``K`` designs and averages that noise: on the example
-        mock at ``N = 2000`` the two agree within 10% in every standard error
-        at ``K = 2`` to 20, on the test-suite mock at ``N = 150`` (a rougher
-        loss landscape) within 31% at the same estimate.
+        Keeps ``data`` unchanged and scales ``simulation`` by
+        ``self.n_seeds / n_seeds`` (see ``docs/energy_theory.md`` §6).
 
         Parameters
         ----------
         n_seeds : int
-            The number of designs of the estimator wanted; 1 is this
-            sandwich's own design.
+            Target number of averaged synthetic designs (at least 1).
 
         Returns
         -------
         SandwichCovariance
-            ``cov = data + simulation * n_seeds_evaluated / n_seeds``, with
-            ``n_seeds`` set to ``n_seeds``.
-
-        Raises
-        ------
-        ValueError
-            ``n_seeds < 1``.
+            Rescaled covariance with ``n_seeds`` set to the target count.
         """
         if n_seeds < 1:
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
@@ -2141,26 +1710,8 @@ def construct_energy_loss(
     scale: ArrayLike | None = None,
     n_eps: int = 1,
 ) -> EnergyLoss:
-    """Build a differentiable energy-distance loss for gradient-based fitting.
-
-    A synthetic sample is generated differentiably from the parameters as
-    ``y_obs_gen = clip(func_x2y_jax(x_gen, params, eps_scatter)) +
-    eps_obs * y_err_matched`` with the unit-normal draws ``eps_scatter``
-    (``n_eps`` streams, shape ``(n_eps, N)``) and ``eps_obs`` fixed at
-    construction (reparameterization), exactly mirroring
-    ``construct_generator_cond`` composed with a scatter function whose noise
-    is injected from outside.
-
-    The loss is the U-statistic energy distance between the 2D points
-    ``(x_obs, y_obs)`` and ``(x_obs_gen, y_obs_gen)``: within-sample means run
-    over off-diagonal pairs and every ``sqrt`` is floored, so gradients with
-    respect to ``params`` are finite (differentiating the V-statistic
-    :func:`energy_distance_jax` hits the zero self-distances on the diagonal
-    of the distance matrix and yields NaN gradients). See :class:`EnergyLoss`
-    for the parameters and the ``value_and_grad`` companion; ``seed`` draws
-    the two fixed unit-normal draws (None: fresh randomness) and ``scale``
-    is the per-feature multiplier of the loss (a numeric vector).
-    """
+    """Construct an :class:`EnergyLoss` instance (see :class:`EnergyLoss` for
+    all arguments, loss form, and ``value_and_grad`` / ``hessian`` / ``scores``)."""
     return EnergyLoss(
         func_x2y_jax=func_x2y_jax,
         x_obs=x_obs,

@@ -394,33 +394,14 @@ def ks2d2s_permutation(
     permutations: int = 200,
     rng: np.random.Generator | None = None,
 ) -> tuple[float, float]:
-    """Two-sample 2D KS statistic with its permutation p-value.
+    """Two-sample 2D KS statistic (``ndtest.ksnd.avgmaxdist``) with its exact
+    permutation p-value ``(1 + #(D_perm >= D)) / (1 + permutations)``.
 
-    The statistic is the one ``ndtest.ksnd.ks2d2s`` computes: the Fasano &
-    Franceschini (1987) maximum distance between the two empirical CDFs over
-    the four quadrants at each data point, taken with each sample's points as
-    the corners in turn and the two maxima averaged. The p-value is the
-    permutation test's, not the analytic approximation: the pooled sample's
-    labels are permuted ``permutations`` times and
-    ``p = (1 + #(D_perm >= D)) / (1 + permutations)``, exact under the null
-    for any sample sizes and floored at ``1 / (1 + permutations)``. ``rng``
-    (a Generator) seeds the permutations; None leaves them to fresh
-    randomness. Each permutation is one evaluation of the statistic.
-
-    The analytic p-value of ``ks2d2s`` (``nboot=None``) is not a test on a
-    regression plane: on raddest's log-linear mock, with data and synthetic
-    sample drawn from one generator (300 null datasets per configuration,
-    ``N`` and ``M`` of 400, 1000 and 2000), its median is 0.27 to 0.36 and
-    it rejects a true null in 24 to 35% of them at ``alpha = 0.2`` and 11 to
-    17% at ``0.1``, against 5.3 to 7.3% at ``0.05``; the permutation p-value
-    rejects in 17 to 22%, 8 to 11% and 3.0 to 5.3%, within 1.5 standard
-    errors of nominal at every level measured. The statistic is the one
-    ``ndtest``'s Fortran kernel computes, with its Numerical-Recipes
-    convention: at a corner the count of the corner's own sample in its
-    lower-left quadrant is taken without the corner, and the largest positive
-    quadrant difference carries ``1 / n`` of the corner's sample.
-    :func:`ks2d2s_permutation_jax` evaluates every relabelling of the pooled
-    sample at once on the jax device, the same statistic and p-value.
+    Uses ``rng`` when given (fresh default RNG otherwise) and compares exact
+    integer numerators over ``2 * n1 * n2`` so ties are preserved. Unlike
+    ``ks2d2s``'s analytic approximation (uncalibrated on a regression plane;
+    see ``docs/ks_usage.md``), the permutation p-value is exact under the null.
+    See :func:`ks2d2s_permutation_jax` for the batched jax equivalent.
     """
     x1, y1, x2, y2 = (np.asarray(a) for a in (x1, y1, x2, y2))
     if rng is None:
@@ -456,21 +437,11 @@ def _ks_dot(a: jax.Array, b: jax.Array) -> jax.Array:
 def _ks_numerator(
     x: jax.Array, y: jax.Array, labels: jax.Array, block: int = _KS_CORNER_BLOCK
 ) -> jax.Array:
-    """The ``avgmaxdist`` of every split in ``labels`` as exact numerators
-    over ``n1 * n2``.
+    """Exact ``avgmaxdist`` numerators over ``n1 * n2`` for every split row in
+    ``labels`` ``(S, n)`` on pooled coordinates ``(x, y)``.
 
-    ``x``, ``y`` are the pooled coordinates ``(n,)`` and ``labels`` the
-    splits ``(S, n)`` (1: the first sample). For one corner the counts of a
-    quadrant in both samples are matrix products of the quadrant's 0/1
-    indicator row with the labels; the lower-left quadrant (``x_j <= x_i``
-    and ``y_j <= y_i``) is one product, the two axis marginals one each, and
-    the other three quadrants follow from them. The numerators are integers
-    below ``n1 * n2``, exact in float32 up to ``2**24``, so the comparison
-    ``D_perm >= D_obs`` is the exact one. Corners are walked in blocks of
-    ``block`` rows, which bounds the device memory at three
-    ``(block, n)`` matrices. Returns ``(S,)``: ``(D1 + D2) / 2`` of each
-    split, ``D1`` the maximum over first-sample corners and ``D2`` over
-    second-sample corners."""
+    Computes quadrant counts in ``block``-row chunks via 0/1 indicator
+    products (exact in float32 while numerators stay below ``2**24``)."""
     x = jnp.asarray(x, dtype=jnp.float32)
     y = jnp.asarray(y, dtype=jnp.float32)
     L = jnp.asarray(labels, dtype=jnp.float32).T  # (n, S)
@@ -569,27 +540,11 @@ def ks2d2s_permutation_jax(
     permutations: int = 200,
     seed: int | None = None,
 ) -> tuple[float, float]:
-    """Two-sample 2D KS statistic with its permutation p-value, in jax.
+    """Vectorized jax counterpart of :func:`ks2d2s_permutation`.
 
-    The same statistic, permutation scheme and p-value as
-    :func:`ks2d2s_permutation` (``p = (1 + #(D_perm >= D)) / (1 +
-    permutations)``, exact under the null and floored at ``1 / (1 +
-    permutations)``), with every relabelled split evaluated in one device
-    call instead of a python loop over the Fortran kernel: the quadrant
-    counts of all the splits are matrix products of 0/1 indicator rows with
-    the split labels (:func:`_ks_numerator`). ``seed`` seeds the relabellings
-    (jax's generator); None draws them fresh. A warm call takes a few
-    milliseconds at ``N = 1000`` against ``M = 2000`` (the loop: about 0.2 s),
-    after a compilation of a few seconds per sample shape. Computed in
-    float32, exactly: the counts and the compared numerators are integers
-    below ``2**24``.
-
-    Returns
-    -------
-    D : float
-        The KS statistic (``ndtest.ksnd.avgmaxdist``).
-    p : float
-        The permutation p-value.
+    Evaluates all ``permutations`` splits in one device call via
+    :func:`_ks_numerator` (exact integer counts in float32 below ``2**24``).
+    ``seed`` fixes the relabellings (None draws fresh). Returns ``(D, p)``.
     """
     x = jnp.concatenate([jnp.asarray(x1, jnp.float32), jnp.asarray(x2, jnp.float32)])
     y = jnp.concatenate([jnp.asarray(y1, jnp.float32), jnp.asarray(y2, jnp.float32)])
@@ -615,60 +570,38 @@ def construct_ks_compare_jax(
     seed: int | None = None,
     n_eps: int = 1,
 ) -> Callable[[np.ndarray], np.ndarray]:
-    """Build a jax batch compare for KS search: ``ks_compare_batch(params)
-    -> (G, 2)`` rows of ``(D, p_value)``, one per parameter point.
+    """Build an in-process jax batch compare callable for KS search fitting.
 
-    The batch counterpart of :func:`construct_ks_compare`: instead of one
-    joblib worker per point (numpy, the Fortran kernel once per
-    relabelling), the whole point set is evaluated inside one jax process, as
-    the energy backend is (:func:`raddest.reg.energy.construct_energy_compare_jax`).
-    Each point's synthetic sample is generated on the device from
-    fixed reparameterized noise draws (a fresh block per point and per call,
-    reproducible from ``seed``), exactly as the energy search backend draws
-    it; the statistic and p-value come from :func:`_ks_numerator`.
-    ``permutations=None`` takes the analytic p-value of ``ks2d2s`` (computed
-    in jax, :func:`_ks_analytic_p`) — the search weights of ``fit``; given, the
-    permutation p-value — the test of ``confidence_set`` — whose
-    relabellings are one set shared across the batch, as the energy backend
-    shares its permutation masks: each point's p-value is exact against
-    these shared splits. Running in a single process is what avoids the
-    per-worker GPU-context OOM of the multiprocess numpy backend; the
-    parallelism is the batched ``(block, n) @ (n, 1 + permutations)`` products
-    on the device. Computed in float32.
+    Returns ``ks_compare_batch(params) -> (G, 2)`` rows of ``(D, p_value)`` in
+    float32. Each point draws its own reparameterized noise (fresh block per
+    call from ``seed``); ``permutations=None`` computes the analytic p-value
+    (for ``fit``) while an int computes the permutation p-value over shared
+    splits (for ``confidence_set``).
 
     Parameters
     ----------
     func_x2y_jax : callable
-        Differentiable scatter function, ``func_x2y_jax(x, params, eps) ->
-        y_pred`` with ``eps`` a fixed ``(n_eps, N)`` unit-normal draw.
+        Differentiable scatter function ``func_x2y_jax(x, params, eps) -> y``
+        with ``eps`` of shape ``(n_eps, N)``.
     x_obs, y_obs : np.ndarray
-        The observed sample.
-    x_gen : np.ndarray
-        Latent x draws used as generator input.
-    x_obs_gen : np.ndarray
-        Observed-side x values paired with the generated y values.
+        Observed ``(x, y)`` sample.
+    x_gen, x_obs_gen : np.ndarray
+        Latent and observed-side x draws shared across parameter points.
     y_kdt, y_err_kdt : np.ndarray
-        The yflow sample the generated y's errors are matched to.
+        ``yflow`` sample and errors used for nearest-neighbor error matching.
     y_min, y_max : float or None, optional
-        Clip bounds of the predicted y; the range of ``y_kdt`` when None.
-        Default is None.
+        Clip bounds for predicted y (None uses ``y_kdt``'s range).
     permutations : int or None, optional
-        Relabellings per grid point; None takes the analytic p-value.
-        Default is None.
+        Shared relabellings per point; None uses the analytic p-value.
     seed : int or None, optional
-        Seed of the noise draws and of the shared relabellings; None draws
-        fresh randomness, fixed for the lifetime of the returned closure.
-        Default is None.
-    n_eps : int, optional
-        The number of unit-normal scatter streams the model draws: ``eps``
-        has shape ``(n_eps, N)`` and the model indexes the streams it needs
-        (``eps[0]``, ``eps[1]``, ...). Default is 1.
+        Seed for per-point noise draws and shared splits (None draws fresh).
+    n_eps : int, default=1
+        Number of unit-normal scatter streams drawn per point.
 
     Returns
     -------
     callable
-        ``ks_compare_batch(params) -> (G, 2)`` array of ``(D, p_value)``
-        rows.
+        ``ks_compare_batch(params) -> (G, 2)`` array of ``(D, p_value)`` rows.
     """
     if y_min is None:
         y_min = float(np.min(y_kdt))
@@ -734,21 +667,13 @@ def construct_ks_compare(
     y_max: float | None = None,
     permutations: int | None = None,
 ) -> Callable:
-    """Build ``ks_compare(*params, seed=None) -> (D, p_value)``: generate y
-    from the conditional generator and score it with the 2D two-sample KS
-    test against the observed sample.
+    """Build ``ks_compare(*params, seed=None) -> (D, p_value)`` scoring
+    synthetic samples from ``generator_cond`` against ``(x_obs, y_obs)``.
 
-    ``permutations`` None (the grid weight of ``fit``) takes the analytic
-    p-value of ``ks2d2s``; given, the p-value is the exact permutation
-    p-value of the same statistic (:func:`ks2d2s_permutation`), one statistic
-    evaluation per permutation.
-
-    ``y_min``/``y_max`` are the clip bounds of the generated y and reach
-    the generator as keyword arguments; None leaves the generator's own
-    default (the range of ``y_kdt``). Given ``seed``, the point's scatter,
-    observation noise and permutations come from
-    ``numpy.random.default_rng(seed)``; without it they come from numpy's
-    global RNG and the generator is called without an ``rng`` keyword."""
+    ``permutations=None`` uses ``ks2d2s``'s analytic p-value (for ``fit``);
+    an int uses :func:`ks2d2s_permutation`. ``y_min``/``y_max`` clip predicted
+    y (None leaves ``y_kdt``'s range); ``seed`` uses
+    ``np.random.default_rng(seed)`` instead of numpy's global RNG."""
 
     def ks_compare(*params: ArrayLike, seed: int | None = None) -> tuple:
         rng = None if seed is None else np.random.default_rng(seed)

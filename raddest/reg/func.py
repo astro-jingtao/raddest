@@ -89,9 +89,9 @@ def generate_piecewise_linear(n: int) -> Callable:
     """Build the numpy piecewise-linear function with ``n`` segments.
 
     The returned callable is ``piecewise_linear(x, *, b0, x0, k_lst, dx_lst,
-    width=0.01)``: the first segment starts at (x0, b0) with slope k_lst[0];
-    dx_lst[i-1] spaces the interior knots; sigmoid weights of the given
-    width blend neighboring segments.
+    width=0.01)``: the first segment is ``k_lst[0] * x + b0`` up to knot
+    ``x0``; ``dx_lst[i-1]`` spaces subsequent knots; sigmoid weights of
+    ``width`` blend neighboring segments.
     """
 
     def piecewise_linear(

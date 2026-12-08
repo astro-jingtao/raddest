@@ -171,13 +171,14 @@ def get_xyw_trans(
     n: int = 21,
     seed: int | np.random.Generator | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Grid points and weights for the 2D (obs, err) integration of both axes.
+    """Grid points and weights for the 2D ``(obs, err)`` integration of both axes.
 
-    Here x_range, x_err_range, y_range, y_err_range are for original varibles, not transformed ones.
-
-    get_w_add: callable, (x_ext, y_ext, x_err_ext, y_err_ext) -> w_add, additional weight for each point.
-    kde_batch_size: KDE evaluation batch (points per call); the default 10000 bounds the (n_points, n_dataset) pairwise buffer XLA materializes (~28 GB unbatched for the 20000-point KDE dataset against 176400 integration points) with identical math. None evaluates all points in one call (unbatched).
-    seed: the weight p(y, y_err) / p(y) evaluates p(y) as a KDE on a 20000-point sample from flowy; seed fixes that sample (and the Sobol scramble when int_method='qmc'), so repeated calls give the same integration design. None (default) draws fresh, so two calls differ by the KDE's Monte Carlo noise; pass the same seed to every call that must share a design (a fit and the Hessian evaluated on it).
+    ``x_range``, ``x_err_range``, ``y_range``, ``y_err_range`` are in original
+    (untransformed) coordinates. ``get_w_add`` optionally supplies an extra
+    per-point weight ``(x_ext, y_ext, x_err_ext, y_err_ext) -> w_add``.
+    ``kde_batch_size`` (default 10000; None unbatched) bounds the KDE pairwise
+    buffer without changing results. ``seed`` (None draws fresh) fixes the
+    20000-point ``flowy`` KDE sample and the ``int_method='qmc'`` Sobol scramble.
     """
     rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
 
