@@ -374,19 +374,18 @@ class TestQmcSearch:
         np.testing.assert_allclose(res[:, 4], np.exp(-10 * stat))
 
     def test_every_point_gets_its_own_child_seed(self):
-        seen = []
-
         def compare(k, b, c, seed=None):
-            seen.append(seed)
-            return quad_compare(k, b, c)
+            return 0.0, seed
+
+        def seed_parser(res, iargs):
+            return [r[1] for r in res]
 
         with joblib.parallel_backend("threading", n_jobs=2):
-            qmc_search(compare, BOX, parser, num_process=2, n_points=64, seed=3)
+            seen = qmc_search(compare, BOX, seed_parser, num_process=2, n_points=64, seed=3)
             assert seen == child_seeds(3, 65)[1:]
             assert len(set(seen)) == 64
-            seen.clear()
-            qmc_search(compare, BOX, parser, num_process=2, n_points=8)
-        assert seen == [None] * 8
+            seen_none = qmc_search(compare, BOX, seed_parser, num_process=2, n_points=8)
+        assert seen_none == [None] * 8
 
     def test_n_points_below_one_raises(self):
         with pytest.raises(ValueError, match="n_points must be at least 1"):

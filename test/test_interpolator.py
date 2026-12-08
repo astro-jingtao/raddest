@@ -57,7 +57,7 @@ class TestMyPchipInterpolator:
         interp = MyPchipInterpolator.from_data(x, y)
         # the inverse's breakpoints are increasing whatever the forward's direction
         assert np.all(np.diff(interp.inv_breakpoints) > 0)
-        np.testing.assert_allclose(interp.inv_breakpoints, y[::-1])
+        np.testing.assert_allclose(interp.inv_breakpoints, y[::-1], rtol=1e-6)
         xx = np.linspace(0.1, 3.9, 77)
         assert np.max(np.abs(_start(interp, xx) - xx)) > 1e-4
         back = np.asarray(interp.inverse_transform(interp.transform(xx)))

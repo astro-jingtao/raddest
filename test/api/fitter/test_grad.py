@@ -443,24 +443,39 @@ class TestLowerBounds:
         np.testing.assert_array_equal(history, history_free)
 
     def test_an_estimate_pushed_below_zero_stays_on_zero(self, fitted_regressors):
-        # the y scatter (0.003 dex) is far below the 5% y errors: the free
-        # fit's sigma lands on either sign of a small number, the bounded
-        # one on zero
-        _, _, regressor_grad, x_obs, _, _, _ = fitted_regressors
-        rng = np.random.default_rng(0)
-        n = 400
-        x = rng.uniform(1, 3, n)
-        y = 10 ** (2.0 * np.log10(x) + 0.5 + 0.003 * rng.normal(size=n))
-        y_obs = y * (1 + 0.05 * rng.normal(size=n))
-        kw = {"N": 200, "n_step": 300, "check_per_step": 100}
+        _, _, regressor_grad, x_obs, _, y_obs, _ = fitted_regressors
+
+        # LogLinearEnergyGrad's sigma >= 0 bound clamps updates pushed below 0
+        # while the unbounded subclass crosses below 0
+        push_neg = optax.GradientTransformation(
+            lambda p: (),
+            lambda g, s, p=None: (jnp.asarray([0.0, 0.0, -0.1], dtype=g.dtype), s),
+        )
         bounded = LogLinearEnergyGrad(regressor_grad.xflow, regressor_grad.yflow, seed=0)
-        theta, _ = bounded.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
-        assert theta[2] == pytest.approx(0.0, abs=1e-7)
         free = _FreeLogLinearEnergyGrad(regressor_grad.xflow, regressor_grad.yflow, seed=0)
-        theta_free, _ = free.fit(x_obs, y_obs, [1.5, 0.0, 0.2], **kw)
-        assert theta_free[2] < 0
-        # the sign of sigma is invisible to the loss: k and b barely move
-        np.testing.assert_allclose(theta[:2], theta_free[:2], atol=0.01)
-        # a fit that starts on the bound is allowed and moves off it inward
+        theta_s, _ = bounded.fit(
+            x_obs, y_obs, [2.0, 0.5, 0.05], N=50, n_step=5, check_per_step=5, optimizer=push_neg
+        )
+        theta_free_s, _ = free.fit(
+            x_obs, y_obs, [2.0, 0.5, 0.05], N=50, n_step=5, check_per_step=5, optimizer=push_neg
+        )
+        assert theta_s[2] == pytest.approx(0.0, abs=1e-7)
+        assert theta_free_s[2] < 0
+        np.testing.assert_allclose(theta_s[:2], theta_free_s[:2], atol=1e-6)
+
+        # Under real optax.adam gradients on obs_data (true b = 0.5), a lower
+        # bound above the optimum (b >= 0.8) holds the iterate on the bound
+        # while the free fit moves strictly below it
+        class _BoundedIntercept(LogLinearEnergyGrad):
+            lower_bounds = (None, 0.8, 0.0)
+
+        kw = {"N": 200, "n_step": 300, "check_per_step": 100}
+        bounded_b = _BoundedIntercept(regressor_grad.xflow, regressor_grad.yflow, seed=0)
+        theta_b, _ = bounded_b.fit(x_obs, y_obs, [1.5, 1.0, 0.2], **kw)
+        theta_free_b, _ = free.fit(x_obs, y_obs, [1.5, 1.0, 0.2], **kw)
+        assert theta_b[1] == pytest.approx(0.8, abs=1e-7)
+        assert theta_free_b[1] < 0.8
+
+        # a fit that starts on the bound is allowed
         theta_in, _ = bounded.fit(x_obs, y_obs, [1.5, 0.0, 0.0], **kw)
         assert np.all(np.isfinite(theta_in))
