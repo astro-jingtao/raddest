@@ -340,7 +340,7 @@ class RegressorSearch(RegressorBase):
         gen_new_box_kwargs : dict or None, optional
             Keyword arguments passed to ``gen_new_box`` for the box of every
             zoom-in round: with the default generator ``n_sigma`` (default
-            2), ``n_cell`` (default 1) and ``d_par_min`` (default 0.2) — the
+            2), ``n_cell`` (default 1) and ``d_par_min`` (default 1e-3) — the
             half-width of the box is at least ``n_cell`` cells of the current
             round plus ``d_par_min`` — and ``range_par``.
         gen_new_box_refine_kwargs : dict or None, optional

@@ -699,7 +699,7 @@ def gen_new_box_mean_std(
     d_cell: ArrayLike,
     n_sigma: int | float | list = 2,
     n_cell: int | float | list = 1,
-    d_par_min: float | list = 0.2,
+    d_par_min: float | list = 1e-3,
     range_par: list | None = None,
 ) -> list[tuple[float, float]]:
     """The next box per parameter: the weighted mean +/- n_sigma*std, the
@@ -729,7 +729,7 @@ def gen_new_box_quantile(
     q_low: float | list = 0.16,
     q_up: float | list = 0.84,
     n_cell: int | float | list = 1,
-    d_par_min: float | list = 0.2,
+    d_par_min: float | list = 1e-3,
     range_par: list | None = None,
 ) -> list[tuple[float, float]]:
     """The next box per parameter around the weighted median, spanning the

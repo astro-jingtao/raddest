@@ -666,14 +666,14 @@ class TestGenNewBox:
             d_cell=[0.1, 0.2, 0.05],
             n_sigma=[2, 2, 2],
             n_cell=[1, 1, 1],
-            d_par_min=[0.2, 0.2, 0.2],
+            d_par_min=[1e-3, 1e-3, 1e-3],
             range_par=[[-5, 5], [-5, 5], [-5, 5]],
         )
         np.testing.assert_allclose(box_s, box_l)
         # the box is the weighted mean +/- max(n_cell * cell + d_par_min, n_sigma * std)
         mean, std = get_weighted_res(res_arr[:, :3].T, res_arr[:, 5])
         for j, (low, high) in enumerate(box_s):
-            floor = [0.1, 0.2, 0.05][j] + 0.2
+            floor = [0.1, 0.2, 0.05][j] + 1e-3
             assert low == pytest.approx(mean[j] - max(floor, 2 * std[j]))
             assert high == pytest.approx(mean[j] + max(floor, 2 * std[j]))
 
@@ -724,7 +724,7 @@ class TestGenNewBox:
             q_low=[0.16, 0.16, 0.16],
             q_up=[0.84, 0.84, 0.84],
             n_cell=[1, 1, 1],
-            d_par_min=[0.2, 0.2, 0.2],
+            d_par_min=[1e-3, 1e-3, 1e-3],
             range_par=[[-5, 5], [-5, 5], [-5, 5]],
         )
         np.testing.assert_allclose(box_s, box_l)
