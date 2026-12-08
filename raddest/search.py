@@ -25,7 +25,7 @@ from numpy.typing import ArrayLike
 from scipy.stats import qmc
 from statsmodels.stats.weightstats import DescrStatsW
 
-from raddest.tools import is_2power, round_to_2power
+from raddest.tools import ensure_power_of_two
 
 SEARCH_METHODS = ("grid", "qmc")
 
@@ -166,27 +166,10 @@ def grid_search(
     return parser(res, iargs)
 
 
-def power_of_two(n_points: int) -> int:
-    """``n_points`` rounded up to a power of two, with a printed notice.
-
-    The balance of a Sobol set is exact at a power of two: every axis of the
-    box is cut into ``n_points`` equal bins that hold exactly one point each,
-    so each parameter takes ``n_points`` distinct, evenly spread values. At
-    any other count the set is still low-discrepancy, but not balanced.
-    """
-    if n_points < 1:
-        raise ValueError(f"n_points must be at least 1, not {n_points}")
-    if not is_2power(n_points):
-        rounded = round_to_2power(n_points)
-        print(f"n_points={n_points} is not a power of 2, rounding to {rounded}")
-        n_points = rounded
-    return n_points
-
-
 def resolve_n_points(method: str, n_points: int | None) -> int | None:
     """The point count that goes with a search ``method``: the grid takes
     none (``n_points`` given is an error), the point set needs one, rounded
-    up to a power of two (:func:`power_of_two`)."""
+    up to a power of two (:func:`raddest.tools.ensure_power_of_two`)."""
     if method not in SEARCH_METHODS:
         raise ValueError(f"method must be one of {SEARCH_METHODS}, not {method!r}")
     if method == "grid":
@@ -197,7 +180,7 @@ def resolve_n_points(method: str, n_points: int | None) -> int | None:
         return None
     if n_points is None:
         raise ValueError("method='qmc' needs n_points, the number of points of a round")
-    return power_of_two(n_points)
+    return ensure_power_of_two(n_points, name="n_points")
 
 
 def _sobol_points(box: np.ndarray, n_points: int, seed: int | None) -> np.ndarray:
@@ -223,7 +206,7 @@ def qmc_search(
 
     ``box`` holds one ``(low, high)`` pair per parameter. The points are a
     scrambled Sobol set of the box; ``n_points`` is rounded up to a power of
-    two with a printed notice (:func:`power_of_two`), the count at which each
+    two with a printed notice (:func:`raddest.tools.ensure_power_of_two`), the count at which each
     parameter takes ``n_points`` distinct, evenly spread values while the
     points cover the joint box uniformly — a grid with that many values on
     every axis would need ``n_points ** n_par`` evaluations.
@@ -234,7 +217,7 @@ def qmc_search(
     every point its own child seed.
     """
     box = _as_box(box)
-    n_points = power_of_two(n_points)
+    n_points = ensure_power_of_two(n_points, name="n_points")
     scramble_seed, *point_seeds = child_seeds(seed, 1 + n_points)
     points = _sobol_points(box, n_points, scramble_seed)
     iargs = [tuple(p) for p in points]

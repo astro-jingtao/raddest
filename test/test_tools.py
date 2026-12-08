@@ -12,6 +12,7 @@ from pzflow import Flow
 from raddest.tools import (
     concat,
     data_hash,
+    ensure_power_of_two,
     exact_dot,
     fresh_seed,
     get_ext_w,
@@ -170,6 +171,17 @@ class TestSmallHelpers:
     def test_is_2power(self):
         assert is_2power(8)
         assert not is_2power(5)
+
+    def test_ensure_power_of_two(self, capsys):
+        assert ensure_power_of_two(1) == 1
+        assert ensure_power_of_two(2**20) == 2**20
+        assert capsys.readouterr().out == ""
+        assert ensure_power_of_two(5) == 8
+        assert "n=5 is not a power of 2, rounding to 8" in capsys.readouterr().out
+        assert ensure_power_of_two(100, name="n_points") == 128
+        assert "n_points=100 is not a power of 2, rounding to 128" in capsys.readouterr().out
+        with pytest.raises(ValueError, match="n_points must be at least 1"):
+            ensure_power_of_two(0, name="n_points")
 
     def test_concat_skips_empty(self):
         a = jnp.array([1.0, 2.0])

@@ -117,6 +117,22 @@ def is_2power(x: float) -> bool:
     return np.log2(x) % 1 == 0
 
 
+def ensure_power_of_two(n: int, *, name: str = "n") -> int:
+    """Ensure ``n`` is a power of two, rounding up with a printed notice if not.
+
+    The balance of a Sobol set is exact at a power of two: every axis is cut
+    into ``n`` equal bins holding one point each. ``name`` labels the count in
+    the error and notice messages.
+    """
+    if n < 1:
+        raise ValueError(f"{name} must be at least 1, not {n}")
+    if not is_2power(n):
+        rounded = round_to_2power(n)
+        print(f"{name}={n} is not a power of 2, rounding to {rounded}")
+        return rounded
+    return n
+
+
 def get_ext_w_qmc(
     n: int,
     x_obs: ArrayLike,
@@ -127,10 +143,7 @@ def get_ext_w_qmc(
     """Quasi-Monte-Carlo standard-normal draws as nodes with uniform weights;
     n is rounded up to a power of 2 (with a printed notice). ``seed`` is the
     seed of the Sobol scramble; None scrambles fresh."""
-
-    if not is_2power(n):
-        print(f"n={n} is not a power of 2, rounding to {round_to_2power(n)}")
-        n = round_to_2power(n)
+    n = ensure_power_of_two(n)
 
     x = (
         MultivariateNormalQMC(
@@ -236,10 +249,7 @@ def get_ext_w_2d_qmc(
     """2D quasi-Monte-Carlo nodes with uniform weights; n rounds up to a
     power of 2 (with a printed notice). ``seed`` is the seed of the Sobol
     scramble; None scrambles fresh."""
-
-    if not is_2power(n):
-        print(f"n={n} is not a power of 2, rounding to {round_to_2power(n)}")
-        n = round_to_2power(n)
+    n = ensure_power_of_two(n)
 
     X = (
         MultivariateNormalQMC(

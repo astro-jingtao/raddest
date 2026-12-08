@@ -17,7 +17,6 @@ from raddest.search import (
     gen_new_box_quantile,
     get_weighted_res,
     grid_search,
-    power_of_two,
     qmc_search,
     quantile,
     resolve_n_points,
@@ -353,8 +352,6 @@ class TestQmcSearch:
         res_128 = qmc_search(quad_compare, BOX, parser, batch_func=quad_batch, n_points=128, seed=0)
         np.testing.assert_array_equal(res, res_128)
         assert capsys.readouterr().out == ""
-        assert power_of_two(1) == 1
-        assert power_of_two(2**20) == 2**20
 
     def test_batch_matches_pointwise(self):
         kw = {"n_points": 128, "seed": 0}
