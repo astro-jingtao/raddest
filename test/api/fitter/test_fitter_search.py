@@ -7,8 +7,8 @@ from raddest.api.fitter import (
     LogLinearEnergyPT,
     LogLinearKS,
     RegressorEnergyPT,
-    RegressorGrid,
     RegressorKS,
+    RegressorSearch,
 )
 from raddest.reg import energy
 from raddest.reg.constructor import construct_generator_cond, construct_ks_compare
@@ -18,17 +18,17 @@ from raddest.search import parser_anylinear, print_mean_std_loglinear
 BOX = [(0.5, 3.5), (-0.5, 1.5), (0.02, 0.4)]
 
 
-class TestRegressorGridInit:
+class TestRegressorSearchInit:
     def test_func_none_raises(self, session_flows):
         xflow, yflow = session_flows
         with pytest.raises(ValueError, match="No function"):
-            RegressorGrid(
+            RegressorSearch(
                 xflow, yflow, None, parser=lambda r, i: r, print_mean_std=lambda a, b: None
             )
 
     def test_quantile_gen_new_box(self, session_flows):
         xflow, yflow = session_flows
-        regressor = RegressorGrid(
+        regressor = RegressorSearch(
             xflow,
             yflow,
             lambda x, params: params[0] * x + params[1],
@@ -62,7 +62,7 @@ class TestRegressorGridInit:
             return [(0.0, 1.0) for _ in range(n_par)]
 
         xflow, yflow = session_flows
-        regressor = RegressorGrid(
+        regressor = RegressorSearch(
             xflow,
             yflow,
             lambda x, params: params[0] * x + params[1],
@@ -77,7 +77,7 @@ class TestRegressorGridInit:
         # as a missing attribute at the first fit
         xflow, yflow = session_flows
         with pytest.raises(TypeError, match="gen_new_box must be"):
-            RegressorGrid(
+            RegressorSearch(
                 xflow,
                 yflow,
                 lambda x, params: params[0] * x + params[1],
@@ -87,12 +87,12 @@ class TestRegressorGridInit:
             )
 
 
-class TestRegressorGridLayering:
+class TestRegressorSearchLayering:
     """The grid machinery is statistic-agnostic; KS is one binding of it."""
 
     def test_base_binds_no_compare_and_fit_raises(self, session_flows):
         xflow, yflow = session_flows
-        regressor = RegressorGrid(
+        regressor = RegressorSearch(
             xflow,
             yflow,
             lambda x, params: params[0] * x + params[1],
@@ -126,11 +126,11 @@ class TestRegressorGridLayering:
         )
         assert regressor.compare_batch_constructor is None
         regressor.backend = "jax"
-        with pytest.raises(ValueError, match="defines no jax grid backend"):
+        with pytest.raises(ValueError, match="defines no jax search backend"):
             regressor.fit(None, None, params_list=[[1.0]], N=10)
 
     def test_energy_regressor_is_grid_not_ks(self):
-        assert issubclass(RegressorEnergyPT, RegressorGrid)
+        assert issubclass(RegressorEnergyPT, RegressorSearch)
         assert not issubclass(RegressorEnergyPT, RegressorKS)
 
 
@@ -141,7 +141,7 @@ class TestEnergyPTHierarchy:
         # no flows needed: the class hierarchy is inspectable without fitting
         regressor_pt = LogLinearEnergyPT(None, None)
         assert isinstance(regressor_pt, RegressorEnergyPT)
-        assert isinstance(regressor_pt, RegressorGrid)
+        assert isinstance(regressor_pt, RegressorSearch)
         assert not isinstance(regressor_pt, LogLinearKS)
 
     def test_sigma_grid_defaults_shared_with_ks_models(self):
@@ -245,8 +245,8 @@ class TestBackendFitParity:
             regressor_pt_jax.xflow, regressor_pt_jax.yflow, batch_size=200, **kw
         )
         ranges = {"x_range": None, "x_err_range": None, "y_range": None, "y_err_range": None}
-        batch_whole = whole._prepare_grid_compare(x_obs, y_obs, N=300, **ranges)[1]
-        batch_blocked = blocked._prepare_grid_compare(x_obs, y_obs, N=300, **ranges)[1]
+        batch_whole = whole._prepare_search_compare(x_obs, y_obs, N=300, **ranges)[1]
+        batch_blocked = blocked._prepare_search_compare(x_obs, y_obs, N=300, **ranges)[1]
         params = np.array([[1.8, 0.3, 0.1], [2.0, 0.5, 0.1], [2.2, 0.7, 0.05]])
         np.testing.assert_allclose(batch_blocked(params), batch_whole(params), rtol=1e-4, atol=1e-6)
         assert blocked.batch_size == 200

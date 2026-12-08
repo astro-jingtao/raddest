@@ -15,7 +15,7 @@ from raddest.api.fitter import (
     LogLinearStudentTML,
     PiecewiseLogLinearML,
     PiecewiseLogLinearStudentTML,
-    RegressorGrid,
+    RegressorSearch,
     SaturatedLogLinearML,
 )
 from raddest.reg import energy
@@ -170,10 +170,10 @@ class TestLogLinearMLFit:
 
     def test_get_posterior_qmc(self, ml_regressor, obs_data):
         x_obs, x_err, y_obs, y_err = obs_data
-        params_grid, weight = ml_regressor.get_posterior_qmc(
+        params_points, weight = ml_regressor.get_posterior_qmc(
             x_obs, x_err, y_obs, y_err, l_bounds=[1.5, 0.0, 0.05], u_bounds=[2.5, 1.0, 0.2], m=4
         )
-        assert params_grid.shape == (16, 3)
+        assert params_points.shape == (16, 3)
         assert weight.shape == (16,)
         assert bool(jnp.all(weight >= 0))
 
@@ -349,7 +349,7 @@ class TestLogLinearKSFit:
     def test_unknown_gen_new_box_rejected(self, session_flows):
         xflow, yflow = session_flows
         with pytest.raises(ValueError, match="Unknown gen_new_box"):
-            RegressorGrid(
+            RegressorSearch(
                 xflow,
                 yflow,
                 lambda x, p: x,
@@ -676,7 +676,7 @@ class TestLogLinearEnergyPTJaxBackend:
         _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
 
         def no_fork():
-            raise AssertionError("the jax grid backend forked a worker process")
+            raise AssertionError("the jax search backend forked a worker process")
 
         # raising=False: os.fork does not exist on Windows, where nothing forks
         monkeypatch.setattr(os, "fork", no_fork, raising=False)

@@ -45,9 +45,9 @@ def parser(res, iargs):
     return res_arr
 
 
-def quad_batch(params_grid) -> np.ndarray:
+def quad_batch(params) -> np.ndarray:
     # vectorized twin of quad_compare over the parameter rows
-    k, b, c = params_grid[:, 0], params_grid[:, 1], params_grid[:, 2]
+    k, b, c = params[:, 0], params[:, 1], params[:, 2]
     r = (k - 2) ** 2 + (b - 1) ** 2 + (c - 0.5) ** 2
     return np.stack([r, np.exp(-10 * r)], axis=1)
 

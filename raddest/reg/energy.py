@@ -79,7 +79,7 @@ def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
     created and pass float64 inputs; :func:`energy_distance_jax`,
     :func:`energy_test_jax`, and :class:`EnergyLoss` then compute in float64
     (3e-9 relative against the same reference; without the mode jax itself
-    casts every array to float32). The jax grid backend
+    casts every array to float32). The jax search backend
     (:func:`construct_energy_compare_jax`) always computes in float32,
     whatever the mode.
     """
@@ -832,7 +832,7 @@ def _unit_variance(z: jax.Array) -> jax.Array:
     return z / jnp.std(z, axis=0)
 
 
-def _grid_scale(
+def _batch_scale(
     scale: ArrayLike | None, x_obs: np.ndarray, y_obs: np.ndarray
 ) -> Callable[[jax.Array], jax.Array]:
     """``scale`` of :func:`construct_energy_compare_jax` as a function applied
@@ -1153,7 +1153,7 @@ def _null_moments_jax(d: jax.Array, nx: int) -> tuple[jax.Array, jax.Array, jax.
 def _pooled_stats_blocked(
     z: jax.Array, nx: int, masks: jax.Array | None, batch_size: int, weight: str
 ) -> jax.Array:
-    """:func:`_grid_point_output`'s statistic and closed-form moments of one
+    """:func:`_batch_point_output`'s statistic and closed-form moments of one
     pooled sample without holding the distance matrix whole: the row means
     and the total of ``d`` first, then the negated double-centred matrix
     ``A`` rebuilt slab by slab (``A_ij = -(d_ij - row_i - row_j + g)``) for
@@ -1164,7 +1164,7 @@ def _pooled_stats_blocked(
     spread over ``(batch_size, n)`` slabs, each slab of ``A`` rebuilt where
     it is used). Nothing larger than a few ``(batch_size, n)`` slabs and the
     ``(1 + P, n)`` accumulation is held. Returns what
-    :func:`_grid_point_output` returns under ``weight`` ('permutation',
+    :func:`_batch_point_output` returns under ``weight`` ('permutation',
     'rank_one' or 'three_moment')."""
     n = z.shape[0]
     m0 = _split_masks(nx, n, z.dtype)
@@ -1229,7 +1229,7 @@ def _pooled_stats_blocked(
     return jnp.stack([stat, mean, sd, sq_sum, cube])
 
 
-def _grid_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> jax.Array | None:
+def _batch_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> jax.Array | None:
     """The permutation masks shared by the grid under ``weight='permutation'``
     (one set on purpose: each grid point's p-value is exact against these
     shared splits, and per-point masks raise the per-grid-point cost by
@@ -1240,7 +1240,7 @@ def _grid_masks(weight: str, n: int, nx: int, permutations: int, seed: int) -> j
     return _permutation_masks(n, nx, permutations, seed)
 
 
-def _grid_point_output(
+def _batch_point_output(
     inputs: tuple[jax.Array, jax.Array, jax.Array],
     *,
     func_x2y_jax: Callable,
@@ -1263,7 +1263,7 @@ def _grid_point_output(
     pooled distance matrix; under ``weight='permutation'`` the statistic with
     its permutation p-value ``(stat, p)``; under a closed-form law the
     statistic with what the host needs for its p-value
-    (:func:`_grid_law_p_values`): ``(stat, mean, sd)`` for ``'rank_one'``,
+    (:func:`_batch_law_p_values`): ``(stat, mean, sd)`` for ``'rank_one'``,
     plus ``S2`` and ``S3 = tr A^3`` (one device matmul) for
     ``'three_moment'``, plus ``S2`` and the spectrum of ``A`` for
     ``'quadratic'`` — the device's float32 eigendecomposition, whose
@@ -1300,9 +1300,9 @@ def _grid_point_output(
     return jnp.concatenate([jnp.stack([stat, mean, sd, sq_sum]), spectrum])
 
 
-def _grid_law_p_values(weight: str, out: np.ndarray) -> np.ndarray:
+def _batch_law_p_values(weight: str, out: np.ndarray) -> np.ndarray:
     """``(G, 2)`` ``(stat, p)`` rows in float64 from the device output of
-    :func:`_grid_point_output` under a closed-form law: the p-values of
+    :func:`_batch_point_output` under a closed-form law: the p-values of
     :func:`energy_null` for the law, computed on the host from the moments
     and, for ``'quadratic'``, the spectrum each grid point carries."""
     stat, mean, sd = out[:, 0], out[:, 1], out[:, 2]
@@ -1657,9 +1657,9 @@ def construct_energy_compare_jax(
     Returns
     -------
     callable
-        ``energy_compare_batch(params_grid) -> (G, 2)`` array of
-        ``(test_stat, p_value)`` rows, one per grid point — the permutation
-        p-value, or the law's under a closed-form ``weight``.
+        ``energy_compare_batch(params) -> (G, 2)`` array of
+        ``(test_stat, p_value)`` rows, one per parameter point — the
+        permutation p-value, or the law's under a closed-form ``weight``.
 
     Raises
     ------
@@ -1679,7 +1679,7 @@ def construct_energy_compare_jax(
         y_min = float(np.min(y_kdt))
     if y_max is None:
         y_max = float(np.max(y_kdt))
-    scale_fn = _grid_scale(scale, x_obs, y_obs)
+    scale_fn = _batch_scale(scale, x_obs, y_obs)
 
     if seed is None:
         seed = fresh_seed()
@@ -1701,9 +1701,9 @@ def construct_energy_compare_jax(
     # (jax random permutations or batched argsort) raise the per-grid-point
     # cost by 28-61% without a measurable reduction of the fit's spread across
     # noise seeds.
-    masks = _grid_masks(weight, obs_2d.shape[0] + len(x_gen), len(x_gen), permutations, seed)
+    masks = _batch_masks(weight, obs_2d.shape[0] + len(x_gen), len(x_gen), permutations, seed)
     point = partial(
-        _grid_point_output,
+        _batch_point_output,
         func_x2y_jax=func_x2y_jax,
         x_gen_j=x_gen_j,
         x_obs_gen_j=x_obs_gen_j,
@@ -1720,23 +1720,23 @@ def construct_energy_compare_jax(
         batch_size=batch_size,
     )
 
-    # one jitted call evaluates the whole grid: lax.map walks the grid points
+    # one jitted call evaluates the whole batch: lax.map walks the points
     # sequentially on the device, so peak memory stays at one point's
     # distance matrix and permutation intermediates (or one row slab of
     # them with batch_size).
-    def run_grid(params_grid: jax.Array, eps: jax.Array) -> jax.Array:
-        return jax.lax.map(point, (params_grid, eps[0], eps[1]))
+    def run_batch(params: jax.Array, eps: jax.Array) -> jax.Array:
+        return jax.lax.map(point, (params, eps[0], eps[1]))
 
-    run_grid = jax.jit(run_grid)
+    run_batch = jax.jit(run_batch)
 
-    def energy_compare_batch(params_grid: np.ndarray) -> np.ndarray:
-        params_grid = jnp.asarray(params_grid, dtype=jnp.float32)
-        if params_grid.ndim != 2:
-            raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
-        eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
-        out = np.array(run_grid(params_grid, eps), dtype=np.float64)
+    def energy_compare_batch(params: np.ndarray) -> np.ndarray:
+        params = jnp.asarray(params, dtype=jnp.float32)
+        if params.ndim != 2:
+            raise ValueError(f"params must be 2D (G, n_par), not {params.shape}")
+        eps = jnp.asarray(rng.standard_normal((2, params.shape[0], n_gen)), dtype=jnp.float32)
+        out = np.array(run_batch(params, eps), dtype=np.float64)
         if weight != "permutation":
-            out = _grid_law_p_values(weight, out)
+            out = _batch_law_p_values(weight, out)
         return out
 
     return energy_compare_batch

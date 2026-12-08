@@ -3,7 +3,7 @@ energy) and energy-gradient regressors for the flow-based (x, y) regression
 models.
 
 The package is layered by role: :mod:`.base` holds :class:`RegressorBase` and
-the shared records and checks, :mod:`.ml`, :mod:`.grid`, and :mod:`.grad` the
+the shared records and checks, :mod:`.ml`, :mod:`.search`, and :mod:`.grad` the
 three fit strategies, and :mod:`.models` the concrete regressors that bind a
 model family to a strategy. Every public class is importable from here.
 """
@@ -17,7 +17,6 @@ from raddest.api.fitter.base import (
     RegressorBase,
 )
 from raddest.api.fitter.grad import RegressorEnergyGrad
-from raddest.api.fitter.grid import RegressorEnergyPT, RegressorGrid, RegressorKS
 from raddest.api.fitter.ml import RegressorML
 from raddest.api.fitter.models import (
     LinearKS,
@@ -31,6 +30,7 @@ from raddest.api.fitter.models import (
     PiecewiseLogLinearStudentTML,
     SaturatedLogLinearML,
 )
+from raddest.api.fitter.search import RegressorEnergyPT, RegressorKS, RegressorSearch
 
 __all__ = [
     "CHECK_MODES",
@@ -50,8 +50,8 @@ __all__ = [
     "RegressorBase",
     "RegressorEnergyGrad",
     "RegressorEnergyPT",
-    "RegressorGrid",
     "RegressorKS",
     "RegressorML",
+    "RegressorSearch",
     "SaturatedLogLinearML",
 ]

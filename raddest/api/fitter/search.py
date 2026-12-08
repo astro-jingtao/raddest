@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
 
 
-class RegressorGrid(RegressorBase):
+class RegressorSearch(RegressorBase):
     """Search regressor comparing synthetic and observed distributions.
 
     Each round of :meth:`fit` searches a set of parameter values — a grid by
@@ -116,7 +116,7 @@ class RegressorGrid(RegressorBase):
             gen_new_box_refine_kwargs = {}
         return gen_new_box_refine_kwargs
 
-    def _prepare_grid_compare(
+    def _prepare_search_compare(
         self,
         x_obs: ArrayLike,
         y_obs: ArrayLike,
@@ -144,7 +144,7 @@ class RegressorGrid(RegressorBase):
             x_range, x_err_range, y_range, y_err_range, return_numpy=True
         )
 
-        design_seed, grid_seed, refine_seed = child_seeds(self.seed, 3)
+        design_seed, search_seed, refine_seed = child_seeds(self.seed, 3)
 
         x_gen, _, x_obs_gen, y_kdt, y_err_kdt = gen_xy_obs_prepare(
             self.xflow.flow,
@@ -193,7 +193,7 @@ class RegressorGrid(RegressorBase):
                 y_max=y_range[1],
                 **(batch_kwargs or {}),
             )
-        return compare, batch_compare, grid_seed, refine_seed
+        return compare, batch_compare, search_seed, refine_seed
 
     def fit(
         self,
@@ -356,17 +356,17 @@ class RegressorGrid(RegressorBase):
         if self.backend == "jax":
             if self.compare_batch_constructor is None:
                 raise ValueError(
-                    f"{type(self).__name__} defines no jax grid backend; fit with backend='numpy'."
+                    f"{type(self).__name__} defines no jax search backend; fit with backend='numpy'."
                 )
             if getattr(self, "func_x2y_jax", None) is None:
                 raise ValueError(
                     f"{type(self).__name__} provides no "
-                    "func_x2y_jax; the jax grid backend needs a "
+                    "func_x2y_jax; the jax search backend needs a "
                     "differentiable scatter function."
                 )
         n_points = resolve_n_points(method, n_points)
 
-        compare, batch_compare, grid_seed, refine_seed = self._prepare_grid_compare(
+        compare, batch_compare, search_seed, refine_seed = self._prepare_search_compare(
             x_obs,
             y_obs,
             N=N,
@@ -402,7 +402,7 @@ class RegressorGrid(RegressorBase):
             atol=atol,
             verbose=verbose,
             batch_func=batch_compare,
-            seed=grid_seed,
+            seed=search_seed,
             early_stop=early_stop,
             stop_sigma=stop_sigma,
             stop_patience=stop_patience,
@@ -417,7 +417,7 @@ class RegressorGrid(RegressorBase):
         return params_mean, params_std, res_arr
 
 
-class RegressorKS(RegressorGrid):
+class RegressorKS(RegressorSearch):
     """Search regressor weighting the zoom-in by the 2D two-sample KS test.
 
     The KS binding of the search machinery: ``compare_constructor`` is
@@ -437,7 +437,7 @@ class RegressorKS(RegressorGrid):
     func_x2y : callable
         Numpy scatter function converting latent x to y.
     parser, print_mean_std : callable
-        Result parser and progress printer, as in `RegressorGrid`.
+        Result parser and progress printer, as in `RegressorSearch`.
     func_x2y_jax : callable or None, optional
         Differentiable scatter function; required by the jax backend.
         Default is None.
@@ -603,7 +603,7 @@ class RegressorKS(RegressorGrid):
         if permutations < 1:
             raise ValueError(f"permutations must be at least 1, not {permutations}")
         n_points = resolve_n_points(method, n_points)
-        compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
+        compare, batch_compare, search_seed, _ = self._prepare_search_compare(
             x_obs,
             y_obs,
             N=N,
@@ -621,12 +621,12 @@ class RegressorKS(RegressorGrid):
             self.parser,
             num_process=num_process,
             batch_func=batch_compare,
-            seed=grid_seed,
+            seed=search_seed,
         )
         return _confidence_set(res_arr, params_list, method=method, n_points=n_points, alpha=alpha)
 
 
-class RegressorEnergyPT(RegressorGrid):
+class RegressorEnergyPT(RegressorSearch):
     """Search regressor weighting the zoom-in by energy-test p-values.
 
     The energy-test counterpart of the KS search regressors: same zoom-in
@@ -649,7 +649,7 @@ class RegressorEnergyPT(RegressorGrid):
     func_x2y : callable
         Numpy scatter function converting latent x to y.
     parser, print_mean_std : callable
-        Result parser and progress printer, as in `RegressorGrid`.
+        Result parser and progress printer, as in `RegressorSearch`.
     func_x2y_jax : callable or None, optional
         Differentiable scatter function; required by the jax backend.
         Default is None.
@@ -883,7 +883,7 @@ class RegressorEnergyPT(RegressorGrid):
                 f"weight='permutation', not the closed-form {self.weight!r}"
             )
         n_points = resolve_n_points(method, n_points)
-        compare, batch_compare, grid_seed, _ = self._prepare_grid_compare(
+        compare, batch_compare, search_seed, _ = self._prepare_search_compare(
             x_obs,
             y_obs,
             N=N,
@@ -899,12 +899,12 @@ class RegressorEnergyPT(RegressorGrid):
             self.parser,
             num_process=num_process,
             batch_func=batch_compare,
-            seed=grid_seed,
+            seed=search_seed,
         )
         return _confidence_set(res_arr, params_list, method=method, n_points=n_points, alpha=alpha)
 
 
-class _PositiveSigmaGridMixin:
+class _PositiveSigmaSearchMixin:
     """Zoom-in defaults for models whose third parameter is a non-negative
     scatter: the sigma axis of the box never goes below 0."""
 

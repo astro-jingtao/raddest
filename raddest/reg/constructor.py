@@ -614,22 +614,22 @@ def construct_ks_compare_jax(
     permutations: int | None = None,
     seed: int | None = None,
 ) -> Callable[[np.ndarray], np.ndarray]:
-    """Build a jax batch compare for the KS grid: ``ks_compare_batch(params_grid)
-    -> (G, 2)`` rows of ``(D, p_value)``, one per grid point.
+    """Build a jax batch compare for KS search: ``ks_compare_batch(params)
+    -> (G, 2)`` rows of ``(D, p_value)``, one per parameter point.
 
     The batch counterpart of :func:`construct_ks_compare`: instead of one
-    joblib worker per grid point (numpy, the Fortran kernel once per
-    relabelling), the whole grid is evaluated inside one jax process, as the
-    energy backend is (:func:`raddest.reg.energy.construct_energy_compare_jax`).
-    Each grid point's synthetic sample is generated on the device from
+    joblib worker per point (numpy, the Fortran kernel once per
+    relabelling), the whole point set is evaluated inside one jax process, as
+    the energy backend is (:func:`raddest.reg.energy.construct_energy_compare_jax`).
+    Each point's synthetic sample is generated on the device from
     fixed reparameterized noise draws (a fresh block per point and per call,
-    reproducible from ``seed``), exactly as the energy grid backend draws
+    reproducible from ``seed``), exactly as the energy search backend draws
     it; the statistic and p-value come from :func:`_ks_numerator`.
     ``permutations=None`` takes the analytic p-value of ``ks2d2s`` (computed
-    in jax, :func:`_ks_analytic_p`) — the grid weights of ``fit``; given, the
+    in jax, :func:`_ks_analytic_p`) — the search weights of ``fit``; given, the
     permutation p-value — the test of ``confidence_set`` — whose
-    relabellings are one set shared across the grid, as the energy backend
-    shares its permutation masks: each grid point's p-value is exact against
+    relabellings are one set shared across the batch, as the energy backend
+    shares its permutation masks: each point's p-value is exact against
     these shared splits. Running in a single process is what avoids the
     per-worker GPU-context OOM of the multiprocess numpy backend; the
     parallelism is the batched ``(block, n) @ (n, 1 + permutations)`` products
@@ -662,7 +662,7 @@ def construct_ks_compare_jax(
     Returns
     -------
     callable
-        ``ks_compare_batch(params_grid) -> (G, 2)`` array of ``(D, p_value)``
+        ``ks_compare_batch(params) -> (G, 2)`` array of ``(D, p_value)``
         rows.
     """
     if y_min is None:
@@ -696,16 +696,16 @@ def construct_ks_compare_jax(
             p = (1 + jnp.sum(num[1:] >= num[0])) / (1 + permutations)
         return jnp.stack([D, p])
 
-    # one jitted call evaluates the whole grid: lax.map walks the grid points
+    # one jitted call evaluates the whole batch: lax.map walks the points
     # sequentially on the device, so peak memory stays at one point's blocks
-    run_grid = jax.jit(lambda params_grid, eps: jax.lax.map(point, (params_grid, eps[0], eps[1])))
+    run_batch = jax.jit(lambda params, eps: jax.lax.map(point, (params, eps[0], eps[1])))
 
-    def ks_compare_batch(params_grid: np.ndarray) -> np.ndarray:
-        params_grid = jnp.asarray(params_grid, dtype=jnp.float32)
-        if params_grid.ndim != 2:
-            raise ValueError(f"params_grid must be 2D (G, n_par), not {params_grid.shape}")
-        eps = jnp.asarray(rng.standard_normal((2, params_grid.shape[0], n_gen)), dtype=jnp.float32)
-        return np.array(run_grid(params_grid, eps), dtype=np.float64)
+    def ks_compare_batch(params: np.ndarray) -> np.ndarray:
+        params = jnp.asarray(params, dtype=jnp.float32)
+        if params.ndim != 2:
+            raise ValueError(f"params must be 2D (G, n_par), not {params.shape}")
+        eps = jnp.asarray(rng.standard_normal((2, params.shape[0], n_gen)), dtype=jnp.float32)
+        return np.array(run_batch(params, eps), dtype=np.float64)
 
     return ks_compare_batch
 

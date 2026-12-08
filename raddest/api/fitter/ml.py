@@ -345,9 +345,9 @@ class RegressorML(RegressorBase):
         seed: int | np.random.Generator | None = None,
         **kwargs: ArrayLike,
     ) -> tuple[np.ndarray, jax.Array]:
-        """Sobol-QMC posterior grid over [l_bounds, u_bounds] with importance
-        weights exp(log_posterior - max). ``seed`` fixes the Sobol scramble
-        and, through a child, the integration design of the posterior
+        """Sobol-QMC posterior point set over [l_bounds, u_bounds] with
+        importance weights exp(log_posterior - max). ``seed`` fixes the Sobol
+        scramble and, through a child, the integration design of the posterior
         evaluation; None (the default) uses the regressor's seed."""
 
         if len(l_bounds) != len(u_bounds):
@@ -360,15 +360,15 @@ class RegressorML(RegressorBase):
         d = len(l_bounds)
         sampler = qmc.Sobol(d=d, scramble=True, seed=sobol_rng)
 
-        params_grid = qmc.scale(sampler.random_base2(m=m), l_bounds, u_bounds)
+        params_points = qmc.scale(sampler.random_base2(m=m), l_bounds, u_bounds)
 
         log_posterior = self.log_posterior(
-            x_obs, x_err, y_obs, y_err, params_grid, seed=seed, **kwargs
+            x_obs, x_err, y_obs, y_err, params_points, seed=seed, **kwargs
         )
 
         weight = jnp.exp(log_posterior - jnp.nanmax(log_posterior))
 
-        return params_grid, weight
+        return params_points, weight
 
     def get_posterior_mcmc(
         self,

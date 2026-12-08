@@ -87,8 +87,8 @@ def _evaluate_points(
     joblib workers, each point called with its own seed of ``point_seeds``
     (as the keyword ``seed``; a None seed is not passed)."""
     if batch_func is not None:
-        params_grid = np.asarray(iargs, dtype=float)
-        return list(map(tuple, batch_func(params_grid)))
+        params_arr = np.asarray(iargs, dtype=float)
+        return list(map(tuple, batch_func(params_arr)))
     with warnings.catch_warnings():
         # loky starts a worker with fork and exec: the child runs a fresh
         # interpreter, so the warning jax raises from os.fork (a forked

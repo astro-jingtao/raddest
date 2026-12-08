@@ -1513,22 +1513,22 @@ class TestGridLawHelpers:
         with pytest.raises(ValueError, match="law must be one of"):
             energy._law_p_value("chi2", z, s2, s3, spectrum)
 
-    def test_grid_scale_none_a_vector_and_the_preset(self):
+    def test_batch_scale_none_a_vector_and_the_preset(self):
         x_obs, y_obs = np.linspace(1, 3, 50), np.linspace(1, 10, 50)
         z = jnp.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=jnp.float32)
-        np.testing.assert_array_equal(energy._grid_scale(None, x_obs, y_obs)(z), z)
-        scaled = energy._grid_scale([2.0, 0.5], x_obs, y_obs)(z)
+        np.testing.assert_array_equal(energy._batch_scale(None, x_obs, y_obs)(z), z)
+        scaled = energy._batch_scale([2.0, 0.5], x_obs, y_obs)(z)
         assert scaled.dtype == jnp.float32
         np.testing.assert_allclose(np.asarray(scaled), [[2.0, 1.0], [6.0, 2.0]], rtol=1e-6)
-        preset = energy._grid_scale("unit_variance", x_obs, y_obs)(z)
+        preset = energy._batch_scale("unit_variance", x_obs, y_obs)(z)
         np.testing.assert_allclose(
             np.asarray(preset), np.asarray(z / jnp.std(z, axis=0)), rtol=1e-6
         )
 
-    def test_grid_law_p_values_refuse_an_unknown_weight(self):
+    def test_batch_law_p_values_refuse_an_unknown_weight(self):
         out = np.array([[1.0, 0.0, 1.0, 0.5, 1.0]])
         with pytest.raises(ValueError, match="weight must be"):
-            energy._grid_law_p_values("chi2", out)
+            energy._batch_law_p_values("chi2", out)
 
 
 class TestConstructEnergyCompare:

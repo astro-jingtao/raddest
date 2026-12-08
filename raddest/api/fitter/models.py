@@ -15,8 +15,8 @@ from numpy.typing import ArrayLike
 from scipy.stats import t as student_t_scipy
 
 from raddest.api.fitter.grad import RegressorEnergyGrad
-from raddest.api.fitter.grid import RegressorEnergyPT, RegressorKS, _PositiveSigmaGridMixin
 from raddest.api.fitter.ml import RegressorML
+from raddest.api.fitter.search import RegressorEnergyPT, RegressorKS, _PositiveSigmaSearchMixin
 from raddest.api.utils import (
     to_each_piece_params as _to_each_piece_params,
     to_each_piece_params_studentT as _to_each_piece_params_studentT,
@@ -439,8 +439,8 @@ class LinearML(RegressorML):
         )
 
 
-class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
-    """Log-linear regressor fitted by KS grid search."""
+class LogLinearKS(_PositiveSigmaSearchMixin, RegressorKS):
+    """Log-linear regressor fitted by KS parameter search."""
 
     def __init__(
         self,
@@ -451,7 +451,7 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
         backend: str = "numpy",
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """KS grid search on the (k, b, sig) log-linear family (``backend``
+        """KS parameter search on the (k, b, sig) log-linear family (``backend``
         as in `RegressorKS`); ``seed``: the regressor's seed."""
 
         super().__init__(
@@ -467,8 +467,8 @@ class LogLinearKS(_PositiveSigmaGridMixin, RegressorKS):
         )
 
 
-class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
-    """Linear regressor fitted by KS grid search."""
+class LinearKS(_PositiveSigmaSearchMixin, RegressorKS):
+    """Linear regressor fitted by KS parameter search."""
 
     def __init__(
         self,
@@ -479,7 +479,7 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
         backend: str = "numpy",
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """KS grid search on the (k, b, sig) linear family (``backend`` as in
+        """KS parameter search on the (k, b, sig) linear family (``backend`` as in
         `RegressorKS`); ``seed``: the regressor's seed."""
 
         super().__init__(
@@ -495,11 +495,11 @@ class LinearKS(_PositiveSigmaGridMixin, RegressorKS):
         )
 
 
-class LogLinearEnergyPT(_PositiveSigmaGridMixin, RegressorEnergyPT):
-    """Log-linear regression fitted by grid search on energy-test p-values.
+class LogLinearEnergyPT(_PositiveSigmaSearchMixin, RegressorEnergyPT):
+    """Log-linear regression fitted by parameter search on energy-test p-values.
 
     The model is y = 10^(k * log10(x) + b + sig * eps) with parameters
-    (k, b, sig); the grid is weighted by the p-value of the energy test —
+    (k, b, sig); the search is weighted by the p-value of the energy test —
     the closed-form law of `weight` by default, the permutation test under
     ``weight='permutation'`` (see `RegressorEnergyPT`).
     """
