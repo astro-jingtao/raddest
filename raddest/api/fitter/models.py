@@ -65,17 +65,8 @@ class LogLinearML(RegressorML):
 
         @jit
         def lognorm(x: jax.Array, y: jax.Array, params: jax.Array) -> jax.Array:
-            """
-            params: (...), sig
-
-            return:
-            if (x < 0) or (y < 0) -> 0
-            else -> gaussian(log10(y)|loc(x, params[:-1]), params[-1])
-
-            notes:
-            This is p(log10(y)|loc, scale), while p(y|loc, scale) = p(log10(y)|loc, scale)/y/ln(10)
-            Addtional cofficients should be absorbed in weight
-            """
+            """p(log10(y) | x, params) with params = (*loc_params, sig); zero
+            for x < 0 or y < 0 (Jacobian 1 / (y ln 10) is absorbed in weight)."""
             return jnp.where(
                 (x < 0) | (y < 0),
                 0,
@@ -363,17 +354,8 @@ class LogLinearStudentTML(RegressorML):
 
         @jit
         def logstudent_t(x: jax.Array, y: jax.Array, params: jax.Array) -> jax.Array:
-            """
-            params: (...), sig
-
-            return:
-            if (x < 0) or (y < 0) -> 0
-            else -> student_t(log10(y)|loc(x, params[:-1]), df=params[-2], sigma=params[-1])
-
-            notes:
-            This is p(log10(y)|loc, scale), while p(y|loc, scale) = p(log10(y)|loc, scale)/y/ln(10)
-            Addtional cofficients should be absorbed in weight
-            """
+            """Student-t p(log10(y) | x, params) with params = (*loc_params, df, sig);
+            zero for x < 0 or y < 0 (Jacobian 1 / (y ln 10) is absorbed in weight)."""
             return jnp.where(
                 (x < 0) | (y < 0),
                 0,
@@ -417,15 +399,7 @@ class LinearML(RegressorML):
 
         @jit
         def linearnorm(x: jax.Array, y: jax.Array, params: jax.Array) -> jax.Array:
-            """
-            params: (...), sig
-
-            return:
-            gaussian(y|loc(x, params[:-1]), params[-1])
-
-            notes:
-            No addtinonal cofficients needed
-            """
+            """Gaussian p(y | x, params) with params = (*loc_params, sig)."""
             return norm.pdf(y, loc=linear_jax(x, params[:-1]), scale=params[-1])
 
         super().__init__(

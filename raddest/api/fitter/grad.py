@@ -66,38 +66,16 @@ def _check_start(params: jax.Array, bounds: tuple[jax.Array, jax.Array]) -> None
 
 
 class RegressorEnergyGrad(RegressorBase):
-    """Fit by minimizing the energy distance with gradient descent.
+    """Fit by minimizing the energy distance with optax gradient descent.
 
-    The synthetic sample is generated differentiably from the parameters
-    (reparameterized fixed noise) and the energy distance to the observed
-    sample is minimized with an optax optimizer; see
-    `raddest.reg.energy.construct_energy_loss` for the exact loss form. The
-    ``scale`` of :meth:`fit` is the per-feature multiplier of that distance:
-    it decides how much a misfit of ``y`` weighs against a misfit of ``x``
-    (a common factor changes nothing but the loss's units). :meth:`covariance`
-    gives the sandwich covariance of the estimate and :meth:`bootstrap` refits
-    it on resampled data with a fresh synthetic side.
-
-    The regressor's ``seed`` (:class:`RegressorBase`) is the one authority over
-    its randomness: :meth:`fit` draws its synthetic design from it,
-    :meth:`covariance` evaluates the sandwich on that same design, and
-    :meth:`bootstrap` derives every replicate's draws from a child of it — so
-    a fit and its sandwich cannot be given different seeds by mistake, and
-    the whole object is repeated by ``type(self)(..., seed=self.seed)``. The
-    ``scale`` is a property of the data, not of the regressor:
-    :meth:`covariance` and :meth:`bootstrap` take it explicitly and do not
-    reuse the fit's unless asked to (``last_fit=True``).
-
-    ``lower_bounds`` is the class's declaration of a bound under which a
-    parameter has no meaning — a scatter below 0 is the scatter of its
-    absolute value, and a free optimizer settles on either sign. After
-    every update a bounded parameter is raised to its bound when the step
-    took it below: away from the bound the fit is the unconstrained one,
-    and an estimate that the data push below the bound stays on it.
-    ``params_0`` must not start below the bound. :meth:`covariance`
-    evaluates its sandwich at the fitted parameters, which describes an
-    interior optimum: an estimate that sits on the bound is not one, and
-    the sandwich does not describe its distribution.
+    Generates synthetic samples differentiably with fixed reparameterized noise
+    (:func:`raddest.reg.energy.construct_energy_loss`), and provides
+    :meth:`covariance` (two-sample sandwich) and :meth:`bootstrap` for
+    uncertainty. All randomness derives from the constructor ``seed``
+    (:class:`RegressorBase`). Subclasses may declare ``lower_bounds`` (per
+    parameter, None for unbounded) to project iterates onto feasible bounds;
+    :meth:`covariance` assumes an interior optimum. See ``docs/energy_usage.md``
+    and ``docs/energy_theory.md`` for details.
     """
 
     lower_bounds: tuple[float | None, ...] | None = None
@@ -143,87 +121,54 @@ class RegressorEnergyGrad(RegressorBase):
         y_range: tuple[float, float] | None = None,
         y_err_range: tuple[float, float] | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Fit model parameters by gradient descent on the energy distance.
+        """Fit model parameters by gradient descent on the energy distance.
+
+        Records the fitted data digest, estimate, design, and optimizer
+        settings on ``self.fit_record_`` (:class:`EnergyFitRecord`) for
+        :meth:`covariance` and :meth:`bootstrap`.
 
         Parameters
         ----------
-        x_obs : array_like
-            Observed x data.
-        y_obs : array_like
-            Observed y data.
+        x_obs, y_obs : array_like
+            Observed ``(x, y)`` data.
         params_0 : array_like
-            Initial parameters.
-        N : int, optional
-            Number of synthetic samples in each of the ``n_seeds`` fixed
-            designs. Default is 1000.
-        lr : float, optional
-            Learning rate of the default adam optimizer. Default is 1e-2.
-        n_step : int, optional
-            Maximum number of optimization steps. Default is 10000.
-        atol : float, optional
-            Absolute tolerance of the convergence check on the parameters.
-            Default is 1e-4.
-        rtol : float, optional
-            Relative tolerance of the convergence check on the parameters.
-            Default is 1e-4.
-        check_per_step : int, optional
-            The convergence check runs every this many steps. Default is 100.
-        n_seeds : int, optional
-            Number of independent synthetic designs (each drawn from
-            ``seed``) whose energy losses are averaged. The simulation part
-            of the estimator variance scales as ``1 / (n_seeds * N)`` and the
-            cost per step as ``n_seeds``; the data part scales as ``1 / M``.
-            Default is 1.
+            Initial parameters (must satisfy ``lower_bounds`` if declared).
+        N : int, default=1000
+            Synthetic sample size per fixed design.
+        lr : float, default=1e-2
+            Learning rate for the default ``optax.adam(lr)`` optimizer.
+        n_step : int, default=10000
+            Maximum optimization steps.
+        atol, rtol : float, default=1e-4
+            Absolute and relative parameter convergence tolerances.
+        check_per_step : int, default=100
+            Steps between convergence checks and loss history entries.
+        n_seeds : int, default=1
+            Independent synthetic designs (from ``self.seed``) whose losses are
+            averaged (simulation variance scales as ``1 / (n_seeds * N)``).
         optimizer : optax.GradientTransformation or None, optional
-            Optimizer to use instead of the default `optax.adam(lr)`.
-            Default is None.
-        verbose : bool, optional
-            If True, print the loss and parameters at every check.
-            Default is False.
+            Custom optax optimizer replacing ``optax.adam(lr)``.
+        verbose : bool, default=False
+            Print loss and parameters at each check.
         scale : array_like or None, optional
-            One positive multiplier per feature ``(x, y)``, shape ``(2,)``,
-            applied to both samples of the energy distance before the
-            distances (None: no scaling). Default is None. A common factor
-            scales the loss and its gradient alike and leaves the estimate
-            and the covariance unchanged; different multipliers change which
-            feature's misfit the loss weights, so they define a different
-            estimator: :meth:`covariance` and :meth:`bootstrap` do not reuse
-            the fit's scale unless asked to (``last_fit=True``). A numeric
-            vector only: the ``"unit_variance"`` preset of the tests is
-            refused here (the synthetic sample moves with the parameters, so
-            a pooled-sample scale would make the metric depend on them).
-        x_range : array_like or None, optional
-            Range of error-free x values to consider. If None, an internal default is used.
-        x_err_range : array_like or None, optional
-            Range of x observational errors. If None, an internal default is used.
-        y_range : array_like or None, optional
-            Range of error-free y values to consider; it also bounds the
-            synthetic y generated from the model. If None, an internal default is used.
-        y_err_range : array_like or None, optional
-            Range of y observational errors. If None, an internal default is used.
+            Positive per-feature multipliers ``(2,)`` applied before distances
+            (numeric vector only; ``'unit_variance'`` is refused).
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float) or None, optional
+            Latent/error bounds for synthetic generation (None uses the flows'
+            bounds). ``y_range`` also clips generated ``y``.
 
         Returns
         -------
         params : ndarray
             Fitted parameters.
         loss_history : ndarray
-            The averaged loss recorded at every convergence check.
-
-        Attributes
-        ----------
-        fit_record_ : EnergyFitRecord
-            What this fit did — a digest of the data, the estimate, the
-            design (``N``, ``n_seeds``, ``scale``, the resolved ranges), the
-            optimizer and its settings — which :meth:`covariance` and
-            :meth:`bootstrap` check their arguments against (``check``) or
-            reuse (``last_fit=True``).
+            Averaged energy loss at each convergence check.
 
         Raises
         ------
         ValueError
-            A parameter with a lower bound (``lower_bounds``) starts below
-            it.
+            If any bounded parameter in ``params_0`` starts below
+            ``lower_bounds``, or ``n_seeds < 1``.
         """
         ranges = self._resolved_ranges(x_range, x_err_range, y_range, y_err_range)
         params, loss_history = self._fit(
@@ -442,99 +387,47 @@ class RegressorEnergyGrad(RegressorBase):
     ) -> SandwichCovariance:
         """Two-sample sandwich covariance of the fitted parameters.
 
-        ``cov = H^-1 (S_data / M + S_sim / N) H^-1`` with ``H`` the Hessian of
-        the (averaged) energy loss at ``params``, ``S_data`` the covariance of
-        the per-point scores of the loss gradient over the ``M`` observed
-        points, and ``S_sim`` the same over the ``N`` synthetic points of a
-        design (the Hoeffding projection of the gradient, so the two parts are
-        the data-side and the simulation-side noise of the estimate). The
-        estimate's variance is the sum of a data part scaling as ``1 / M`` and
-        a simulation part scaling as ``1 / (n_seeds * N)``; the two are
-        returned separately, so the sandwich of the estimator averaging
-        another number of designs follows from one evaluation:
-        :meth:`SandwichCovariance.at_n_seeds` keeps the data part and scales
-        the simulation part by ``n_seeds / n_seeds_new``, which gives the
-        uncertainty of a fit at any ``n_seeds`` before that fit is paid for,
-        carrying the design noise of this one evaluation's Hessian and scores.
-        ``covariance(n_seeds=K)`` evaluates on ``K`` designs instead and
-        averages that noise; it is the sandwich of a ``n_seeds=K`` fit when
-        evaluated at that fit's estimate (``last_fit=True`` after it), and a
-        what-if at another estimate when the fit was on another ``n_seeds``
-        (``check`` reports the difference). Evaluated at ``params`` — pass the
-        estimate itself, never the truth: along a nearly flat direction of the
-        loss the curvature away from the realized minimum is systematically
-        smaller and the estimate blows up.
-
-        The sandwich is the covariance of the estimator the last ``fit``
-        defined only when it is evaluated on that fit's data, at its
-        estimate, and on its design (``N``, ``n_seeds``, ``scale``, the
-        ranges). ``last_fit=True`` takes all of that from the fit
-        (``fit_record_``) and needs nothing but the data to compare against;
-        otherwise the arguments are the caller's and ``check`` compares them
-        with the fit's: ``'warn'`` (default) lists every difference in a
-        UserWarning, ``'raise'`` raises, ``'skip'`` compares nothing (for a
-        deliberate evaluation elsewhere, e.g. at the truth).
+        Computes ``H^-1 (S_data / M + S_sim / (n_seeds * N)) H^-1`` on the
+        fitting design drawn from ``self.seed``. Evaluate at the fit's own
+        estimate (pass ``last_fit=True`` to reuse ``fit_record_``), and call
+        :meth:`SandwichCovariance.at_n_seeds` to rescale to another ``n_seeds``
+        without refitting. See ``docs/energy_usage.md`` and
+        ``docs/energy_theory.md`` §6 for derivations and caveats.
 
         Parameters
         ----------
         x_obs, y_obs : array_like
-            The observed data; with ``last_fit=True`` they must be the fitted
-            sample (compared by digest), since the sandwich is that sample's.
-        params : array_like or None
-            The fitted parameters; None (the default) with ``last_fit=True``
-            is the fit's estimate, and is an error otherwise.
-        N : int, optional
-            Number of synthetic points per design. Default is 1000.
-        n_seeds : int, optional
-            Number of synthetic designs averaged, as in :meth:`fit`: the
-            design of the fit whose sandwich is wanted. Default is 1. The
-            result's :meth:`~SandwichCovariance.at_n_seeds` rescales one
-            evaluation to another number instead of rebuilding the designs.
+            Observed ``(x, y)`` data.
+        params : array_like or None, optional
+            Fitted parameters; omit only with ``last_fit=True``.
+        N : int, default=1000
+            Synthetic sample size per design.
+        n_seeds : int, default=1
+            Number of synthetic designs averaged, as in :meth:`fit`.
         scale : array_like or None, optional
-            The per-feature multiplier of the loss, as in :meth:`fit``;
-            None (the default) is no scaling. Not reused from the fit: the
-            sandwich is the covariance of the estimator the fit defined, and a
-            different scale defines a different estimator.
-        x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
+            Per-feature loss multipliers ``(2,)`` (not reused from ``fit``
+            unless ``last_fit=True``).
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float) or None, optional
             As in :meth:`fit`.
-        last_fit : bool, optional
-            Take ``params``, ``N``, ``n_seeds``, ``scale``, and the ranges
-            from the last :meth:`fit` on this regressor; the design arguments
-            must then be left at their defaults. Default is False.
-        check : {'warn', 'raise', 'skip'}, optional
-            What to do when the data digest or the design arguments differ
-            from the last fit's (nothing to compare before any fit). Default
-            is 'warn'.
+        last_fit : bool, default=False
+            Reuse ``params`` and the design from ``self.fit_record_`` (other
+            design arguments must stay at their defaults).
+        check : {'warn', 'raise', 'skip'}, default='warn'
+            How to report mismatches against ``self.fit_record_`` when
+            ``last_fit=False``.
 
         Returns
         -------
         SandwichCovariance
-            ``cov`` (the covariance matrix), ``data`` and ``simulation`` (its
-            two parts), ``std`` (the standard errors), and ``n_seeds`` (the
-            designs evaluated on); ``.at_n_seeds(K)`` gives the sandwich of a
-            fit averaging ``K`` designs.
+            ``cov``, ``data``, ``simulation``, ``std``, and ``n_seeds`` (with
+            ``.at_n_seeds(K)``).
 
         Raises
         ------
         ValueError
-            ``n_seeds < 1``; ``params`` missing without ``last_fit=True``;
-            ``last_fit=True`` before any fit or with a design argument given;
-            an unknown ``check``; a mismatch under ``check='raise'``.
-
-        Warns
-        -----
-        UserWarning
-            Under ``check='warn'``, when the data or a design argument differ
-            from the last fit's.
-
-        Notes
-        -----
-        The synthetic design comes from the regressor's ``seed``, which
-        :meth:`fit` drew from too (the estimate is the realized minimum of
-        that design's loss, and one design-sd away from a design's own minimum
-        its curvature along the flat directions is systematically too small —
-        the sandwich then overestimates the variance by a median factor of
-        about 12 on the example mock).
+            If ``n_seeds < 1``, ``params`` is missing without ``last_fit``,
+            ``last_fit=True`` has no prior fit or explicit design args,
+            ``check`` is invalid, or a mismatch occurs under ``check='raise'``.
         """
         if n_seeds < 1:
             raise ValueError(f"n_seeds must be at least 1, not {n_seeds}")
@@ -638,118 +531,57 @@ class RegressorEnergyGrad(RegressorBase):
         last_fit: bool = False,
         check: str = "warn",
     ) -> BootstrapResult:
-        """Bootstrap the fitted parameters, refitting ``B`` times.
+        """Bootstrap the fitted parameters across ``B`` refits.
 
-        Every replicate refits from ``params`` with a fresh synthetic side
-        (its own child seed: flow draws, scatter, observation noise), so the
-        replicate spread carries the simulation part of the estimator's
-        variance as well as its data part — an interval from refits that
-        keep one synthetic sample is an interval for that sample's minimizer,
-        not for the truth. The data of each replicate come from ``method``:
-        ``'pairs'`` resamples the ``M`` observed ``(x, y)`` pairs with
-        replacement (no model assumption; about 63% of the points of a
-        replicate are distinct); ``'parametric'`` draws a new dataset of
-        ``M`` pairs from the fitted model (:meth:`sample` at ``params``;
-        assumes the model and the flows describe the population). The
-        interval is the normal approximation ``params +/- z_(1 - alpha/2) *
-        std`` around the estimate. The replicates are returned for other
-        interval constructions, with one caveat: a ``'pairs'`` replicate
-        distribution is centred on the dataset's pseudo-truth — the estimate
-        minus the simulation offset of the point fit's own synthetic design,
-        a shift of about one simulation standard error — so a percentile
-        interval read off the replicates directly is shifted by that amount;
-        recentre them first (add ``params - mean``).
-        ``'parametric'`` replicates are centred on ``params`` by construction.
-
-        For ``'pairs'`` the replicate mean is the design-averaged estimate:
-        every replicate drew a fresh design, so the mean averages the
-        ``B * n_seeds`` designs of the refits (each on a resampled dataset),
-        and it is returned as ``mean`` with its standard error against the
-        truth as ``mean_std`` — the sandwich's data part (:meth:`covariance`
-        on the same design, computed here, one loss evaluation) and the
-        replicate std over ``sqrt(B)`` in quadrature, the latter the
-        resampled datasets' scatter. The single-design estimate sits about one
-        simulation standard error from this average, a property of its design,
-        so report ``mean`` when the simulation part dominates the sandwich
-        (`SandwichCovariance.simulation` against `.data`). ``'parametric'``
-        replicates are centred on the single-design estimate and do not
-        average the design away: ``mean`` and ``mean_std`` are None.
-
-        The interval is one for the estimator the last ``fit`` defined only
-        when every refit is that estimator: the same data, the same ``params``
-        to start from, the same design (``N``, ``n_seeds``, ``scale``, the
-        ranges) and the same optimizer with its settings. ``last_fit=True``
-        takes all of that from the fit (``fit_record_``); otherwise the
-        arguments are the caller's and ``check`` compares them with the fit's
-        (``'warn'``, ``'raise'``, or ``'skip'``, as in :meth:`covariance`).
+        Each replicate draws a fresh synthetic design (carrying both data and
+        simulation variance) on resampled pairs (``method='pairs'``) or data
+        drawn from the fitted model (``method='parametric'``). Returns normal
+        intervals around ``params``; for ``'pairs'``, also returns the
+        design-averaged replicate ``mean`` and ``mean_std`` (recenter
+        replicates before reading percentile intervals). See
+        ``docs/energy_usage.md`` and ``docs/energy_theory.md`` §7.
 
         Parameters
         ----------
         x_obs, y_obs : array_like
-            The observed data; with ``last_fit=True`` they must be the fitted
-            sample (compared by digest).
-        params : array_like or None
-            The fitted parameters; every refit starts here. None (the
-            default) with ``last_fit=True`` is the fit's estimate, and is an
-            error otherwise.
-        B : int, optional
-            Number of bootstrap replicates. Default is 100.
-        method : {'pairs', 'parametric'}, optional
-            How the replicate datasets are drawn. Default is 'pairs'.
+            Observed ``(x, y)`` data.
+        params : array_like or None, optional
+            Fitted parameters (starting point of each refit); omit only with
+            ``last_fit=True``.
+        B : int, default=100
+            Number of bootstrap replicates (at least 2).
+        method : {'pairs', 'parametric'}, default='pairs'
+            Resampling scheme for replicate datasets.
         N, n_seeds, lr, n_step, atol, rtol, check_per_step, optimizer : optional
-            The :meth:`fit` settings of every refit (same defaults).
-            ``n_seeds=K`` refits on ``K`` designs per replicate — ``B * K``
-            fits — and the replicate ``std`` is then the ``K``-design
-            estimator's spread, the sandwich's ``data + simulation / K``; the
-            std at another ``n_seeds`` has no cheaper route from a ``K = 1``
-            bootstrap, whose replicate spread carries the whole simulation
-            part — only the replicate mean averages the designs (``mean``).
-        alpha : float, optional
-            Two-sided level of the interval. Default is 0.05.
-        verbose : bool, optional
-            Passed to the refits. Default is False.
+            Refit settings matching :meth:`fit` (same defaults).
+        alpha : float, default=0.05
+            Two-sided significance level for ``ci_lower``/``ci_upper``.
+        verbose : bool, default=False
+            Passed to each refit.
         scale : array_like or None, optional
-            The per-feature multiplier of every refit's loss, as in
-            :meth:`fit`; None (the default) is no scaling. Not reused from
-            the fit: the replicates refit the estimator their scale defines.
-        x_range, x_err_range, y_range, y_err_range : tuple of (float, float), optional
+            Per-feature loss multipliers ``(2,)`` (not reused from ``fit``
+            unless ``last_fit=True``).
+        x_range, x_err_range, y_range, y_err_range : tuple of (float, float) or None, optional
             As in :meth:`fit`.
-        last_fit : bool, optional
-            Take ``params``, the design, and the optimizer settings from the
-            last :meth:`fit` on this regressor; these arguments must then be
-            left at their defaults. Default is False.
-        check : {'warn', 'raise', 'skip'}, optional
-            What to do when the data digest or one of these settings differs
-            from the last fit's (nothing to compare before any fit). Default
-            is 'warn'.
+        last_fit : bool, default=False
+            Reuse ``params``, design, and optimizer settings from
+            ``self.fit_record_``.
+        check : {'warn', 'raise', 'skip'}, default='warn'
+            How to report mismatches against ``self.fit_record_`` when
+            ``last_fit=False``.
 
         Returns
         -------
         BootstrapResult
-            ``params`` ``(B, p)``: the refitted parameters; ``std`` ``(p,)``:
-            their standard deviation; ``ci_lower``/``ci_upper`` ``(p,)``: the
-            normal interval around ``params``; ``n_unique`` ``(B,)``: the
-            number of distinct data points of each replicate; ``mean`` and
-            ``mean_std`` ``(p,)``: for ``'pairs'``, the design-averaged
-            estimate (the replicate mean) and its standard error against the
-            truth — the sandwich's data part and ``std / sqrt(B)`` in
-            quadrature — None for ``'parametric'``. The replicates derive from
-            a child of the regressor's ``seed``, so the same regressor repeats
-            them.
+            Replicates ``params``, ``std``, ``ci_lower``/``ci_upper``,
+            ``method``, ``n_unique``, and (for ``'pairs'``) ``mean``/``mean_std``.
 
         Raises
         ------
         ValueError
-            Unknown ``method``, ``B < 2``, ``alpha`` out of (0, 1), ``params``
-            missing without ``last_fit=True``, ``last_fit=True`` before any
-            fit or with a design argument given, an unknown ``check``, a
-            mismatch under ``check='raise'``.
-
-        Warns
-        -----
-        UserWarning
-            Under ``check='warn'``, when the data or a fit setting differs
-            from the last fit's.
+            If ``method`` is unknown, ``B < 2``, ``alpha`` is outside
+            ``(0, 1)``, ``params``/``last_fit`` usage is invalid, ``check`` is
+            invalid, or a mismatch occurs under ``check='raise'``.
         """
         if method not in ("pairs", "parametric"):
             raise ValueError(f"method must be 'pairs' or 'parametric', not {method!r}")

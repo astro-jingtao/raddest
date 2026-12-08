@@ -196,27 +196,10 @@ class RegressorML(RegressorBase):
         """Covariance from the negative inverse Hessian of the log-likelihood,
         scaled per sample, on an integration design.
 
-        The design is the regressor's seed (the one ``fit`` built its design
-        from) and the keyword arguments of ``get_ext_data`` (``n``, the
-        ranges, ``int_method``, the batch sizes), so by default the covariance
-        of a fit is evaluated on that fit's design. ``last_fit=True`` takes
-        ``params`` and the whole design from the last :meth:`fit`
-        (``fit_record_``); otherwise ``check`` compares what was given with
-        the fit's — ``'warn'`` (default) lists every difference in a
-        UserWarning, ``'raise'`` raises, ``'skip'`` compares nothing.
-
-        Raises
-        ------
-        ValueError
-            ``params`` missing without ``last_fit=True``; ``last_fit=True``
-            before any fit or with ``params`` or a design keyword given; an
-            unknown ``check``; a mismatch under ``check='raise'``.
-
-        Warns
-        -----
-        UserWarning
-            Under ``check='warn'``, when the data, ``params``, or a design
-            keyword differ from the last fit's.
+        Uses ``self.seed`` and any ``get_ext_data`` keyword overrides, or
+        reuses ``self.fit_record_`` when ``last_fit=True`` (other arguments
+        must then stay at defaults). When ``last_fit=False``, ``check``
+        (``'warn'``, ``'raise'``, ``'skip'``) compares against ``fit_record_``.
         """
         _check_mode(check)
         if last_fit:
@@ -345,10 +328,10 @@ class RegressorML(RegressorBase):
         seed: int | np.random.Generator | None = None,
         **kwargs: ArrayLike,
     ) -> tuple[np.ndarray, jax.Array]:
-        """Sobol-QMC posterior point set over [l_bounds, u_bounds] with
-        importance weights exp(log_posterior - max). ``seed`` fixes the Sobol
-        scramble and, through a child, the integration design of the posterior
-        evaluation; None (the default) uses the regressor's seed."""
+        """Sobol-QMC posterior point set over ``[l_bounds, u_bounds]`` with
+        importance weights ``exp(log_posterior - max)``. ``seed`` (None uses
+        ``self.seed``) fixes the integration design directly and the Sobol
+        scramble through a child seed."""
 
         if len(l_bounds) != len(u_bounds):
             raise ValueError("l_bounds and u_bounds should have the same length.")
