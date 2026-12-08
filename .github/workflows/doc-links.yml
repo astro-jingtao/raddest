@@ -1,0 +1,106 @@
+name: Check Docstring Links
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-doc-links:
+    name: check GitHub doc links in docstrings
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify live GitHub doc URLs and anchors
+        run: |
+          python - <<'PY'
+          import ast
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          URL_RE = re.compile(
+              r"https://github\.com/astro-jingtao/raddest/blob/main/([^\s)`]+)"
+          )
+          HEADING_RE = re.compile(r"^#{1,6}\s+(.*)$")
+
+          def github_slug(heading: str) -> str:
+              slug = heading.strip().lower()
+              slug = re.sub(r"[^\w\s-]", "", slug)
+              return slug.replace(" ", "-")
+
+          def extract_anchors(md_text: str) -> set[str]:
+              anchors: set[str] = set()
+              counts: dict[str, int] = {}
+              for line in md_text.splitlines():
+                  m = HEADING_RE.match(line)
+                  if not m:
+                      continue
+                  base = github_slug(m.group(1))
+                  n = counts.get(base, 0)
+                  counts[base] = n + 1
+                  anchors.add(base if n == 0 else f"{base}-{n}")
+              return anchors
+
+          targets: dict[str, set[str]] = {}
+          for py_file in sorted(Path("raddest").rglob("*.py")):
+              tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+              for node in ast.walk(tree):
+                  if not isinstance(
+                      node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+                  ):
+                      continue
+                  doc = ast.get_docstring(node, clean=False)
+                  if not doc:
+                      continue
+                  for m in URL_RE.finditer(doc):
+                      rel_path, _, anchor = m.group(1).rstrip(".,;:").partition("#")
+                      targets.setdefault(rel_path, set())
+                      if anchor:
+                          targets[rel_path].add(anchor)
+
+          if not targets:
+              print("No GitHub doc links found in raddest/ docstrings.", file=sys.stderr)
+              sys.exit(1)
+
+          failures: list[str] = []
+          for rel_path, anchors in sorted(targets.items()):
+              blob_url = f"https://github.com/astro-jingtao/raddest/blob/main/{rel_path}"
+              raw_url = f"https://raw.githubusercontent.com/astro-jingtao/raddest/main/{rel_path}"
+              try:
+                  with urllib.request.urlopen(blob_url, timeout=20) as resp:
+                      if resp.status != 200:
+                          failures.append(f"{blob_url}: HTTP {resp.status}")
+                          continue
+              except urllib.error.URLError as exc:
+                  failures.append(f"{blob_url}: {exc}")
+                  continue
+
+              if anchors:
+                  try:
+                      with urllib.request.urlopen(raw_url, timeout=20) as resp:
+                          md_text = resp.read().decode("utf-8")
+                  except urllib.error.URLError as exc:
+                      failures.append(f"{raw_url}: {exc}")
+                      continue
+                  live_anchors = extract_anchors(md_text)
+                  for anchor in sorted(anchors):
+                      if anchor not in live_anchors:
+                          failures.append(f"{blob_url}#{anchor}: anchor not found on main")
+
+          if failures:
+              print("\n".join(failures), file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {len(targets)} GitHub doc files and all docstring anchors on main.")
+          PY
