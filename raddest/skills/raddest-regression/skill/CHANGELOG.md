@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Method guide §1: removed the overstatement "which more training does not cure" from the overfitting guidance.
 - Method guide §3–§5: `fit` and `confidence_set` take a unified `box` for both `method='grid'` (`n_grid_init`/`n_grid`/`n_grid_refine`) and `method='qmc'` (`n_points_init`/`n_points`/`n_points_refine`), with `check='raise'|'warn'|'skip'` for cross-method counts.
 - SKILL.md: `RegressorGrid` is renamed to `RegressorSearch` (and "grid regressor" / "KS grid" / "Energy grid" to "search").
 - SKILL.md step 5 and method guide §1 / §6: the goodness-of-fit reading rule is stated once — a small `energy_test` p-value is a misfit when `overfit` is False and overfitting when it is True, and a good flow is neither; the sentences that read a small p-value as a misfit, or set the flag apart as "not a verdict", are removed.
