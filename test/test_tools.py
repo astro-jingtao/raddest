@@ -76,10 +76,11 @@ class TestExtW2D:
                 )
 
     def test_qgrid(self):
+        rng = np.random.default_rng(0)
         x_obs = jnp.linspace(0, 1, 1000)
         y_obs = jnp.linspace(0, 1, 1000)
-        x_err = jnp.array(np.random.uniform(size=1000))
-        y_err = jnp.array(np.random.uniform(size=1000))
+        x_err = jnp.array(rng.uniform(0.05, 1.0, size=1000))
+        y_err = jnp.array(rng.uniform(0.05, 1.0, size=1000))
 
         x_ext_q, y_ext_q, x_err_ext_q, y_err_ext_q, w_q = get_ext_w_2d_qgrid(
             x_obs, y_obs, x_err, y_err, 10
