@@ -74,8 +74,11 @@ class RegressorEnergyGrad(RegressorBase):
     uncertainty. All randomness derives from the constructor ``seed``
     (:class:`RegressorBase`). Subclasses may declare ``lower_bounds`` (per
     parameter, None for unbounded) to project iterates onto feasible bounds;
-    :meth:`covariance` assumes an interior optimum. See ``docs/energy_usage.md``
-    and ``docs/energy_theory.md`` for details.
+    :meth:`covariance` assumes an interior optimum. See
+    https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md#gradient-descent-on-the-energy-distance
+    and
+    https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md#6-the-estimator-and-its-covariance
+    for details.
     """
 
     lower_bounds: tuple[float | None, ...] | None = None
@@ -391,8 +394,11 @@ class RegressorEnergyGrad(RegressorBase):
         fitting design drawn from ``self.seed``. Evaluate at the fit's own
         estimate (pass ``last_fit=True`` to reuse ``fit_record_``), and call
         :meth:`SandwichCovariance.at_n_seeds` to rescale to another ``n_seeds``
-        without refitting. See ``docs/energy_usage.md`` and
-        ``docs/energy_theory.md`` §6 for derivations and caveats.
+        without refitting. See
+        https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md#uncertainty-of-a-gradient-fit-three-methods
+        and
+        https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md#6-the-estimator-and-its-covariance
+        for details.
 
         Parameters
         ----------
@@ -539,7 +545,10 @@ class RegressorEnergyGrad(RegressorBase):
         intervals around ``params``; for ``'pairs'``, also returns the
         design-averaged replicate ``mean`` and ``mean_std`` (recenter
         replicates before reading percentile intervals). See
-        ``docs/energy_usage.md`` and ``docs/energy_theory.md`` §7.
+        https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md#uncertainty-of-a-gradient-fit-three-methods
+        and
+        https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md#7-the-bootstrap
+        for details.
 
         Parameters
         ----------

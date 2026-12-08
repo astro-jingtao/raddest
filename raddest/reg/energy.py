@@ -15,8 +15,10 @@ across four entry points:
 
 Jax paths compute in float32 by default (float64 when jax's x64 mode is
 enabled with float64 inputs, except :func:`construct_energy_compare_jax`,
-which stays float32). See ``docs/energy_theory.md`` and
-``docs/energy_usage.md`` for details.
+which stays float32). See
+https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md and
+https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md for
+details.
 """
 
 from __future__ import annotations
@@ -548,7 +550,9 @@ def energy_null(
     chosen spectral ``law``: ``'rank_one'`` (O(n^2) ``chi2_1`` bound),
     ``'three_moment'`` (O(n^3) skewness-matched ``chi2_d``), or ``'quadratic'``
     (Imhof inversion over all eigenvalues; falls back to three-moment past the
-    work cap with ``quadratic_exact=False``). See ``docs/energy_theory.md`` §5.
+    work cap with ``quadratic_exact=False``). See
+    https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md#5-the-permutation-null
+    for details.
 
     Parameters
     ----------
@@ -720,7 +724,10 @@ def energy_test(
     hits at level ``alpha``. Passing ``chunk_size`` and ``chunk_iter``
     estimates each distance on random sub-samples (cost
     ``O(chunk_size^2 * chunk_iter)``) while keeping the test exact. See
-    ``docs/energy_usage.md`` and ``docs/energy_theory.md``.
+    https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md#goodness-of-fit-energy_test
+    and
+    https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md#4-the-two-sample-permutation-test
+    for details.
 
     Parameters
     ----------
@@ -1653,7 +1660,8 @@ class SandwichCovariance(NamedTuple):
         """Rescale this sandwich to an estimator averaging ``n_seeds`` designs.
 
         Keeps ``data`` unchanged and scales ``simulation`` by
-        ``self.n_seeds / n_seeds`` (see ``docs/energy_theory.md`` §6).
+        ``self.n_seeds / n_seeds`` (see
+        https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md#6-the-estimator-and-its-covariance).
 
         Parameters
         ----------

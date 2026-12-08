@@ -141,7 +141,9 @@ def grid_search(
     in-process (used by the jax backend) and ``num_process``/``seed`` are
     ignored. Otherwise joblib workers call ``func(*args)`` (or
     ``func(*args, seed=s)`` with one child seed per point when ``seed`` is
-    set). See ``docs/ks_usage.md`` for joblib threading notes.
+    set). See
+    https://github.com/astro-jingtao/raddest/blob/main/docs/ks_usage.md#the-two-backends
+    for details.
     """
     grid = _as_grid(grid)
     iargs = list(itertools.product(*grid))

@@ -381,7 +381,8 @@ class RegressorBase:
             ranking only; uncalibrated on a regression plane). An ``int``
             computes the exact permutation p-value via
             :func:`raddest.reg.constructor.ks2d2s_permutation` (use e.g. 200
-            for a goodness-of-fit verdict; see ``docs/ks_usage.md``).
+            for a goodness-of-fit verdict; see
+            https://github.com/astro-jingtao/raddest/blob/main/docs/ks_usage.md#ks_test).
         x_range, x_err_range, y_range, y_err_range : tuple of (float, float) or None, optional
             Bounds passed to :meth:`sample`.
         seed : int, numpy.random.Generator, or None, optional
@@ -463,7 +464,9 @@ class RegressorBase:
 
         Two-tailed by default: a small p-value signals misfit when ``overfit``
         is False and overfitting when ``overfit`` is True (search fitters'
-        weights stay one-tailed). See ``docs/energy_usage.md`` for details.
+        weights stay one-tailed). See
+        https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md#goodness-of-fit-energy_test
+        for details.
 
         Parameters
         ----------

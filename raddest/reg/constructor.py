@@ -399,8 +399,9 @@ def ks2d2s_permutation(
 
     Uses ``rng`` when given (fresh default RNG otherwise) and compares exact
     integer numerators over ``2 * n1 * n2`` so ties are preserved. Unlike
-    ``ks2d2s``'s analytic approximation (uncalibrated on a regression plane;
-    see ``docs/ks_usage.md``), the permutation p-value is exact under the null.
+    ``ks2d2s``'s analytic approximation (uncalibrated on a regression plane; see
+    https://github.com/astro-jingtao/raddest/blob/main/docs/ks_usage.md#the-weight-a-ranking-not-a-test),
+    the permutation p-value is exact under the null.
     See :func:`ks2d2s_permutation_jax` for the batched jax equivalent.
     """
     x1, y1, x2, y2 = (np.asarray(a) for a in (x1, y1, x2, y2))

@@ -236,7 +236,9 @@ class FlowVI:
 
         Runs an optional shrinkage pre-training stage followed by full
         optimization, storing the result in ``self.flow``, ``self.loss``, and
-        ``self.fitted = True``. See ``docs/usage.md`` for training guidance.
+        ``self.fitted = True``. See
+        https://github.com/astro-jingtao/raddest/blob/main/docs/usage.md#the-flows
+        for details.
 
         Parameters
         ----------

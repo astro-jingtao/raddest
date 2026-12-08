@@ -219,7 +219,10 @@ class RegressorSearch(RegressorBase):
         bound two-sample statistic's p-value, and zooms in until settled
         (``early_stop``) or ``max_i`` rounds, with an optional final
         refinement round. Randomness derives from the constructor ``seed``.
-        See ``docs/ks_usage.md`` and ``docs/energy_usage.md`` for details.
+        See https://github.com/astro-jingtao/raddest/blob/main/docs/ks_usage.md
+        and
+        https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md#search-weighted-by-energy-test-p-values
+        for details.
 
         Parameters
         ----------
@@ -367,7 +370,9 @@ class RegressorKS(RegressorSearch):
 
     :meth:`fit` ranks parameter points with ``ndtest.ksnd.ks2d2s``'s analytic
     p-value; :meth:`confidence_set` inverts the exact permutation p-value of
-    the same statistic. See ``docs/ks_usage.md`` for details.
+    the same statistic. See
+    https://github.com/astro-jingtao/raddest/blob/main/docs/ks_usage.md
+    for details.
 
     Parameters
     ----------
@@ -457,7 +462,9 @@ class RegressorKS(RegressorSearch):
         grid or QMC set and returns ``{theta : p(theta) > alpha}`` (not
         ``ndtest``'s uncalibrated analytic p-value). The ``lower``/``upper``
         projections are marginal intervals of the joint set; widen any axis
-        marked ``censored``. See ``docs/test_inversion.md`` for properties.
+        marked ``censored``. See
+        https://github.com/astro-jingtao/raddest/blob/main/docs/test_inversion.md
+        for details.
 
         Parameters
         ----------
@@ -535,8 +542,11 @@ class RegressorEnergyPT(RegressorSearch):
     """Search regressor weighting the zoom-in by energy-test p-values.
 
     Uses the same zoom-in machinery as :class:`RegressorKS` with the two-sample
-    energy distance instead of 2D KS. See ``docs/energy_usage.md`` and
-    ``docs/energy_theory.md`` for weight laws, scaling, and memory trade-offs.
+    energy distance instead of 2D KS. See
+    https://github.com/astro-jingtao/raddest/blob/main/docs/energy_usage.md#search-weighted-by-energy-test-p-values
+    and
+    https://github.com/astro-jingtao/raddest/blob/main/docs/energy_theory.md#5-the-permutation-null
+    for details.
 
     Parameters
     ----------
@@ -670,8 +680,9 @@ class RegressorEnergyPT(RegressorSearch):
         ``weight='permutation'`` at construction) at every point of the grid or
         QMC set and returns ``{theta : p(theta) > alpha}``. The
         ``lower``/``upper`` projections are marginal intervals of the joint
-        set; widen any axis marked ``censored``. See ``docs/test_inversion.md``
-        for properties.
+        set; widen any axis marked ``censored``. See
+        https://github.com/astro-jingtao/raddest/blob/main/docs/test_inversion.md
+        for details.
 
         Parameters
         ----------

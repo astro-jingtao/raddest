@@ -258,7 +258,9 @@ def check_obs_err(
     the variance condition ``Var(x_obs | x_err) >= E[x_err^2 | x_err]`` across
     equal-count ``x_err`` bins using one-sided chi-square tests under the
     conservative null ``Var(x | bin) = 0`` (flagging bins at ``alpha / n_bins``
-    and the global sum at ``alpha``). See ``docs/usage.md``.
+    and the global sum at ``alpha``). See
+    https://github.com/astro-jingtao/raddest/blob/main/docs/usage.md#the-flows
+    for details.
 
     Parameters
     ----------
