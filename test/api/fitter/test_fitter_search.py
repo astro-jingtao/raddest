@@ -558,6 +558,9 @@ class TestEnergyPTConfidenceSet:
             x_obs, y_obs, BOX, method="qmc", n_points=2048, **kw
         )
         np.testing.assert_array_equal(cs.p, again.p)
+        # omitted n_points defaults to nearest power of 2 to 10**n_par (1024 for 3D)
+        cs_default = regressor_pt_jax.confidence_set(x_obs, y_obs, BOX, method="qmc", N=50)
+        assert cs_default.params.shape == (1024, 3)
         # a count that is not a power of two is rounded up, with a notice
         cs_1000 = regressor_pt_jax.confidence_set(
             x_obs, y_obs, BOX, method="qmc", n_points=1000, N=50
@@ -789,13 +792,13 @@ class TestSearchFitQmc:
         with pytest.raises(ValueError, match="method must be one of"):
             regressor_pt.fit(x_obs, y_obs, method="sobol", n_points=64, **kw)
 
-    def test_the_point_set_takes_a_box_and_needs_n_points(self, fitted_regressors):
-        regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
-        kw = {"box": self.BOX, "N": 50, "max_i": 0, "refine": False, "num_process": 2}
-        with pytest.raises(ValueError, match="method='qmc' needs n_points"):
-            regressor_pt.fit(x_obs, y_obs, method="qmc", **kw)
+    def test_the_point_set_uses_default_n_points_and_rejects_grid_counts(self, fitted_regressors):
+        regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
+        kw = {"box": self.BOX, "N": 50, "max_i": 0, "refine": False}
+        res_default = regressor_pt_jax.fit(x_obs, y_obs, method="qmc", **kw)[2]
+        assert res_default.shape == (1024, 5)
         with pytest.raises(ValueError, match="method='qmc' does not use n_grid"):
-            regressor_pt.fit(x_obs, y_obs, method="qmc", n_points=64, n_grid=3, **kw)
+            regressor_pt.fit(x_obs, y_obs, method="qmc", n_points=64, n_grid=3, num_process=2, **kw)
 
     def test_reproducible_under_the_regressor_seed(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
@@ -857,7 +860,8 @@ class TestSearchFitQmc:
         res = regressor_pt_jax.fit(
             x_obs, y_obs, box=self.BOX, method="qmc", n_points=100, N=100, max_i=2
         )[2]
-        assert res.shape == (128, 5)
+        # n_points=100 rounds to 128; omitted n_points_refine defaults to 2**3 * 128 = 1024
+        assert res.shape == (1024, 5)
         # the notice is printed once per fit, before the first round
         assert (
             capsys.readouterr().out.count("n_points=100 is not a power of 2, rounding to 128") == 1

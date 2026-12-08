@@ -422,10 +422,17 @@ class TestNormalizeSearch:
         assert n_init == [10, 10, 10]
         assert n == [10, 10, 10]
         assert n_refine == [20, 20, 20]
-        # n_grid_init falls back to n_grid when omitted
+        # n_grid_init falls back to n_grid and n_grid_refine defaults to 2 * n_grid
         _, _, n_init2, n2, n_refine2 = normalize_search("grid", n_par=3, n_grid=5)
         assert n_init2 == n2 == [5, 5, 5]
-        assert n_refine2 == [20, 20, 20]
+        assert n_refine2 == [10, 10, 10]
+        _, _, n_init3, n3, n_refine3 = normalize_search(
+            "grid", n_par=3, n_grid=[3, 4, 5], n_grid_refine=[7, 8, 9]
+        )
+        assert n_init3 == n3 == [3, 4, 5]
+        assert n_refine3 == [7, 8, 9]
+        _, _, _, _, n_refine4 = normalize_search("grid", n_par=3, n_grid=[3, 4, 5])
+        assert n_refine4 == [6, 8, 10]
         # single-point axis gives 0 cell width
         np.testing.assert_array_equal(cell_widths(np.array(BOX), [1, 3, 5]), [0.0, 1.0, 0.25])
         with pytest.raises(ValueError, match="expected one grid count per parameter"):
@@ -436,8 +443,19 @@ class TestNormalizeSearch:
             normalize_search("grid", n_par=3, n_grid=True)
 
     def test_qmc_defaults_and_custom_counts(self, capsys):
+        # default n_points is nearest power of 2 to 10**n_par;
+        # default n_points_refine is 2**n_par * n_points (= nearest power of 2 to 20**n_par)
+        expected = {
+            1: (8, 8, 16),
+            2: (128, 128, 512),
+            3: (1024, 1024, 8192),
+            4: (8192, 8192, 131072),
+        }
+        for n_par, want in expected.items():
+            _, _, n_init, n, n_refine = normalize_search("qmc", n_par=n_par)
+            assert (n_init, n, n_refine) == want
         _, _, n_init, n, n_refine = normalize_search("qmc", n_par=3, n_points=64)
-        assert (n_init, n, n_refine) == (64, 64, 64)
+        assert (n_init, n, n_refine) == (64, 64, 512)
         _, _, n_init2, n2, n_refine2 = normalize_search(
             "qmc", n_par=3, n_points_init=50, n_points=64, n_points_refine=100
         )
@@ -445,8 +463,6 @@ class TestNormalizeSearch:
         out = capsys.readouterr().out
         assert "n_points_init=50 is not a power of 2, rounding to 64" in out
         assert "n_points_refine=100 is not a power of 2, rounding to 128" in out
-        with pytest.raises(ValueError, match="method='qmc' needs n_points"):
-            normalize_search("qmc", n_par=3)
         with pytest.raises(ValueError, match="n_points must be at least 1"):
             normalize_search("qmc", n_par=3, n_points=0)
 
@@ -476,6 +492,8 @@ class TestNormalizeSearch:
         _, margin_qmc, n_qmc = normalize_single_search("qmc", n_par=3, n_points=64)
         assert n_qmc == 64
         np.testing.assert_allclose(margin_qmc(box, n_qmc), [(hi - lo) / 64 for lo, hi in BOX])
+        _, _, n_qmc_default = normalize_single_search("qmc", n_par=3)
+        assert n_qmc_default == 1024
 
     def test_zoom_in_search_takes_box_and_method_keyword_only(self, capsys):
         with pytest.raises(TypeError, match="method"):
@@ -499,17 +517,21 @@ class TestNormalizeSearch:
                 print_mean_std=lambda m, s: None,
                 batch_func=quad_batch,
             )
-        with pytest.raises(ValueError, match="method='qmc' needs n_points"):
-            zoom_in_search(
-                quad_compare,
-                BOX,
-                4,
-                parser,
-                gen_new_box_mean_std,
-                method="qmc",
-                print_mean_std=lambda m, s: None,
-                batch_func=quad_batch,
-            )
+        # method='qmc' without n_points uses the nearest power of 2 to 10**n_par
+        res_default = zoom_in_search(
+            quad_compare,
+            BOX,
+            4,
+            parser,
+            gen_new_box_mean_std,
+            method="qmc",
+            print_mean_std=lambda m, s: None,
+            batch_func=quad_batch,
+            max_i=0,
+            refine=False,
+            seed=0,
+        )
+        assert res_default.shape == (1024, 5)
         # every method takes a box, never grid axes
         with pytest.raises(ValueError, match=r"one \(low, high\) pair per parameter"):
             zoom_in_search(
@@ -534,7 +556,8 @@ class TestNormalizeSearch:
                 print_mean_std=lambda m, s: None,
                 batch_func=quad_batch,
             )
-        # a count that is not a power of two is rounded up once, before the loop
+        # a count that is not a power of two is rounded up once, before the loop;
+        # omitted n_points_refine defaults to 2**n_par * n_points (8 * 128 = 1024)
         res = zoom_in_search(
             quad_compare,
             BOX,
@@ -549,7 +572,7 @@ class TestNormalizeSearch:
             refine=True,
             seed=0,
         )
-        assert res.shape == (128, 5)
+        assert res.shape == (1024, 5)
         assert capsys.readouterr().out.count("rounding to 128") == 1
 
 

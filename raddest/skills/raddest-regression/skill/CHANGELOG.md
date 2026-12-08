@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Method guide §3: updated search count defaults — `n_grid_refine` defaults to `2 * n_grid`, `n_points` defaults to the power of two closest to `10 ** n_par`, and `n_points_refine` defaults to `2 ** n_par * n_points` (closest power of two to `20 ** n_par` at default `n_points`).
 - Method guide §1: removed the overstatement "which more training does not cure" from the overfitting guidance.
 - Method guide §3–§5: `fit` and `confidence_set` take a unified `box` for both `method='grid'` (`n_grid_init`/`n_grid`/`n_grid_refine`) and `method='qmc'` (`n_points_init`/`n_points`/`n_points_refine`), with `check='raise'|'warn'|'skip'` for cross-method counts.
 - SKILL.md: `RegressorGrid` is renamed to `RegressorSearch` (and "grid regressor" / "KS grid" / "Energy grid" to "search").

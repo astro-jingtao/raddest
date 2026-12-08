@@ -240,15 +240,16 @@ class RegressorSearch(RegressorBase):
 
         ``box`` is always one ``(low, high)`` pair per parameter regardless of
         ``method``. ``method`` names the search explicitly: ``'grid'`` (the
-        default) lays a cartesian grid on each round's box (``n_grid_init``
-        values per axis in round 0, defaulting to ``n_grid``; ``n_grid`` in
-        each zoom round, default 10; ``n_grid_refine`` in refinement, default
-        20), and ``'qmc'`` evaluates a scrambled Sobol point set of each
-        round's box (``n_points_init`` in round 0 and ``n_points_refine`` in
-        refinement, both defaulting to the required ``n_points``; each rounded
-        up to a power of two with a printed notice). Count arguments belonging
-        to the other method are checked under ``check`` (``'raise'`` by
-        default, ``'warn'``, or ``'skip'``).
+        default) lays a cartesian grid on each round's box (``n_grid`` default
+        10; ``n_grid_init`` defaults to ``n_grid``; ``n_grid_refine`` defaults
+        to ``2 * n_grid``), and ``'qmc'`` evaluates a scrambled Sobol point
+        set of each round's box (``n_points`` defaults to the power of two
+        closest to ``10 ** n_par``; ``n_points_init`` defaults to ``n_points``;
+        ``n_points_refine`` defaults to ``2 ** n_par * n_points``, equal to
+        the power of two closest to ``20 ** n_par`` when ``n_points`` is
+        omitted; explicit counts round up to a power of two with a notice).
+        Count arguments belonging to the other method are checked under
+        ``check`` (``'raise'`` by default, ``'warn'``, or ``'skip'``).
 
         The zoom-in stops early once the search has settled: for
         ``stop_patience`` consecutive rounds, the p-weighted center of every
@@ -288,16 +289,18 @@ class RegressorSearch(RegressorBase):
             one count, or one per parameter; None uses 10.
         n_grid_refine : int or list or None, optional
             ``method='grid'`` only: values per axis of the refinement round —
-            one count, or one per parameter; None uses 20.
+            one count, or one per parameter; None uses ``2 * n_grid``.
         n_points_init : int or None, optional
             ``method='qmc'`` only: points of the initial round, rounded up to
             a power of two; None uses ``n_points``.
         n_points : int or None, optional
-            ``method='qmc'`` only (required there): points of every zoom-in
-            round, rounded up to a power of two. Default is None.
+            ``method='qmc'`` only: points of every zoom-in round, rounded up
+            to a power of two; None uses the power of two closest to
+            ``10 ** n_par``.
         n_points_refine : int or None, optional
             ``method='qmc'`` only: points of the refinement round, rounded up
-            to a power of two; None uses ``n_points``.
+            to a power of two; None uses ``2 ** n_par * n_points`` (closest
+            power of two to ``20 ** n_par`` when ``n_points`` is None).
         check : {'raise', 'warn', 'skip'}, optional
             How to handle count arguments that belong to the other ``method``.
             Default is 'raise'.
@@ -601,8 +604,8 @@ class RegressorKS(RegressorSearch):
             ``method='grid'`` only: values per axis — one count, or one per
             parameter; None uses 10.
         n_points : int or None, optional
-            ``method='qmc'`` only (required there): the points of the set,
-            rounded up to a power of two. Default is None.
+            ``method='qmc'`` only: points of the set, rounded up to a power
+            of two; None uses the power of two closest to ``10 ** n_par``.
         check : {'raise', 'warn', 'skip'}, optional
             How to handle count arguments belonging to the other ``method``.
             Default is 'raise'.
@@ -640,9 +643,9 @@ class RegressorKS(RegressorSearch):
         Raises
         ------
         ValueError
-            ``alpha`` outside (0, 1); ``permutations < 1``; a ``method`` that
-            is neither, ``n_points`` with the grid or missing from the point
-            set.
+            ``alpha`` outside (0, 1); ``permutations < 1``; invalid ``method``,
+            ``box``, or ``check``; or mismatched count arguments under
+            ``check='raise'``.
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
@@ -905,8 +908,8 @@ class RegressorEnergyPT(RegressorSearch):
             ``method='grid'`` only: values per axis — one count, or one per
             parameter; None uses 10.
         n_points : int or None, optional
-            ``method='qmc'`` only (required there): the points of the set,
-            rounded up to a power of two. Default is None.
+            ``method='qmc'`` only: points of the set, rounded up to a power
+            of two; None uses the power of two closest to ``10 ** n_par``.
         check : {'raise', 'warn', 'skip'}, optional
             How to handle count arguments belonging to the other ``method``.
             Default is 'raise'.
@@ -938,9 +941,9 @@ class RegressorEnergyPT(RegressorSearch):
         Raises
         ------
         ValueError
-            ``alpha`` outside (0, 1); a closed-form ``weight``; a ``method``
-            that is neither, ``n_points`` with the grid or missing from the
-            point set.
+            ``alpha`` outside (0, 1); a closed-form ``weight``; invalid
+            ``method``, ``box``, or ``check``; or mismatched count arguments
+            under ``check='raise'``.
         """
         if not 0 < alpha < 1:
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")

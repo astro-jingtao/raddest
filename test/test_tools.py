@@ -26,6 +26,7 @@ from raddest.tools import (
     get_ext_w_qmc,
     get_p_flow,
     is_2power,
+    nearest_power_of_two,
     round_to_2power,
     transform_data,
 )
@@ -172,6 +173,24 @@ class TestSmallHelpers:
     def test_is_2power(self):
         assert is_2power(8)
         assert not is_2power(5)
+
+    def test_nearest_power_of_two(self):
+        assert nearest_power_of_two(0.5) == 1
+        assert nearest_power_of_two(1) == 1
+        assert nearest_power_of_two(1.5) == 2
+        assert nearest_power_of_two(3) == 4
+        assert nearest_power_of_two(8) == 8
+        assert nearest_power_of_two(10) == 8
+        assert nearest_power_of_two(20) == 16
+        assert nearest_power_of_two(100) == 128
+        assert nearest_power_of_two(400) == 512
+        assert nearest_power_of_two(1000) == 1024
+        assert nearest_power_of_two(8000) == 8192
+        assert nearest_power_of_two(10000) == 8192
+        assert nearest_power_of_two(160000) == 131072
+        for bad in (0, -4):
+            with pytest.raises(ValueError, match="x must be positive"):
+                nearest_power_of_two(bad)
 
     def test_ensure_power_of_two(self, capsys):
         assert ensure_power_of_two(1) == 1

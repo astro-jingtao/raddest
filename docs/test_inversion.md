@@ -36,7 +36,7 @@ flowchart LR
 | statistic | the energy distance | the 2D KS statistic of `ndtest.ksnd.ks2d2s` |
 | p-value | the permutation p-value; needs `weight='permutation'` | the permutation p-value (`raddest.reg.constructor.ks2d2s_permutation`) |
 | what is refused | the closed-form laws of the energy null: anti-conservative in the far tail, and a set is exactly as calibrated as the p-value it inverts ([energy_theory.md](energy_theory.md) Section 5) | `ndtest`'s analytic p-value, which weights a KS `fit` but is not calibrated on a regression plane ([ks_usage.md](ks_usage.md)), so a set read off it would be too narrow |
-| parameter points | a grid (`method='grid'`, the default) or a scrambled Sobol point set of a box (`method='qmc'`, `n_points`, rounded up to a power of two) | the same two |
+| parameter points | a grid (`method='grid'`, default `n_grid=10`) or a scrambled Sobol point set of a box (`method='qmc'`, `n_points` defaulting to the power of two closest to `10 ** n_par`, explicit counts rounded up to a power of two) | the same two |
 | backends | `backend='numpy'` (default: one worker per point), `backend='jax'` (the whole point set on the jax device) | the same two |
 | cost at $N = 1000$, $M = 2000$, $P = 200$ | about 1–2 ms per grid point on jax (a 21³ grid in about 10 s); about 0.2 s per grid point on a numpy worker | about 2 ms per grid point on jax (about 15 s); about 0.2 s on a numpy worker (1–3 min on 20 workers) |
 

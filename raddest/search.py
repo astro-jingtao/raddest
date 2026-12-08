@@ -24,12 +24,12 @@ from numpy.typing import ArrayLike
 from scipy.stats import qmc
 from statsmodels.stats.weightstats import DescrStatsW
 
-from raddest.tools import ensure_power_of_two
+from raddest.tools import ensure_power_of_two, nearest_power_of_two
 
 SEARCH_METHODS = ("grid", "qmc")
 CHECK_MODES = ("skip", "warn", "raise")
 DEFAULT_N_GRID = 10
-DEFAULT_N_GRID_REFINE = 20
+DEFAULT_REFINE_FACTOR = 2
 
 
 def get_weighted_res(
@@ -252,11 +252,17 @@ def _settled(
     return bool(np.all(np.abs(mean - mean_old) < np.maximum(sigma * se, floor)))
 
 
-def _check_method_args(method: str, mismatched: list[str], *, check: str) -> None:
+def _check_method_args(
+    method: str,
+    unused: tuple[tuple[str, object], ...],
+    *,
+    check: str,
+) -> None:
     """Check arguments that belong to the other search method under ``check``
     (``'raise'``, ``'warn'``, or ``'skip'``)."""
     if check not in CHECK_MODES:
         raise ValueError(f"check must be one of {CHECK_MODES}, not {check!r}")
+    mismatched = [name for name, val in unused if val is not None]
     if not mismatched or check == "skip":
         return
     message = f"method={method!r} does not use {', '.join(mismatched)}"
@@ -332,47 +338,49 @@ def normalize_search(
     ``method`` again: ``search(func, box, n, parser, ...)`` evaluates one round
     and ``cell_widths(box, n)`` returns its per-axis cell width.
     """
-    if method not in SEARCH_METHODS:
-        raise ValueError(f"method must be one of {SEARCH_METHODS}, not {method!r}")
     if method == "grid":
-        mismatched = [
-            name
-            for name, val in (
+        _check_method_args(
+            method,
+            (
                 ("n_points_init", n_points_init),
                 ("n_points", n_points),
                 ("n_points_refine", n_points_refine),
-            )
-            if val is not None
-        ]
-        _check_method_args(method, mismatched, check=check)
+            ),
+            check=check,
+        )
         n = _validate_grid_counts(DEFAULT_N_GRID if n_grid is None else n_grid, n_par)
         n_init = n if n_grid_init is None else _validate_grid_counts(n_grid_init, n_par)
-        n_refine = _validate_grid_counts(
-            DEFAULT_N_GRID_REFINE if n_grid_refine is None else n_grid_refine, n_par
+        n_refine = (
+            [DEFAULT_REFINE_FACTOR * k for k in n]
+            if n_grid_refine is None
+            else _validate_grid_counts(n_grid_refine, n_par)
         )
         return _grid_round_search, _grid_cell_widths, n_init, n, n_refine
-    mismatched = [
-        name
-        for name, val in (
-            ("n_grid_init", n_grid_init),
-            ("n_grid", n_grid),
-            ("n_grid_refine", n_grid_refine),
+    if method == "qmc":
+        _check_method_args(
+            method,
+            (
+                ("n_grid_init", n_grid_init),
+                ("n_grid", n_grid),
+                ("n_grid_refine", n_grid_refine),
+            ),
+            check=check,
         )
-        if val is not None
-    ]
-    _check_method_args(method, mismatched, check=check)
-    if n_points is None:
-        raise ValueError("method='qmc' needs n_points, the number of points of a round")
-    n = ensure_power_of_two(n_points, name="n_points")
-    n_init = (
-        n if n_points_init is None else ensure_power_of_two(n_points_init, name="n_points_init")
-    )
-    n_refine = (
-        n
-        if n_points_refine is None
-        else ensure_power_of_two(n_points_refine, name="n_points_refine")
-    )
-    return _qmc_round_search, _qmc_cell_widths, n_init, n, n_refine
+        n = (
+            nearest_power_of_two(DEFAULT_N_GRID**n_par)
+            if n_points is None
+            else ensure_power_of_two(n_points, name="n_points")
+        )
+        n_init = (
+            n if n_points_init is None else ensure_power_of_two(n_points_init, name="n_points_init")
+        )
+        n_refine = (
+            n * (DEFAULT_REFINE_FACTOR**n_par)
+            if n_points_refine is None
+            else ensure_power_of_two(n_points_refine, name="n_points_refine")
+        )
+        return _qmc_round_search, _qmc_cell_widths, n_init, n, n_refine
+    raise ValueError(f"method must be one of {SEARCH_METHODS}, not {method!r}")
 
 
 def normalize_single_search(
@@ -574,12 +582,14 @@ def zoom_in_search(
 
     ``box`` is always one ``(low, high)`` pair per parameter, regardless of
     ``method``. ``method`` names the search explicitly: ``'grid'`` lays a
-    cartesian grid on each round's box (``n_grid_init`` values per axis in
-    round 0, defaulting to ``n_grid``; ``n_grid`` in each zoom round, default
-    10; ``n_grid_refine`` in refinement, default 20), and ``'qmc'`` evaluates
-    a scrambled Sobol point set of each round's box (``n_points_init`` in
-    round 0 and ``n_points_refine`` in refinement, both defaulting to the
-    required ``n_points``; each rounded up to a power of two). Passing count
+    cartesian grid on each round's box (``n_grid`` in each zoom round, default
+    10; ``n_grid_init`` defaults to ``n_grid``; ``n_grid_refine`` defaults to
+    ``2 * n_grid``), and ``'qmc'`` evaluates a scrambled Sobol point set of
+    each round's box (``n_points`` defaults to the power of two closest to
+    ``10 ** n_par``; ``n_points_init`` defaults to ``n_points``;
+    ``n_points_refine`` defaults to ``2 ** n_par * n_points``, which equals
+    the power of two closest to ``20 ** n_par`` at default ``n_points``; each
+    explicit count rounded up to a power of two). Passing count
     arguments that belong to the other method is handled by ``check``:
     ``'raise'`` (default), ``'warn'``, or ``'skip'``.
 

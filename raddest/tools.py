@@ -117,6 +117,18 @@ def is_2power(x: float) -> bool:
     return np.log2(x) % 1 == 0
 
 
+def nearest_power_of_two(x: float) -> int:
+    """Power of two closest to ``x`` (at least 1; ties round up)."""
+    if x <= 0:
+        raise ValueError(f"x must be positive, not {x}")
+    if x <= 1:
+        return 1
+    k = int(np.floor(np.log2(x)))
+    lo = 1 << k
+    hi = lo << 1
+    return lo if (x - lo) < (hi - x) else hi
+
+
 def ensure_power_of_two(n: int, *, name: str = "n") -> int:
     """Ensure ``n`` is a power of two, rounding up with a printed notice if not.
 
