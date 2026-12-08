@@ -512,7 +512,7 @@ class RegressorKS(RegressorSearch):
         if permutations < 1:
             raise ValueError(f"permutations must be at least 1, not {permutations}")
         box = _as_box(box)
-        search, edge_margin, n = normalize_single_search(
+        search, n = normalize_single_search(
             method, n_par=len(box), n_grid=n_grid, n_points=n_points, check=check
         )
         compare, batch_compare, search_seed, _ = self._prepare_search_compare(
@@ -535,7 +535,7 @@ class RegressorKS(RegressorSearch):
             batch_func=batch_compare,
             seed=search_seed,
         )
-        return _confidence_set(res_arr, box, alpha=alpha, edge_margin=edge_margin(box, n))
+        return _confidence_set(res_arr, box, alpha=alpha)
 
 
 class RegressorEnergyPT(RegressorSearch):
@@ -730,7 +730,7 @@ class RegressorEnergyPT(RegressorSearch):
                 f"weight='permutation', not the closed-form {self.weight!r}"
             )
         box = _as_box(box)
-        search, edge_margin, n = normalize_single_search(
+        search, n = normalize_single_search(
             method, n_par=len(box), n_grid=n_grid, n_points=n_points, check=check
         )
         compare, batch_compare, search_seed, _ = self._prepare_search_compare(
@@ -751,7 +751,7 @@ class RegressorEnergyPT(RegressorSearch):
             batch_func=batch_compare,
             seed=search_seed,
         )
-        return _confidence_set(res_arr, box, alpha=alpha, edge_margin=edge_margin(box, n))
+        return _confidence_set(res_arr, box, alpha=alpha)
 
 
 class _PositiveSigmaSearchMixin:

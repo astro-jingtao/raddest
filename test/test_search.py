@@ -484,15 +484,14 @@ class TestNormalizeSearch:
         with pytest.raises(ValueError, match="method must be one of"):
             normalize_search("sobol", n_par=3, n_points=64)
 
-    def test_single_search_edge_margins(self):
-        box = np.array(BOX, dtype=float)
-        _, margin_grid, n_grid = normalize_single_search("grid", n_par=3, n_grid=[4, 5, 6])
+    def test_single_search_normalization(self):
+        search_grid, n_grid = normalize_single_search("grid", n_par=3, n_grid=[4, 5, 6])
+        assert callable(search_grid)
         assert n_grid == [4, 5, 6]
-        np.testing.assert_array_equal(margin_grid(box, n_grid), [0.0, 0.0, 0.0])
-        _, margin_qmc, n_qmc = normalize_single_search("qmc", n_par=3, n_points=64)
+        search_qmc, n_qmc = normalize_single_search("qmc", n_par=3, n_points=64)
+        assert callable(search_qmc)
         assert n_qmc == 64
-        np.testing.assert_allclose(margin_qmc(box, n_qmc), [(hi - lo) / 64 for lo, hi in BOX])
-        _, _, n_qmc_default = normalize_single_search("qmc", n_par=3)
+        _, n_qmc_default = normalize_single_search("qmc", n_par=3)
         assert n_qmc_default == 1024
 
     def test_zoom_in_search_takes_box_and_method_keyword_only(self, capsys):

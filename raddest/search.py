@@ -288,11 +288,6 @@ def _qmc_cell_widths(box: np.ndarray, n: int) -> np.ndarray:
     return np.array([(high - low) / n for low, high in box])
 
 
-def _grid_edge_margin(box: np.ndarray, n: list[int]) -> np.ndarray:
-    """A grid places points on the exact box bounds, so the edge margin is 0."""
-    return np.zeros(len(box))
-
-
 def normalize_search(
     method: str,
     *,
@@ -365,16 +360,13 @@ def normalize_single_search(
     n_grid: int | list | None = None,
     n_points: int | None = None,
     check: str = "raise",
-) -> tuple[Callable, Callable, list[int] | int]:
+) -> tuple[Callable, list[int] | int]:
     """Single-round counterpart of :func:`normalize_search` (for
-    ``confidence_set``): returns ``(search, edge_margin, n)`` where
-    ``edge_margin(box, n)`` gives the per-axis censoring margin (0 on a grid,
-    one Sobol bin on a point set)."""
-    search, cell_widths, _, n, _ = normalize_search(
+    ``confidence_set``): returns ``(search, n)``."""
+    search, _, _, n, _ = normalize_search(
         method, n_par=n_par, n_grid=n_grid, n_points=n_points, check=check
     )
-    edge_margin = _grid_edge_margin if method == "grid" else cell_widths
-    return search, edge_margin, n
+    return search, n
 
 
 def _next_box(

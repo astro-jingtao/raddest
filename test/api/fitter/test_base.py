@@ -1,6 +1,7 @@
 from conftest import TRUE_PARAMS
 import numpy as np
 import pytest
+from scipy.stats import qmc
 
 from raddest.api.fitter import LogLinearEnergyGrad, LogLinearEnergyPT, LogLinearKS, RegressorBase
 from raddest.api.fitter.base import ConfidenceSet, _confidence_set, _same
@@ -86,10 +87,8 @@ class TestSame:
 
 class TestConfidenceSet:
     @staticmethod
-    def _set(res_arr, box, edge_margin=None, alpha=0.05) -> ConfidenceSet:
-        if edge_margin is None:
-            edge_margin = np.zeros(len(box))
-        return _confidence_set(res_arr, box, alpha=alpha, edge_margin=edge_margin)
+    def _set(res_arr, box, alpha=0.05) -> ConfidenceSet:
+        return _confidence_set(res_arr, box, alpha=alpha)
 
     def test_an_empty_set_has_no_projections(self):
         # every p-value at the permutation floor: nothing is a member, so no
@@ -117,21 +116,62 @@ class TestConfidenceSet:
         np.testing.assert_array_equal(cs.params, res_arr[:, :2])
         np.testing.assert_array_equal(cs.stat, res_arr[:, 2])
 
+        # anisotropic grid (3 x 9): interior points on both axes stay uncensored,
+        # exact endpoints censor only their axis
+        ax0, ax1 = np.linspace(-1.0, 1.0, 3), np.linspace(0.0, 8.0, 9)
+        aniso = np.array(
+            [[a, b, 1.0, float(a == 0.0 and 1.0 <= b <= 7.0)] for a in ax0 for b in ax1]
+        )
+        cs_aniso = self._set(aniso, [(-1.0, 1.0), (0.0, 8.0)])
+        np.testing.assert_array_equal(cs_aniso.censored, [False, False])
+
+        # 1-D grid and single-point axis on a 2-D grid
+        ax_1d = np.linspace(0.0, 10.0, 5)
+        res_1d = np.column_stack([ax_1d, np.ones(5), np.array([0.0, 1.0, 1.0, 1.0, 0.0])])
+        np.testing.assert_array_equal(self._set(res_1d, [(0.0, 10.0)]).censored, [False])
+        res_1d[0, 2] = 1.0
+        np.testing.assert_array_equal(self._set(res_1d, [(0.0, 10.0)]).censored, [True])
+
+        ax_single = np.array([[0.0, b, 1.0, float(0.25 <= b <= 0.75)] for b in axis])
+        np.testing.assert_array_equal(
+            self._set(ax_single, [(0.0, 1.0), (0.0, 1.0)]).censored, [True, False]
+        )
+
     def test_point_set_projections_and_censoring(self):
-        # a member in the outermost cell of the box — within one cell width
-        # (the box's width over n_points) of its edge — censors the axis
-        box = [(0.0, 1.0), (0.0, 2.0)]
-        margin = [0.25, 0.5]
-        points = np.array([[0.05, 0.2], [0.5, 1.0], [0.9, 1.9], [0.4, 0.1], [0.95, 0.9]])
+        # box normalization prevents a wide axis from dominating nearest-neighbor
+        # distances; a member within 0.5 * d_nn of the normalized box edge censors
+        box = [(0.0, 1.0), (0.0, 200.0)]
+        points = np.array([[0.05, 100.0], [0.5, 100.0], [0.5, 190.0], [0.4, 20.0], [0.95, 90.0]])
         p = np.array([1.0, 1.0, 1.0, 0.001, 0.001])
         res_arr = np.column_stack([points, np.ones(5), p])
-        cs = self._set(res_arr, box, edge_margin=margin)
+        cs = self._set(res_arr, box)
         np.testing.assert_array_equal(cs.member, [True, True, True, False, False])
-        np.testing.assert_allclose(cs.lower, [0.05, 0.2])
-        np.testing.assert_allclose(cs.upper, [0.9, 1.9])
+        np.testing.assert_allclose(cs.lower, [0.05, 100.0])
+        np.testing.assert_allclose(cs.upper, [0.5, 190.0])
         np.testing.assert_array_equal(cs.censored, [True, True])
-        # one member in the middle of the box: nothing censored
-        cs = self._set(res_arr[[1]], box, edge_margin=margin)
-        np.testing.assert_allclose(cs.lower, [0.5, 1.0])
-        np.testing.assert_allclose(cs.upper, [0.5, 1.0])
-        np.testing.assert_array_equal(cs.censored, [False, False])
+        # one interior point (no neighbors -> exact-bound check): nothing censored
+        cs_interior = self._set(res_arr[[1]], box)
+        np.testing.assert_allclose(cs_interior.lower, [0.5, 100.0])
+        np.testing.assert_allclose(cs_interior.upper, [0.5, 100.0])
+        np.testing.assert_array_equal(cs_interior.censored, [False, False])
+        # one boundary point (e.g. a 1-point grid): censored on the bound axis
+        cs_bound = self._set(np.array([[0.0, 100.0, 1.0, 1.0]]), box)
+        np.testing.assert_array_equal(cs_bound.censored, [True, False])
+
+    def test_qmc_multidim_wall_censoring(self):
+        # 3-D scrambled Sobol set: a cylinder touching the x0=0 wall over 10%
+        # of the face area is flagged censored on axis 0 only; shifting it
+        # inward by 0.08 clears censoring on all axes
+        box = [(0.0, 2.0), (-1.0, 1.0), (0.0, 10.0)]
+        unit = qmc.Sobol(d=3, scramble=True, seed=0).random(1024)
+        points = qmc.scale(unit, [lo for lo, _ in box], [hi for _, hi in box])
+        radius_sq = 0.10 / np.pi
+        in_disk = (unit[:, 1] - 0.5) ** 2 + (unit[:, 2] - 0.5) ** 2 <= radius_sq
+
+        wall_member = (unit[:, 0] <= 0.5) & in_disk
+        res_wall = np.column_stack([points, np.ones(len(points)), wall_member.astype(float)])
+        np.testing.assert_array_equal(self._set(res_wall, box).censored, [True, False, False])
+
+        inner_member = (unit[:, 0] >= 0.08) & (unit[:, 0] <= 0.58) & in_disk
+        res_inner = np.column_stack([points, np.ones(len(points)), inner_member.astype(float)])
+        np.testing.assert_array_equal(self._set(res_inner, box).censored, [False, False, False])

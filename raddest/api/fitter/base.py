@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from ndtest.ksnd import ks2d2s
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.spatial import KDTree
 
 from raddest.reg.constructor import construct_generator_cond, ks2d2s_permutation
 from raddest.reg.energy import energy_test
@@ -181,16 +182,15 @@ def _confidence_set(
     res_arr: np.ndarray,
     box: ArrayLike,
     alpha: float,
-    *,
-    edge_margin: ArrayLike,
 ) -> ConfidenceSet:
     """The confidence set read off one evaluated parameter set: the members
     are the points with ``p > alpha``; each axis projection is the extent of
-    the members along that axis. ``censored`` marks the axes on which the set
-    reaches within ``edge_margin`` of ``box``'s bounds — 0 on a grid (the
-    exact endpoints), or one Sobol bin width on a point set."""
+    the members along that axis. ``censored`` marks the axes on which a member
+    lies within ``0.5 * d_nn`` of ``box``'s normalized ``[0, 1]^d`` bounds,
+    where ``d_nn`` is the mean nearest-neighbor distance of the normalized
+    points (0 when fewer than two points are evaluated — exact bounds on any
+    regular grid)."""
     box = _as_box(box)
-    edge_margin = np.asarray(edge_margin, dtype=float)
     n_par = len(box)
     points, stat, p = res_arr[:, :n_par], res_arr[:, n_par], res_arr[:, n_par + 1]
     member = p > alpha
@@ -198,14 +198,21 @@ def _confidence_set(
     upper = np.full(n_par, np.nan)
     censored = np.zeros(n_par, dtype=bool)
     empty = not member.any()
+    if empty:
+        return ConfidenceSet(points, stat, p, member, lower, upper, censored, empty)
+    widths = box[:, 1] - box[:, 0]
+    if len(points) > 1:
+        u = (points - box[:, 0]) / widths
+        d_nn = float(KDTree(u).query(u, k=2)[0][:, 1].mean())
+    else:
+        d_nn = 0.0
+    half_nn = 0.5 * d_nn
     for j in range(n_par):
         reached = points[member, j]
-        if reached.size == 0:
-            continue
         lower[j], upper[j] = reached.min(), reached.max()
         low, high = box[j]
-        margin = float(edge_margin[j])
-        censored[j] = bool(lower[j] <= low + margin or upper[j] >= high - margin)
+        margin = half_nn * float(widths[j])
+        censored[j] = bool(lower[j] - low <= margin or high - upper[j] <= margin)
     return ConfidenceSet(points, stat, p, member, lower, upper, censored, empty)
 
 
