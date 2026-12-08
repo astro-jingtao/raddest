@@ -49,7 +49,7 @@ from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 from scipy.stats import chi2 as _chi2
 
-from raddest.tools import exact_dot, fresh_seed
+from raddest.tools import check_n_eps, exact_dot, fresh_seed
 
 
 def _jax_cdist_sq(x: jax.Array, y: jax.Array) -> jax.Array:
@@ -1573,6 +1573,7 @@ def construct_energy_compare_jax(
     scale: ArrayLike | None = None,
     weight: str = "permutation",
     batch_size: int | None = None,
+    n_eps: int = 1,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare function for grid-search energy fitting.
 
@@ -1603,8 +1604,8 @@ def construct_energy_compare_jax(
     ----------
     func_x2y_jax : callable
         Differentiable scatter function, ``func_x2y_jax(x, params, eps) ->
-        y_pred`` where ``eps`` is a fixed ``(N,)`` unit-normal draw carried in
-        the scatter the same way the model's intrinsic scatter parameter is.
+        y_pred`` where ``eps`` is a fixed ``(n_eps, N)`` unit-normal draw
+        (the model indexes the streams it needs: ``eps[0]``, ``eps[1]``, ...).
     x_obs : np.ndarray
         Observed x values.
     y_obs : np.ndarray
@@ -1629,6 +1630,8 @@ def construct_energy_compare_jax(
         Seed of the noise draws (a fresh block per grid point and per call)
         and of the shared permutation masks; None draws fresh randomness,
         fixed for the lifetime of the returned closure. Default is None.
+    n_eps : int, optional
+        The number of unit-normal scatter streams drawn per point. Default is 1.
     scale : array_like, str or None, optional
         Per-feature multipliers ``(2,)`` of the test, or the
         ``"unit_variance"`` preset: ``1 / std`` of each grid point's own
@@ -1669,6 +1672,7 @@ def construct_energy_compare_jax(
     """
     check_weight(weight)
     batch_size = check_batch_size(batch_size)
+    n_eps = check_n_eps(n_eps)
     if batch_size is not None and weight == "quadratic":
         raise ValueError(
             "batch_size is not available for weight='quadratic': the exact quadratic "
@@ -1724,8 +1728,8 @@ def construct_energy_compare_jax(
     # sequentially on the device, so peak memory stays at one point's
     # distance matrix and permutation intermediates (or one row slab of
     # them with batch_size).
-    def run_batch(params: jax.Array, eps: jax.Array) -> jax.Array:
-        return jax.lax.map(point, (params, eps[0], eps[1]))
+    def run_batch(params: jax.Array, eps_scatter: jax.Array, eps_obs: jax.Array) -> jax.Array:
+        return jax.lax.map(point, (params, eps_scatter, eps_obs))
 
     run_batch = jax.jit(run_batch)
 
@@ -1733,8 +1737,11 @@ def construct_energy_compare_jax(
         params = jnp.asarray(params, dtype=jnp.float32)
         if params.ndim != 2:
             raise ValueError(f"params must be 2D (G, n_par), not {params.shape}")
-        eps = jnp.asarray(rng.standard_normal((2, params.shape[0], n_gen)), dtype=jnp.float32)
-        out = np.array(run_batch(params, eps), dtype=np.float64)
+        eps_scatter = jnp.asarray(
+            rng.standard_normal((params.shape[0], n_eps, n_gen)), dtype=jnp.float32
+        )
+        eps_obs = jnp.asarray(rng.standard_normal((params.shape[0], n_gen)), dtype=jnp.float32)
+        out = np.array(run_batch(params, eps_scatter, eps_obs), dtype=np.float64)
         if weight != "permutation":
             out = _batch_law_p_values(weight, out)
         return out
@@ -1789,8 +1796,9 @@ class EnergyLoss:
 
     A synthetic sample is generated differentiably from the parameters as
     ``y_obs_gen = clip(func_x2y_jax(x_gen, params, eps_scatter)) +
-    eps_obs * y_err_matched`` with the unit-normal draws ``eps_scatter`` and
-    ``eps_obs`` fixed at construction (reparameterization), exactly mirroring
+    eps_obs * y_err_matched`` with the unit-normal draws ``eps_scatter``
+    (``n_eps`` streams, shape ``(n_eps, N)``) and ``eps_obs`` fixed at
+    construction (reparameterization), exactly mirroring
     ``construct_generator_cond`` composed with a scatter function whose noise
     is injected from outside.
 
@@ -1823,8 +1831,8 @@ class EnergyLoss:
     ----------
     func_x2y_jax : callable
         Differentiable scatter function, ``func_x2y_jax(x, params, eps) ->
-        y_pred`` where ``eps`` is a fixed ``(N,)`` unit-normal draw carried in
-        the scatter the same way the model's intrinsic scatter parameter is.
+        y_pred`` where ``eps`` is a fixed ``(n_eps, N)`` unit-normal draw
+        (the model indexes the streams it needs: ``eps[0]``, ``eps[1]``, ...).
     x_obs : np.ndarray
         Observed x values.
     y_obs : np.ndarray
@@ -1844,11 +1852,14 @@ class EnergyLoss:
         Clip upper bound for the predicted y; the maximum of ``y_kdt`` when
         None. Default is None.
     seed : int, numpy.random.Generator or None, optional
-        Seed or generator for the two fixed unit-normal draws; None draws
+        Seed or generator for the fixed unit-normal draws; None draws
         fresh randomness. Default is None.
     scale : array_like or None, optional
         One positive multiplier per feature, shape ``(2,)``, applied to both
         samples before the distances (None: no scaling). Default is None.
+    n_eps : int, optional
+        The number of unit-normal scatter streams: ``eps`` has shape
+        ``(n_eps, N)``. Default is 1.
     """
 
     def __init__(
@@ -1865,6 +1876,7 @@ class EnergyLoss:
         y_max: float | None = None,
         seed: int | np.random.Generator | None = None,
         scale: ArrayLike | None = None,
+        n_eps: int = 1,
     ) -> None:
         """Resolve the clip bounds, draw the fixed noise, store the loss inputs."""
         if y_min is None:
@@ -1878,6 +1890,7 @@ class EnergyLoss:
                 "would make the metric depend on them"
             )
         scale = _check_scale(scale, 2)
+        n_eps = check_n_eps(n_eps)
 
         rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
         self.func_x2y_jax = func_x2y_jax
@@ -1890,13 +1903,14 @@ class EnergyLoss:
         )
         # the draws are taken in float64 and cast, so a float32 design is the
         # same draw whether or not jax's 64-bit mode is on
-        eps = (rng.standard_normal(len(x_gen)).astype(eps_dtype) for _ in range(2))
+        eps_scatter = rng.standard_normal((n_eps, len(x_gen))).astype(eps_dtype)
+        eps_obs = rng.standard_normal(len(x_gen)).astype(eps_dtype)
         self._inputs = (
             obs_2d * scale,
             _as_jax_float(x_gen),
             _as_jax_float(x_obs_gen),
-            _as_jax_float(next(eps)),
-            _as_jax_float(next(eps)),
+            _as_jax_float(eps_scatter),
+            _as_jax_float(eps_obs),
             _as_jax_float(y_kdt),
             _as_jax_float(y_err_kdt),
             y_min,
@@ -2125,13 +2139,15 @@ def construct_energy_loss(
     y_max: float | None = None,
     seed: int | np.random.Generator | None = None,
     scale: ArrayLike | None = None,
+    n_eps: int = 1,
 ) -> EnergyLoss:
     """Build a differentiable energy-distance loss for gradient-based fitting.
 
     A synthetic sample is generated differentiably from the parameters as
     ``y_obs_gen = clip(func_x2y_jax(x_gen, params, eps_scatter)) +
-    eps_obs * y_err_matched`` with the unit-normal draws ``eps_scatter`` and
-    ``eps_obs`` fixed at construction (reparameterization), exactly mirroring
+    eps_obs * y_err_matched`` with the unit-normal draws ``eps_scatter``
+    (``n_eps`` streams, shape ``(n_eps, N)``) and ``eps_obs`` fixed at
+    construction (reparameterization), exactly mirroring
     ``construct_generator_cond`` composed with a scatter function whose noise
     is injected from outside.
 
@@ -2157,4 +2173,5 @@ def construct_energy_loss(
         y_max=y_max,
         seed=seed,
         scale=scale,
+        n_eps=n_eps,
     )

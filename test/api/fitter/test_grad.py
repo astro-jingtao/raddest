@@ -58,6 +58,20 @@ class TestRegressorEnergyGradValidation:
         with pytest.raises(TypeError):
             RegressorEnergyGrad(None, None, func_x2y=lambda x, p: x)
 
+    def test_n_eps_is_validated_and_stored(self):
+        reg = RegressorEnergyGrad(
+            None,
+            None,
+            func_x2y=lambda x, p: x,
+            func_x2y_jax=lambda x, p, eps: x + p[0] * eps[0] + p[1] * eps[1],
+            n_eps=2,
+        )
+        assert reg.n_eps == 2
+        with pytest.raises(ValueError, match="n_eps"):
+            RegressorEnergyGrad(
+                None, None, func_x2y=lambda x, p: x, func_x2y_jax=lambda x, p, eps: x, n_eps=0
+            )
+
 
 class TestEnergyGradCovariance:
     def test_reproducible_parts_and_n_seeds(self, fitted_regressors):

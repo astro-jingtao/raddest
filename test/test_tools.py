@@ -10,6 +10,7 @@ import pytest
 from pzflow import Flow
 
 from raddest.tools import (
+    check_n_eps,
     concat,
     data_hash,
     ensure_power_of_two,
@@ -182,6 +183,13 @@ class TestSmallHelpers:
         assert "n_points=100 is not a power of 2, rounding to 128" in capsys.readouterr().out
         with pytest.raises(ValueError, match="n_points must be at least 1"):
             ensure_power_of_two(0, name="n_points")
+
+    def test_check_n_eps(self):
+        assert check_n_eps(1) == 1
+        assert check_n_eps(np.int64(3)) == 3
+        for bad in (0, -2, True, 1.5):
+            with pytest.raises(ValueError, match="n_eps must be a positive integer"):
+                check_n_eps(bad)
 
     def test_concat_skips_empty(self):
         a = jnp.array([1.0, 2.0])

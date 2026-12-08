@@ -661,6 +661,70 @@ class TestConstructKsCompareJax:
         monkeypatch.setattr("raddest.reg.constructor.fresh_seed", lambda: 3)
         np.testing.assert_array_equal(build()(params), self._batch()(params))
 
+    def test_multi_stream_n_eps_matches_numpy_scatter(self):
+        rng = np.random.default_rng(11)
+        n = 300
+        truth = np.array([2.0, 0.25, 0.5, 0.4])
+        x_gen = rng.uniform(1, 5, size=n)
+        x_obs = rng.uniform(1, 5, size=n)
+        y_kdt = np.linspace(-2, 16, 400)
+        y_err_kdt = np.full(400, 0.1)
+        y_obs = (
+            rng.normal(truth[0], truth[1], size=n) * x_obs
+            + rng.normal(truth[2], truth[3], size=n)
+            + rng.normal(scale=0.1, size=n)
+        )
+
+        def random_coeff_jax(x, params, eps):
+            return (params[0] + params[1] * eps[0]) * x + (params[2] + params[3] * eps[1])
+
+        def random_coeff_np(x, params, rng=None):
+            return rng.normal(params[0], params[1], size=x.shape) * x + rng.normal(
+                params[2], params[3], size=x.shape
+            )
+
+        jax_cmp = construct_ks_compare_jax(
+            random_coeff_jax,
+            x_obs,
+            y_obs,
+            x_gen,
+            x_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=y_err_kdt,
+            permutations=50,
+            seed=0,
+            n_eps=2,
+        )
+        np_cmp = construct_ks_compare(
+            construct_generator_cond(random_coeff_np),
+            x_gen,
+            x_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            permutations=50,
+        )
+        out_jax = jax_cmp(np.stack([truth, np.array([3.5, 0.25, 0.5, 0.4])]))
+        d_np_true, p_np_true = np_cmp(*truth, seed=0)
+        d_np_bad, _ = np_cmp(3.5, 0.25, 0.5, 0.4, seed=0)
+        assert out_jax[0, 1] > 0.05
+        assert p_np_true > 0.05
+        assert out_jax[0, 0] < out_jax[1, 0]
+        assert abs(out_jax[1, 0] - d_np_bad) < 0.1
+        assert abs(out_jax[0, 0] - d_np_true) < 0.1
+        with pytest.raises(ValueError, match="n_eps"):
+            construct_ks_compare_jax(
+                random_coeff_jax,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                n_eps=0,
+            )
+
 
 class TestAcceptsRng:
     def test_only_a_declared_rng_keyword_counts(self):

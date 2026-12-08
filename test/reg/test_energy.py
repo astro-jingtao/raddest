@@ -450,7 +450,7 @@ class TestFreshSeedsByDefault:
 
         def make():
             return construct_energy_compare_jax(
-                lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                lambda x, params, eps: params[0] * x + params[1] + params[2] * eps[0],
                 x_obs,
                 y_obs,
                 x_gen,
@@ -464,7 +464,7 @@ class TestFreshSeedsByDefault:
 
         def make_seeded(seed):
             return construct_energy_compare_jax(
-                lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                lambda x, params, eps: params[0] * x + params[1] + params[2] * eps[0],
                 x_obs,
                 y_obs,
                 x_gen,
@@ -521,7 +521,7 @@ class TestFloat64Route:
             ref = 2 * d[:nx, nx:].mean() - d[:nx, :nx].mean() - d[nx:, nx:].mean()
             assert abs(stat / ref - 1) < 1e-10
             loss = EnergyLoss(
-                func_x2y_jax=lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                func_x2y_jax=lambda x, params, eps: params[0] * x + params[1] + params[2] * eps[0],
                 x_obs=x[:, 0], y_obs=x[:, 1], x_gen=y[:, 0], x_obs_gen=y[:, 0],
                 y_kdt=y[:, 1], y_err_kdt=np.full(60, 0.1), seed=0,
             )
@@ -531,7 +531,7 @@ class TestFloat64Route:
             # the sandwich is invariant where the arithmetic noise is negligible
             p = jnp.asarray([1.0, 0.5, 0.1])
             loss_c = EnergyLoss(
-                func_x2y_jax=lambda x, params, eps: params[0] * x + params[1] + params[2] * eps,
+                func_x2y_jax=lambda x, params, eps: params[0] * x + params[1] + params[2] * eps[0],
                 x_obs=x[:, 0], y_obs=x[:, 1], x_gen=y[:, 0], x_obs_gen=y[:, 0],
                 y_kdt=y[:, 1], y_err_kdt=np.full(60, 0.1), seed=0, scale=[2.5, 2.5],
             )
@@ -1173,7 +1173,7 @@ class TestConstructEnergyCompareJax:
 
     @staticmethod
     def linear_jax(x, params, eps) -> jax.Array:
-        return params[0] * x + params[1] + params[2] * eps
+        return params[0] * x + params[1] + params[2] * eps[0]
 
     def test_batch_rows_match_single_point_generation(self):
         # replicate the closure's fixed-noise generation for one grid point
@@ -1652,7 +1652,7 @@ class TestConstructEnergyLoss:
         y_obs = 3 * x_obs + 1 + rng.normal(scale=0.6, size=n)
 
         def linear_jax(x, params, eps):
-            return params[0] * x + params[1] + params[2] * eps
+            return params[0] * x + params[1] + params[2] * eps[0]
 
         loss = construct_energy_loss(
             linear_jax, x_obs, y_obs, x_gen, x_obs_gen, y_kdt=y_kdt, y_err_kdt=y_err_kdt, seed=0
@@ -1664,6 +1664,97 @@ class TestConstructEnergyLoss:
         grads = jax.grad(loss)(jnp.asarray([3.0, 1.0, 0.6], dtype=jnp.float32))
         assert jnp.all(jnp.isfinite(grads))
 
+    def test_multi_stream_n_eps_loss_and_compare_match_numpy(self):
+        # random-slope + random-intercept model:
+        # y = (mu_k + sig_k * eps[0]) * x + (mu_b + sig_b * eps[1])
+        rng = np.random.default_rng(7)
+        n = 400
+        truth = np.array([2.0, 0.3, 1.0, 0.5])
+        x_gen = rng.uniform(1, 5, size=n)
+        x_obs_gen = x_gen + rng.normal(scale=0.05, size=n)
+        y_kdt = np.linspace(-2, 18, 400)
+        y_err_kdt = np.full(400, 0.1)
+        x_obs = rng.uniform(1, 5, size=n)
+        k_true = rng.normal(truth[0], truth[1], size=n)
+        b_true = rng.normal(truth[2], truth[3], size=n)
+        y_obs = k_true * x_obs + b_true + rng.normal(scale=0.1, size=n)
+
+        def random_coeff_jax(x, params, eps):
+            k = params[0] + params[1] * eps[0]
+            b = params[2] + params[3] * eps[1]
+            return k * x + b
+
+        def random_coeff_np(x, params, rng=None):
+            k = rng.normal(params[0], params[1], size=x.shape)
+            b = rng.normal(params[2], params[3], size=x.shape)
+            return k * x + b
+
+        # 1. EnergyLoss with n_eps=2: finite value, grad, Hessian, sandwich; prefers truth
+        loss = construct_energy_loss(
+            random_coeff_jax,
+            x_obs,
+            y_obs,
+            x_gen,
+            x_obs_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=y_err_kdt,
+            seed=0,
+            n_eps=2,
+        )
+        assert loss._inputs[3].shape == (2, n)
+        p_true = jnp.asarray(truth, dtype=jnp.float32)
+        p_bad = jnp.asarray([3.5, 0.3, 1.0, 0.5], dtype=jnp.float32)
+        val_true, grad_true = loss.value_and_grad(p_true)
+        assert float(val_true) < float(loss(p_bad))
+        assert jnp.all(jnp.isfinite(grad_true))
+        assert np.all(np.isfinite(loss.hessian(p_true)))
+        assert np.all(np.isfinite(loss.sandwich(p_true).cov))
+
+        # 2. construct_energy_compare_jax with n_eps=2 matches numpy scatter within MC noise
+        jax_cmp = construct_energy_compare_jax(
+            random_coeff_jax,
+            x_obs,
+            y_obs,
+            x_gen,
+            x_obs_gen,
+            y_kdt=y_kdt,
+            y_err_kdt=y_err_kdt,
+            permutations=50,
+            seed=0,
+            n_eps=2,
+        )
+        gen_cond = construct_generator_cond(random_coeff_np)
+        np_cmp = construct_energy_compare(
+            gen_cond,
+            x_gen,
+            x_obs_gen,
+            y_kdt,
+            y_err_kdt,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            permutations=50,
+        )
+        out_jax = jax_cmp(np.stack([truth, np.array([3.5, 0.3, 1.0, 0.5])]))
+        stat_np_true, p_np_true = np_cmp(*truth, seed=0)
+        stat_np_bad, _ = np_cmp(3.5, 0.3, 1.0, 0.5, seed=0)
+        assert out_jax[0, 1] > 0.05
+        assert p_np_true > 0.05
+        assert out_jax[0, 0] < out_jax[1, 0]
+        assert abs(out_jax[1, 0] - stat_np_bad) / stat_np_bad < 0.15
+        assert abs(out_jax[0, 0] - stat_np_true) < 0.05
+
+        with pytest.raises(ValueError, match="n_eps"):
+            construct_energy_loss(
+                random_coeff_jax,
+                x_obs,
+                y_obs,
+                x_gen,
+                x_obs_gen,
+                y_kdt=y_kdt,
+                y_err_kdt=y_err_kdt,
+                n_eps=0,
+            )
+
 
 class TestEnergyLossScale:
     """``scale`` of the loss: applied to both samples, a common factor scales
@@ -1673,7 +1764,7 @@ class TestEnergyLossScale:
 
     @staticmethod
     def _linear_jax(x, params, eps) -> jax.Array:
-        return params[0] * x + params[1] + params[2] * eps
+        return params[0] * x + params[1] + params[2] * eps[0]
 
     @classmethod
     def _build(cls, scale, seed=0) -> EnergyLoss:
@@ -1772,7 +1863,7 @@ class TestEnergyLossScores:
         y_obs = 3 * x_obs + 1 + rng.normal(scale=0.6, size=m)
 
         def linear_jax(x, params, eps):
-            return params[0] * x + params[1] + params[2] * eps
+            return params[0] * x + params[1] + params[2] * eps[0]
 
         return (
             construct_energy_loss(
@@ -1829,7 +1920,7 @@ class TestEnergyLossScores:
         x_obs_gen_t = np.array([1000.005, 1010.0, 1020.0])
 
         def linear_jax(x, params, eps):
-            return params[0] * x + params[1] + params[2] * eps
+            return params[0] * x + params[1] + params[2] * eps[0]
 
         loss_t = construct_energy_loss(
             linear_jax,
@@ -1842,7 +1933,7 @@ class TestEnergyLossScores:
             seed=0,
         )
         inputs = list(loss_t._inputs)
-        inputs[3] = inputs[3].at[0].set(0.0)  # no scatter on the touching point
+        inputs[3] = inputs[3].at[:, 0].set(0.0)  # no scatter on the touching point
         loss_t._inputs = tuple(inputs)
         a_t, b_t = loss_t.scores(jnp.asarray([1.0, 0.0, 1.0], dtype=jnp.float32))
         # unmasked, the touching pair alone would contribute ~1e4 * |J| here

@@ -32,6 +32,7 @@ from raddest.search import (
     normalize_search,
     normalize_single_search,
 )
+from raddest.tools import check_n_eps
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
@@ -480,6 +481,13 @@ class RegressorKS(RegressorSearch):
     gen_new_box : str, optional
         The rule that regenerates the zoom-in box every round. Default is
         'mean_std'.
+    n_eps : int, optional
+        The number of unit-normal scatter streams the jax backend draws per
+        point: ``func_x2y_jax`` receives ``eps`` of shape ``(n_eps, N)`` and
+        indexes the streams it needs (``eps[0]``, ``eps[1]``, ...). A model
+        whose parameters are random effects, e.g. ``k ~ N(mu_k, sigma_k)``
+        and ``b ~ N(mu_b, sigma_b)``, needs one stream per random coefficient
+        (``n_eps=2``); the shipped models need 1. Default is 1.
     seed : int or None, optional
         The regressor's seed (`RegressorBase`): the jax backend's noise draws
         and shared relabellings, and on the numpy backend every point's
@@ -501,6 +509,7 @@ class RegressorKS(RegressorSearch):
         func_x2y_jax: Callable | None = None,
         backend: str = "numpy",
         gen_new_box: str | Callable = "mean_std",
+        n_eps: int = 1,
         seed: int | np.random.Generator | None = None,
     ) -> None:
         """See the class docstring for the parameter meanings."""
@@ -509,6 +518,7 @@ class RegressorKS(RegressorSearch):
             raise ValueError(f"backend must be 'numpy' or 'jax', not {backend}")
         if backend == "jax" and func_x2y_jax is None:
             raise ValueError("backend='jax' needs a func_x2y_jax scatter function")
+        n_eps = check_n_eps(n_eps)
         super().__init__(
             xflow,
             yflow,
@@ -520,8 +530,11 @@ class RegressorKS(RegressorSearch):
         )
         self.func_x2y_jax = func_x2y_jax
         self.backend = backend
+        self.n_eps = n_eps
         if backend == "jax":
-            self.compare_batch_constructor = partial(construct_ks_compare_jax, seed=self.seed)
+            self.compare_batch_constructor = partial(
+                construct_ks_compare_jax, seed=self.seed, n_eps=n_eps
+            )
 
     def confidence_set(
         self,
@@ -704,6 +717,13 @@ class RegressorEnergyPT(RegressorSearch):
     gen_new_box : str, optional
         The rule that regenerates the zoom-in box every round. Default is
         'mean_std'.
+    n_eps : int, optional
+        The number of unit-normal scatter streams the jax backend draws per
+        point: ``func_x2y_jax`` receives ``eps`` of shape ``(n_eps, N)`` and
+        indexes the streams it needs (``eps[0]``, ``eps[1]``, ...). A model
+        whose parameters are random effects, e.g. ``k ~ N(mu_k, sigma_k)``
+        and ``b ~ N(mu_b, sigma_b)``, needs one stream per random coefficient
+        (``n_eps=2``); the shipped models need 1. Default is 1.
     seed : int or None, optional
         The regressor's seed (`RegressorBase`): the jax backend's noise draws
         and permutation masks, and on the numpy backend every point's
@@ -777,6 +797,7 @@ class RegressorEnergyPT(RegressorSearch):
         scale: ArrayLike | None = None,
         weight: str = DEFAULT_WEIGHT,
         batch_size: int | None = None,
+        n_eps: int = 1,
     ) -> None:
         """See the class docstring for the parameter meanings."""
 
@@ -786,6 +807,7 @@ class RegressorEnergyPT(RegressorSearch):
             raise ValueError("chunked estimation is only available with the numpy backend")
         check_weight(weight)
         batch_size = check_batch_size(batch_size)
+        n_eps = check_n_eps(n_eps)
         if backend == "jax" and batch_size is not None and weight == "quadratic":
             raise ValueError(
                 "batch_size is not available with weight='quadratic': the exact quadratic "
@@ -808,6 +830,7 @@ class RegressorEnergyPT(RegressorSearch):
         self.scale = scale
         self.weight = weight
         self.batch_size = batch_size
+        self.n_eps = n_eps
         self.compare_constructor = partial(
             construct_energy_compare,
             permutations=permutations,
@@ -824,6 +847,7 @@ class RegressorEnergyPT(RegressorSearch):
                 scale=scale,
                 weight=weight,
                 batch_size=batch_size,
+                n_eps=n_eps,
             )
 
     def confidence_set(

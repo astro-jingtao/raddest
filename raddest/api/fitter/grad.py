@@ -30,7 +30,7 @@ from raddest.reg.energy import (
     construct_energy_loss,
 )
 from raddest.reg.mock import gen_xy_obs_prepare
-from raddest.tools import data_hash, int_seeds, spawn_rngs
+from raddest.tools import check_n_eps, data_hash, int_seeds, spawn_rngs
 
 if TYPE_CHECKING:
     from raddest.api.flowvi import FlowVI
@@ -109,12 +109,15 @@ class RegressorEnergyGrad(RegressorBase):
         *,
         func_x2y: Callable,
         func_x2y_jax: Callable,
+        n_eps: int = 1,
         seed: int | np.random.Generator | None = None,
     ) -> None:
-        """Store the numpy and jax scatter functions and the regressor's
-        ``seed`` (resolved to an int: a Generator is consumed for one draw,
-        None draws fresh)."""
+        """Store the numpy and jax scatter functions, the scatter stream count
+        ``n_eps`` (``func_x2y_jax`` receives ``eps`` of shape ``(n_eps, N)``),
+        and the regressor's ``seed`` (resolved to an int: a Generator is
+        consumed for one draw, None draws fresh)."""
 
+        self.n_eps = check_n_eps(n_eps)
         super().__init__(xflow, yflow, func_x2y=func_x2y, seed=seed)
 
         self.func_x2y_jax = func_x2y_jax
@@ -416,6 +419,7 @@ class RegressorEnergyGrad(RegressorBase):
                     y_max=y_range[1],
                     seed=rng_eps,
                     scale=scale,
+                    n_eps=self.n_eps,
                 )
             )
         return losses

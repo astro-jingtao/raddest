@@ -19,7 +19,7 @@ from numpy.typing import ArrayLike
 from scipy.spatial import KDTree
 
 from raddest.reg.energy import match_y_err_jax
-from raddest.tools import exact_dot, fresh_seed
+from raddest.tools import check_n_eps, exact_dot, fresh_seed
 
 
 # TODO: n_check
@@ -613,6 +613,7 @@ def construct_ks_compare_jax(
     y_max: float | None = None,
     permutations: int | None = None,
     seed: int | None = None,
+    n_eps: int = 1,
 ) -> Callable[[np.ndarray], np.ndarray]:
     """Build a jax batch compare for KS search: ``ks_compare_batch(params)
     -> (G, 2)`` rows of ``(D, p_value)``, one per parameter point.
@@ -639,7 +640,7 @@ def construct_ks_compare_jax(
     ----------
     func_x2y_jax : callable
         Differentiable scatter function, ``func_x2y_jax(x, params, eps) ->
-        y_pred`` with ``eps`` a fixed ``(N,)`` unit-normal draw.
+        y_pred`` with ``eps`` a fixed ``(n_eps, N)`` unit-normal draw.
     x_obs, y_obs : np.ndarray
         The observed sample.
     x_gen : np.ndarray
@@ -658,6 +659,10 @@ def construct_ks_compare_jax(
         Seed of the noise draws and of the shared relabellings; None draws
         fresh randomness, fixed for the lifetime of the returned closure.
         Default is None.
+    n_eps : int, optional
+        The number of unit-normal scatter streams the model draws: ``eps``
+        has shape ``(n_eps, N)`` and the model indexes the streams it needs
+        (``eps[0]``, ``eps[1]``, ...). Default is 1.
 
     Returns
     -------
@@ -672,6 +677,7 @@ def construct_ks_compare_jax(
     if seed is None:
         seed = fresh_seed()
     rng = np.random.default_rng(seed)
+    n_eps = check_n_eps(n_eps)
     n_gen, n_obs = len(x_gen), len(x_obs)
     x = jnp.asarray(np.concatenate([x_obs_gen, x_obs]), dtype=jnp.float32)
     y_obs_j = jnp.asarray(y_obs, dtype=jnp.float32)
@@ -698,14 +704,19 @@ def construct_ks_compare_jax(
 
     # one jitted call evaluates the whole batch: lax.map walks the points
     # sequentially on the device, so peak memory stays at one point's blocks
-    run_batch = jax.jit(lambda params, eps: jax.lax.map(point, (params, eps[0], eps[1])))
+    run_batch = jax.jit(
+        lambda params, eps_scatter, eps_obs: jax.lax.map(point, (params, eps_scatter, eps_obs))
+    )
 
     def ks_compare_batch(params: np.ndarray) -> np.ndarray:
         params = jnp.asarray(params, dtype=jnp.float32)
         if params.ndim != 2:
             raise ValueError(f"params must be 2D (G, n_par), not {params.shape}")
-        eps = jnp.asarray(rng.standard_normal((2, params.shape[0], n_gen)), dtype=jnp.float32)
-        return np.array(run_batch(params, eps), dtype=np.float64)
+        eps_scatter = jnp.asarray(
+            rng.standard_normal((params.shape[0], n_eps, n_gen)), dtype=jnp.float32
+        )
+        eps_obs = jnp.asarray(rng.standard_normal((params.shape[0], n_gen)), dtype=jnp.float32)
+        return np.array(run_batch(params, eps_scatter, eps_obs), dtype=np.float64)
 
     return ks_compare_batch
 

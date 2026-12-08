@@ -133,6 +133,13 @@ def ensure_power_of_two(n: int, *, name: str = "n") -> int:
     return n
 
 
+def check_n_eps(n_eps: int) -> int:
+    """Validate the number of unit-normal scatter streams ``n_eps`` (>= 1)."""
+    if isinstance(n_eps, bool) or not isinstance(n_eps, (int, np.integer)) or n_eps < 1:
+        raise ValueError(f"n_eps must be a positive integer, not {n_eps!r}")
+    return int(n_eps)
+
+
 def get_ext_w_qmc(
     n: int,
     x_obs: ArrayLike,

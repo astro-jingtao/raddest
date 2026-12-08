@@ -2,6 +2,10 @@
 
 ## 2026-12-08
 
+### Added
+
+- SKILL.md "Models beyond the shipped ones": documents `n_eps` for multi-stream jax scatter hooks (`eps` of shape `(n_eps, N)`).
+
 ### Changed
 
 - Method guide §3–§5: `fit` and `confidence_set` take a unified `box` for both `method='grid'` (`n_grid_init`/`n_grid`/`n_grid_refine`) and `method='qmc'` (`n_points_init`/`n_points`/`n_points_refine`), with `check='raise'|'warn'|'skip'` for cross-method counts.

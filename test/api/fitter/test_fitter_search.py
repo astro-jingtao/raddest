@@ -168,6 +168,50 @@ class TestEnergyPTHierarchy:
         with pytest.raises(ValueError, match="func_x2y_jax"):
             NoJaxPT().fit(None, None, box=[(0.5, 1.5)], N=10)
 
+    def test_n_eps_propagates_to_jax_batch_constructors(self):
+        ks = RegressorKS(
+            None,
+            None,
+            lambda x, p: x,
+            parser=lambda res, iargs: res,
+            print_mean_std=lambda m, s: None,
+            func_x2y_jax=lambda x, p, eps: x + p[0] * eps[0] + p[1] * eps[1],
+            backend="jax",
+            n_eps=2,
+        )
+        pt = RegressorEnergyPT(
+            None,
+            None,
+            lambda x, p: x,
+            parser=lambda res, iargs: res,
+            print_mean_std=lambda m, s: None,
+            func_x2y_jax=lambda x, p, eps: x + p[0] * eps[0] + p[1] * eps[1],
+            backend="jax",
+            n_eps=2,
+        )
+        assert ks.n_eps == 2
+        assert ks.compare_batch_constructor.keywords["n_eps"] == 2
+        assert pt.n_eps == 2
+        assert pt.compare_batch_constructor.keywords["n_eps"] == 2
+        with pytest.raises(ValueError, match="n_eps"):
+            RegressorKS(
+                None,
+                None,
+                lambda x, p: x,
+                parser=lambda res, iargs: res,
+                print_mean_std=lambda m, s: None,
+                n_eps=0,
+            )
+        with pytest.raises(ValueError, match="n_eps"):
+            RegressorEnergyPT(
+                None,
+                None,
+                lambda x, p: x,
+                parser=lambda res, iargs: res,
+                print_mean_std=lambda m, s: None,
+                n_eps=0,
+            )
+
 
 @pytest.mark.slow
 class TestBackendFitParity:
