@@ -33,6 +33,12 @@ class TestMyPchipInterpolator:
         assert 2e-2 > np.max(np.abs(start - xx)) > 1e-4
         back = np.asarray(interp.inverse_transform(interp.transform(xx)))
         assert np.max(np.abs(back - xx)) < 1e-4
+        # reverse round-trip: transform(inverse_transform(yy)) == yy
+        yy_knots = np.asarray(interp.transform(interp.inverse_transform(y)))
+        np.testing.assert_allclose(yy_knots, y, rtol=1e-6, atol=1e-6)
+        yy = np.linspace(float(y.min()), float(y.max()), 197)
+        forward_back = np.asarray(interp.transform(interp.inverse_transform(yy)))
+        np.testing.assert_allclose(forward_back, yy, rtol=1e-5, atol=1e-5)
 
     def test_transform_is_pchip_and_diff_its_derivative(self):
         x, y = _monotone_data()
@@ -56,6 +62,9 @@ class TestMyPchipInterpolator:
         assert np.max(np.abs(_start(interp, xx) - xx)) > 1e-4
         back = np.asarray(interp.inverse_transform(interp.transform(xx)))
         assert np.max(np.abs(back - xx)) < 1e-4
+        yy = np.linspace(float(y.min()), float(y.max()), 77)
+        forward_back = np.asarray(interp.transform(interp.inverse_transform(yy)))
+        np.testing.assert_allclose(forward_back, yy, rtol=1e-5, atol=1e-5)
 
     def test_a_polynomial_without_an_inverse_is_refused(self):
         # decreasing, then increasing data
