@@ -14,6 +14,10 @@ Deferred work: planned features and naming decisions. The 2026-10-29 lint campai
 
 Both layers wait for a more general sample set: the pass/fail pattern of the presets measured on the current mock samples does not carry over to real data, so a preset list or a gate threshold chosen from them would encode the wrong ranking. The sample set comes first; the ladder, then the search, follow.
 
+### Packaging: `ndtest` in `install_requires`
+
+`raddest.api.fitter.base`, `raddest.api.flowvi`, `raddest.api.post_processor`, `raddest.reg.constructor`, `raddest.shrink`, and `raddest.x_xerr` import `ndtest` unconditionally, while `setup.py`'s `install_requires` omits it because `ndtest` is currently a git dependency rather than a PyPI release (the README instructs installing it separately). Once `ndtest` (>= 0.4.0) is published to PyPI, add `ndtest>=0.4.0` to `install_requires` (or defer the import with an actionable error message if a non-PyPI distribution stays permanent).
+
 ## Structural campaigns (bulk work, schedule explicitly)
 
 - (none — the annotation, docstring, and wide-signature campaigns were completed on 2026-10-29; PLR0917 was resolved by keyword-only conversions, and PLR0913 was deselected outright on 2026-11-24 with its 27 waivers removed.)
