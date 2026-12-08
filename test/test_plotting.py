@@ -159,6 +159,47 @@ class TestPlotVarianceCheck:
         )
         assert len(report.variance_bins) == len(check_obs_err(dirty_obs, dirty_err).variance_bins)
 
+    def test_custom_style_kwargs_legend_and_labels(self):
+        x_obs, x_err = _overestimated_data(4.0)
+        report = check_obs_err(x_obs, x_err)
+        ax = plot_variance_check(
+            x_obs,
+            x_err,
+            report,
+            curve_kwargs={"c": "navy", "lw": 2.5, "label": "kernel"},
+            ref_kwargs={"ls": ":", "color": "black", "label": "ref"},
+            bin_err_kwargs={"marker": "+", "ms": 7, "color": "0.2", "label": "err"},
+            bin_scatter_kwargs={"marker": "s", "color": "green", "label": "ok"},
+            flagged_kwargs={"marker": "^", "color": "magenta", "ms": 8, "label": "bad"},
+            legend_kwargs={"loc": "lower right", "frameon": False},
+            xlabel="error",
+            ylabel="sigma",
+        )
+        lines = _labeled_lines(ax)
+        assert lines["kernel"].get_color() == "navy"
+        assert lines["kernel"].get_linewidth() == 2.5
+        assert lines["ref"].get_linestyle() == ":"
+        assert lines["ref"].get_color() == "black"
+        assert lines["err"].get_marker() == "+"
+        assert lines["err"].get_markersize() == 7
+        assert lines["ok"].get_marker() == "s"
+        assert lines["bad"].get_marker() == "^"
+        assert lines["bad"].get_color() == "magenta"
+        assert ax.get_xlabel() == "error"
+        assert ax.get_ylabel() == "sigma"
+        leg = ax.get_legend()
+        assert leg is not None
+        assert not leg.get_frame_on()
+
+        # legend=False and xlabel=None / ylabel=None leave legend absent and labels untouched
+        _, ax2 = plt.subplots()
+        ax2.set_xlabel("custom_x")
+        ax2.set_ylabel("custom_y")
+        plot_variance_check(x_obs, x_err, report, ax=ax2, legend=False, xlabel=None, ylabel=None)
+        assert ax2.get_legend() is None
+        assert ax2.get_xlabel() == "custom_x"
+        assert ax2.get_ylabel() == "custom_y"
+
     def test_a_single_distinct_error_needs_a_bandwidth(self):
         x_err = np.full(100, 0.2)
         rng = np.random.default_rng(0)

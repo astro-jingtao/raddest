@@ -76,6 +76,26 @@ def _bin_center(b: VarianceBin, log_scale: bool) -> float:
     return (b.x_err_low + b.x_err_high) / 2
 
 
+_MPL_SHORT_TO_LONG = {
+    "c": "color",
+    "ls": "linestyle",
+    "lw": "linewidth",
+    "ms": "markersize",
+}
+
+
+def _merge_plot_kwargs(defaults: dict, overrides: dict | None) -> dict:
+    """Merge user ``ax.plot`` keyword overrides onto ``defaults``, dropping
+    canonical defaults superseded by a matplotlib short alias."""
+    merged = dict(defaults)
+    if overrides:
+        for short, long in _MPL_SHORT_TO_LONG.items():
+            if short in overrides:
+                merged.pop(long, None)
+        merged.update(overrides)
+    return merged
+
+
 def plot_variance_check(
     x_obs: ArrayLike,
     x_err: ArrayLike,
@@ -86,6 +106,15 @@ def plot_variance_check(
     log_scale: bool = False,
     n_grid: int = 200,
     ax: Axes | None = None,
+    curve_kwargs: dict | None = None,
+    ref_kwargs: dict | None = None,
+    bin_err_kwargs: dict | None = None,
+    bin_scatter_kwargs: dict | None = None,
+    flagged_kwargs: dict | None = None,
+    legend: bool = True,
+    legend_kwargs: dict | None = None,
+    xlabel: str | None = "x_err",
+    ylabel: str | None = "standard deviation",
 ) -> Axes:
     """Plot the variance condition of :func:`raddest.precheck.check_obs_err`:
     the scatter of the values conditional on the error, against the size of
@@ -111,6 +140,13 @@ def plot_variance_check(
     no such distance and raises. ``log_scale`` draws logarithmic axes and
     smooths in ``log10(x_err)``: the choice for an error column spanning
     decades. Non-finite values and non-positive errors are left out.
+
+    ``curve_kwargs``, ``ref_kwargs``, ``bin_err_kwargs``, ``bin_scatter_kwargs``
+    and ``flagged_kwargs`` forward keyword arguments to the corresponding
+    ``ax.plot`` calls (overriding defaults such as color, marker, linestyle,
+    markersize, alpha, zorder, and label). ``legend`` toggles ``ax.legend``
+    and ``legend_kwargs`` forwards keywords to it (no default location is
+    forced). ``xlabel`` and ``ylabel`` set axis labels when not None.
     Returns the Axes.
     """
     x_obs = np.asarray(x_obs, dtype=float)
@@ -145,29 +181,78 @@ def plot_variance_check(
     grid_x = 10**grid if log_scale else grid
 
     ax = plt.gca() if ax is None else ax
-    ax.plot(grid_x, std, color="C0", zorder=3, label="std(x_obs | x_err), kernel estimate")
-    ax.plot(grid_x, grid_x, "--", color="0.3", zorder=4, label="rms error")
+    ax.plot(
+        grid_x,
+        std,
+        **_merge_plot_kwargs(
+            {"color": "C0", "zorder": 3, "label": "std(x_obs | x_err), kernel estimate"},
+            curve_kwargs,
+        ),
+    )
+    ax.plot(
+        grid_x,
+        grid_x,
+        **_merge_plot_kwargs(
+            {"linestyle": "--", "color": "0.3", "zorder": 4, "label": "rms error"},
+            ref_kwargs,
+        ),
+    )
     bins = report.variance_bins
     if bins:
         centers = np.array([_bin_center(b, log_scale) for b in bins])
         flagged = np.array([b.p < alpha / len(bins) for b in bins])
         scatter = np.array([b.std_obs for b in bins])
-        ax.plot(centers, [b.rms_err for b in bins], "x", color="0.4", ms=4, label="bin rms error")
+        ax.plot(
+            centers,
+            [b.rms_err for b in bins],
+            **_merge_plot_kwargs(
+                {
+                    "linestyle": "none",
+                    "marker": "x",
+                    "color": "0.4",
+                    "markersize": 4,
+                    "label": "bin rms error",
+                },
+                bin_err_kwargs,
+            ),
+        )
         ax.plot(
             centers[~flagged],
             scatter[~flagged],
-            "o",
-            color="C0",
-            alpha=0.5,
-            ms=3,
-            label="bin scatter",
+            **_merge_plot_kwargs(
+                {
+                    "linestyle": "none",
+                    "marker": "o",
+                    "color": "C0",
+                    "alpha": 0.5,
+                    "markersize": 3,
+                    "label": "bin scatter",
+                },
+                bin_scatter_kwargs,
+            ),
         )
         if flagged.any():
-            ax.plot(centers[flagged], scatter[flagged], "o", color="C3", ms=5, label="flagged bin")
+            ax.plot(
+                centers[flagged],
+                scatter[flagged],
+                **_merge_plot_kwargs(
+                    {
+                        "linestyle": "none",
+                        "marker": "o",
+                        "color": "C3",
+                        "markersize": 5,
+                        "label": "flagged bin",
+                    },
+                    flagged_kwargs,
+                ),
+            )
     if log_scale:
         ax.set_xscale("log")
         ax.set_yscale("log")
-    ax.set_xlabel("x_err")
-    ax.set_ylabel("standard deviation")
-    ax.legend()
+    if xlabel is not None:
+        ax.set_xlabel(xlabel)
+    if ylabel is not None:
+        ax.set_ylabel(ylabel)
+    if legend:
+        ax.legend(**(legend_kwargs or {}))
     return ax
