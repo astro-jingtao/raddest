@@ -23,14 +23,14 @@ from raddest.reg.energy import (
 )
 from raddest.reg.mock import gen_xy_obs_prepare
 from raddest.search import (
+    _as_box,
+    _run_zoom_in_search,
     child_seeds,
     gen_new_box_mean_std,
     gen_new_box_quantile,
     get_weighted_res,
-    grid_search,
-    qmc_search,
-    resolve_n_points,
-    zoom_in_search,
+    normalize_search,
+    normalize_single_search,
 )
 
 if TYPE_CHECKING:
@@ -200,11 +200,15 @@ class RegressorSearch(RegressorBase):
         x_obs: ArrayLike,
         y_obs: ArrayLike,
         *,
-        params_list: list,
+        box: ArrayLike,
         method: str = "grid",
+        n_grid_init: int | list | None = None,
+        n_grid: int | list | None = None,
+        n_grid_refine: int | list | None = None,
+        n_points_init: int | None = None,
         n_points: int | None = None,
-        n_grid: int | list = 10,
-        n_grid_refine: int | list = 20,
+        n_points_refine: int | None = None,
+        check: str = "raise",
         N: int = 1000,
         x_range: tuple[float, float] | None = None,
         x_err_range: tuple[float, float] | None = None,
@@ -233,16 +237,17 @@ class RegressorSearch(RegressorBase):
         optional refinement step performs a final dense search around the
         best-fit region obtained from the zoom-in procedure.
 
-        ``method`` names the search: ``'grid'`` (the default) evaluates the
-        cartesian product of the axes in ``params_list`` and of every
-        regenerated axis; ``'qmc'`` evaluates ``n_points`` scrambled Sobol
-        points of the box in ``params_list`` and of every regenerated box
-        (:func:`raddest.search.qmc_search`; ``n_points`` is rounded up to a
-        power of two with a printed notice — at a power of two each parameter
-        takes ``n_points`` distinct, evenly spread values where a grid with as
-        many on every axis would cost ``n_points ** n_par`` evaluations). The
-        method is never inferred: ``n_points`` is refused by the grid and
-        required by the point set.
+        ``box`` is always one ``(low, high)`` pair per parameter regardless of
+        ``method``. ``method`` names the search explicitly: ``'grid'`` (the
+        default) lays a cartesian grid on each round's box (``n_grid_init``
+        values per axis in round 0, defaulting to ``n_grid``; ``n_grid`` in
+        each zoom round, default 10; ``n_grid_refine`` in refinement, default
+        20), and ``'qmc'`` evaluates a scrambled Sobol point set of each
+        round's box (``n_points_init`` in round 0 and ``n_points_refine`` in
+        refinement, both defaulting to the required ``n_points``; each rounded
+        up to a power of two with a printed notice). Count arguments belonging
+        to the other method are checked under ``check`` (``'raise'`` by
+        default, ``'warn'``, or ``'skip'``).
 
         The zoom-in stops early once the search has settled: for
         ``stop_patience`` consecutive rounds, the p-weighted center of every
@@ -269,23 +274,32 @@ class RegressorSearch(RegressorBase):
             Observed x data.
         y_obs : array_like
             Observed y data.
-        params_list : list
-            The first round's parameter set, one element per parameter, in
-            the form of ``method``: with ``'grid'`` the axis of the parameter,
-            a 1-D array of values; with ``'qmc'`` its ``(low, high)`` bounds.
+        box : array_like
+            Initial search box: one ``(low, high)`` pair per parameter, used
+            identically by ``method='grid'`` and ``method='qmc'``.
         method : {'grid', 'qmc'}, optional
             The search: a grid or a quasi-random point set. Default is 'grid'.
+        n_grid_init : int or list or None, optional
+            ``method='grid'`` only: values per axis of the initial round — one
+            count, or one per parameter; None uses ``n_grid``.
+        n_grid : int or list or None, optional
+            ``method='grid'`` only: values per axis of every zoom-in round —
+            one count, or one per parameter; None uses 10.
+        n_grid_refine : int or list or None, optional
+            ``method='grid'`` only: values per axis of the refinement round —
+            one count, or one per parameter; None uses 20.
+        n_points_init : int or None, optional
+            ``method='qmc'`` only: points of the initial round, rounded up to
+            a power of two; None uses ``n_points``.
         n_points : int or None, optional
-            ``method='qmc'`` only (required there, refused by the grid): the
-            points of every zoom-in round and of the refinement, rounded up
-            to a power of two. Default is None.
-        n_grid : int or list, optional
-            ``method='grid'`` only: the values per axis of every regenerated
-            grid of the zoom-in — one count, or one per parameter. Default
-            is 10.
-        n_grid_refine : int or list, optional
-            ``method='grid'`` only: the values per axis of the refinement
-            grid, in the form of ``n_grid``. Default is 20.
+            ``method='qmc'`` only (required there): points of every zoom-in
+            round, rounded up to a power of two. Default is None.
+        n_points_refine : int or None, optional
+            ``method='qmc'`` only: points of the refinement round, rounded up
+            to a power of two; None uses ``n_points``.
+        check : {'raise', 'warn', 'skip'}, optional
+            How to handle count arguments that belong to the other ``method``.
+            Default is 'raise'.
         N : int, default=1000
             Number of samples to generate for the synthetic dataset at each
             parameter point.
@@ -364,7 +378,19 @@ class RegressorSearch(RegressorBase):
                     "func_x2y_jax; the jax search backend needs a "
                     "differentiable scatter function."
                 )
-        n_points = resolve_n_points(method, n_points)
+        box = _as_box(box)
+        n_par = len(box)
+        search, cell_widths, n_init, n, n_refine = normalize_search(
+            method,
+            n_par=n_par,
+            n_grid_init=n_grid_init,
+            n_grid=n_grid,
+            n_grid_refine=n_grid_refine,
+            n_points_init=n_points_init,
+            n_points=n_points,
+            n_points_refine=n_points_refine,
+            check=check,
+        )
 
         compare, batch_compare, search_seed, refine_seed = self._prepare_search_compare(
             x_obs,
@@ -376,8 +402,7 @@ class RegressorSearch(RegressorBase):
             y_err_range=y_err_range,
         )
 
-        w_index = len(params_list) + 1
-        n_par = len(params_list)
+        w_index = n_par + 1
 
         this_gen_new_box = partial(
             self.gen_new_box, **self._set_gen_new_box_kwargs(gen_new_box_kwargs)
@@ -386,16 +411,18 @@ class RegressorSearch(RegressorBase):
             self.gen_new_box, **self._set_gen_new_box_refine_kwargs(gen_new_box_refine_kwargs)
         )
 
-        res_arr = zoom_in_search(
+        res_arr = _run_zoom_in_search(
             compare,
-            params_list,
+            box,
             w_index,
             self.parser,
             this_gen_new_box,
-            method=method,
+            search=search,
+            cell_widths=cell_widths,
+            n_init=n_init,
+            n=n,
+            n_refine=n_refine,
             print_mean_std=self.print_mean_std,
-            n_points=n_points,
-            n_grid=n_grid,
             num_process=num_process,
             max_i=max_i,
             rtol=rtol,
@@ -407,7 +434,6 @@ class RegressorSearch(RegressorBase):
             stop_sigma=stop_sigma,
             stop_patience=stop_patience,
             refine=refine,
-            n_grid_refine=n_grid_refine,
             gen_new_box_refine=this_gen_new_box_refine,
             refine_seed=refine_seed,
         )
@@ -501,10 +527,12 @@ class RegressorKS(RegressorSearch):
         self,
         x_obs: ArrayLike,
         y_obs: ArrayLike,
-        params_list: list,
+        box: ArrayLike,
         *,
         method: str = "grid",
+        n_grid: int | list | None = None,
         n_points: int | None = None,
+        check: str = "raise",
         alpha: float = 0.05,
         N: int = 1000,
         permutations: int = 200,
@@ -550,16 +578,21 @@ class RegressorKS(RegressorSearch):
         ----------
         x_obs, y_obs : array_like
             The observed data.
-        params_list : list
-            The parameter points, one element per parameter, in the form of
-            ``method`` (as in :meth:`fit`): the axis of a grid, or the
-            ``(low, high)`` bounds of a point set's box; span them around the
-            estimate.
+        box : array_like
+            Search box around the estimate: one ``(low, high)`` pair per
+            parameter, used identically by ``method='grid'`` and
+            ``method='qmc'``.
         method : {'grid', 'qmc'}, optional
             A grid or a quasi-random point set. Default is 'grid'.
+        n_grid : int or list or None, optional
+            ``method='grid'`` only: values per axis — one count, or one per
+            parameter; None uses 10.
         n_points : int or None, optional
-            ``method='qmc'`` only (required there, refused by the grid): the
-            points of the set, rounded up to a power of two. Default is None.
+            ``method='qmc'`` only (required there): the points of the set,
+            rounded up to a power of two. Default is None.
+        check : {'raise', 'warn', 'skip'}, optional
+            How to handle count arguments belonging to the other ``method``.
+            Default is 'raise'.
         alpha : float, optional
             Coverage level of the set. Default is 0.05.
         N : int, optional
@@ -602,7 +635,10 @@ class RegressorKS(RegressorSearch):
             raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha}")
         if permutations < 1:
             raise ValueError(f"permutations must be at least 1, not {permutations}")
-        n_points = resolve_n_points(method, n_points)
+        box = _as_box(box)
+        search, edge_margin, n = normalize_single_search(
+            method, n_par=len(box), n_grid=n_grid, n_points=n_points, check=check
+        )
         compare, batch_compare, search_seed, _ = self._prepare_search_compare(
             x_obs,
             y_obs,
@@ -614,16 +650,16 @@ class RegressorKS(RegressorSearch):
             compare_constructor=partial(construct_ks_compare, permutations=permutations),
             batch_kwargs={"permutations": permutations},
         )
-        search = grid_search if method == "grid" else partial(qmc_search, n_points=n_points)
         res_arr = search(
             compare,
-            params_list,
+            box,
+            n,
             self.parser,
             num_process=num_process,
             batch_func=batch_compare,
             seed=search_seed,
         )
-        return _confidence_set(res_arr, params_list, method=method, n_points=n_points, alpha=alpha)
+        return _confidence_set(res_arr, box, alpha=alpha, edge_margin=edge_margin(box, n))
 
 
 class RegressorEnergyPT(RegressorSearch):
@@ -794,10 +830,12 @@ class RegressorEnergyPT(RegressorSearch):
         self,
         x_obs: ArrayLike,
         y_obs: ArrayLike,
-        params_list: list,
+        box: ArrayLike,
         *,
         method: str = "grid",
+        n_grid: int | list | None = None,
         n_points: int | None = None,
+        check: str = "raise",
         alpha: float = 0.05,
         N: int = 1000,
         num_process: int = 10,
@@ -833,16 +871,21 @@ class RegressorEnergyPT(RegressorSearch):
         ----------
         x_obs, y_obs : array_like
             The observed data.
-        params_list : list
-            The parameter points, one element per parameter, in the form of
-            ``method`` (as in :meth:`fit`): the axis of a grid, or the
-            ``(low, high)`` bounds of a point set's box; span them around the
-            estimate.
+        box : array_like
+            Search box around the estimate: one ``(low, high)`` pair per
+            parameter, used identically by ``method='grid'`` and
+            ``method='qmc'``.
         method : {'grid', 'qmc'}, optional
             A grid or a quasi-random point set. Default is 'grid'.
+        n_grid : int or list or None, optional
+            ``method='grid'`` only: values per axis — one count, or one per
+            parameter; None uses 10.
         n_points : int or None, optional
-            ``method='qmc'`` only (required there, refused by the grid): the
-            points of the set, rounded up to a power of two. Default is None.
+            ``method='qmc'`` only (required there): the points of the set,
+            rounded up to a power of two. Default is None.
+        check : {'raise', 'warn', 'skip'}, optional
+            How to handle count arguments belonging to the other ``method``.
+            Default is 'raise'.
         alpha : float, optional
             Coverage level of the set. Default is 0.05.
         N : int, optional
@@ -882,7 +925,10 @@ class RegressorEnergyPT(RegressorSearch):
                 "confidence_set inverts the exact permutation test; it needs "
                 f"weight='permutation', not the closed-form {self.weight!r}"
             )
-        n_points = resolve_n_points(method, n_points)
+        box = _as_box(box)
+        search, edge_margin, n = normalize_single_search(
+            method, n_par=len(box), n_grid=n_grid, n_points=n_points, check=check
+        )
         compare, batch_compare, search_seed, _ = self._prepare_search_compare(
             x_obs,
             y_obs,
@@ -892,16 +938,16 @@ class RegressorEnergyPT(RegressorSearch):
             y_range=y_range,
             y_err_range=y_err_range,
         )
-        search = grid_search if method == "grid" else partial(qmc_search, n_points=n_points)
         res_arr = search(
             compare,
-            params_list,
+            box,
+            n,
             self.parser,
             num_process=num_process,
             batch_func=batch_compare,
             seed=search_seed,
         )
-        return _confidence_set(res_arr, params_list, method=method, n_points=n_points, alpha=alpha)
+        return _confidence_set(res_arr, box, alpha=alpha, edge_margin=edge_margin(box, n))
 
 
 class _PositiveSigmaSearchMixin:

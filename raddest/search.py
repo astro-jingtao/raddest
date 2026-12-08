@@ -14,7 +14,6 @@ returns.
 
 from __future__ import annotations
 
-from functools import partial
 import itertools
 from typing import Callable
 import warnings
@@ -28,6 +27,9 @@ from statsmodels.stats.weightstats import DescrStatsW
 from raddest.tools import ensure_power_of_two
 
 SEARCH_METHODS = ("grid", "qmc")
+CHECK_MODES = ("skip", "warn", "raise")
+DEFAULT_N_GRID = 10
+DEFAULT_N_GRID_REFINE = 20
 
 
 def get_weighted_res(
@@ -166,23 +168,6 @@ def grid_search(
     return parser(res, iargs)
 
 
-def resolve_n_points(method: str, n_points: int | None) -> int | None:
-    """The point count that goes with a search ``method``: the grid takes
-    none (``n_points`` given is an error), the point set needs one, rounded
-    up to a power of two (:func:`raddest.tools.ensure_power_of_two`)."""
-    if method not in SEARCH_METHODS:
-        raise ValueError(f"method must be one of {SEARCH_METHODS}, not {method!r}")
-    if method == "grid":
-        if n_points is not None:
-            raise ValueError(
-                "n_points is the point count of method='qmc'; the grid takes n_grid points per axis"
-            )
-        return None
-    if n_points is None:
-        raise ValueError("method='qmc' needs n_points, the number of points of a round")
-    return ensure_power_of_two(n_points, name="n_points")
-
-
 def _sobol_points(box: np.ndarray, n_points: int, seed: int | None) -> np.ndarray:
     """``n_points`` scrambled Sobol points of the ``(n_par, 2)`` box, as an
     ``(n_points, n_par)`` array. ``seed`` fixes the scramble."""
@@ -225,12 +210,26 @@ def qmc_search(
     return parser(res, iargs)
 
 
+def _validate_grid_counts(n: int | list, n_par: int) -> list[int]:
+    """Grid counts per parameter: one int broadcast to ``n_par``, or a
+    length-``n_par`` sequence, each at least 1."""
+    if isinstance(n, (int, np.integer)):
+        counts = [n] * n_par
+    else:
+        counts = list(n)
+        if len(counts) != n_par:
+            raise ValueError(f"expected one grid count per parameter ({n_par}), got {len(counts)}")
+    if any(isinstance(c, bool) or int(c) < 1 for c in counts):
+        raise ValueError(f"grid counts must be at least 1, got {counts}")
+    return [int(c) for c in counts]
+
+
 def box_to_grid(box: ArrayLike, n: int | list) -> list[np.ndarray]:
     """The axes of the grid laid on a ``box``: ``n`` equally spaced values
     from low to high on each axis (one count, or one per parameter)."""
     box = _as_box(box)
-    n = [n] * len(box) if isinstance(n, int) else list(n)
-    return [np.linspace(low, high, int(n_i)) for (low, high), n_i in zip(box, n)]
+    counts = _validate_grid_counts(n, len(box))
+    return [np.linspace(low, high, n_i) for (low, high), n_i in zip(box, counts)]
 
 
 def _settled(
@@ -244,7 +243,7 @@ def _settled(
 ) -> bool:
     """Whether the weighted center moved by less than ``sigma`` standard
     errors (the Kish standard error ``se`` of the weighted mean under the
-    grid's weights), or by less than ``atol + rtol * |mean|`` where that is
+    search's weights), or by less than ``atol + rtol * |mean|`` where that is
     larger, in every parameter. A NaN center (no weight at all) never
     settles."""
     if not np.all(np.isfinite(mean)) or not np.all(np.isfinite(mean_old)):
@@ -253,46 +252,158 @@ def _settled(
     return bool(np.all(np.abs(mean - mean_old) < np.maximum(sigma * se, floor)))
 
 
-def _search_for(method: str, n_points: int | None) -> tuple[Callable, int | None]:
-    """The search named by ``method`` with its point count resolved
-    (:func:`resolve_n_points`)."""
-    n_points = resolve_n_points(method, n_points)
-    search = grid_search if method == "grid" else partial(qmc_search, n_points=n_points)
-    return search, n_points
+def _check_method_args(method: str, mismatched: list[str], *, check: str) -> None:
+    """Check arguments that belong to the other search method under ``check``
+    (``'raise'``, ``'warn'``, or ``'skip'``)."""
+    if check not in CHECK_MODES:
+        raise ValueError(f"check must be one of {CHECK_MODES}, not {check!r}")
+    if not mismatched or check == "skip":
+        return
+    message = f"method={method!r} does not use {', '.join(mismatched)}"
+    if check == "raise":
+        raise ValueError(message)
+    warnings.warn(message, UserWarning, stacklevel=3)
 
 
-def _first_params(params: list, method: str) -> list | np.ndarray:
-    """The first round's parameter set in the search's own form: the axes
-    of the grid, or the box of the point set."""
-    return _as_grid(params) if method == "grid" else _as_box(params)
+def _grid_round_search(
+    func: Callable,
+    box: np.ndarray,
+    n: list[int],
+    parser: Callable,
+    *,
+    num_process: int = 10,
+    batch_func: Callable | None = None,
+    seed: int | None = None,
+) -> np.ndarray:
+    return grid_search(
+        func, box_to_grid(box, n), parser, num_process=num_process, batch_func=batch_func, seed=seed
+    )
 
 
-def _cell_widths(params: list, method: str, n_points: int | None) -> np.ndarray:
-    """The width of one cell of a parameter set along each axis: the spacing
-    of a grid's axis, or the box's width over the point count of a point set
-    (at a power of two, the width of the equal bin that holds one point)."""
+def _qmc_round_search(
+    func: Callable,
+    box: np.ndarray,
+    n: int,
+    parser: Callable,
+    *,
+    num_process: int = 10,
+    batch_func: Callable | None = None,
+    seed: int | None = None,
+) -> np.ndarray:
+    return qmc_search(
+        func, box, parser, num_process=num_process, batch_func=batch_func, n_points=n, seed=seed
+    )
+
+
+def _grid_cell_widths(box: np.ndarray, n: list[int]) -> np.ndarray:
+    """Grid spacing along each axis of ``box`` with ``n`` values per axis
+    (0 on a single-point axis)."""
+    return np.array([(high - low) / (k - 1) if k > 1 else 0.0 for (low, high), k in zip(box, n)])
+
+
+def _qmc_cell_widths(box: np.ndarray, n: int) -> np.ndarray:
+    """Width of one equal bin along each axis of ``box`` for ``n`` Sobol
+    points."""
+    return np.array([(high - low) / n for low, high in box])
+
+
+def _grid_edge_margin(box: np.ndarray, n: list[int]) -> np.ndarray:
+    """A grid places points on the exact box bounds, so the edge margin is 0."""
+    return np.zeros(len(box))
+
+
+def normalize_search(
+    method: str,
+    *,
+    n_par: int,
+    n_grid_init: int | list | None = None,
+    n_grid: int | list | None = None,
+    n_grid_refine: int | list | None = None,
+    n_points_init: int | None = None,
+    n_points: int | None = None,
+    n_points_refine: int | None = None,
+    check: str = "raise",
+) -> tuple[Callable, Callable, list[int] | int, list[int] | int, list[int] | int]:
+    """Validate ``method`` and the six count arguments once at entry, cross-
+    checking mismatched arguments under ``check``, and return the unified
+    ``(search, cell_widths, n_init, n, n_refine)`` for method-agnostic rounds.
+
+    After this call every round takes ``(box, n)`` and never branches on
+    ``method`` again: ``search(func, box, n, parser, ...)`` evaluates one round
+    and ``cell_widths(box, n)`` returns its per-axis cell width.
+    """
+    if method not in SEARCH_METHODS:
+        raise ValueError(f"method must be one of {SEARCH_METHODS}, not {method!r}")
     if method == "grid":
-        return np.array(
-            [(axis[-1] - axis[0]) / (axis.size - 1) if axis.size > 1 else 0.0 for axis in params]
+        mismatched = [
+            name
+            for name, val in (
+                ("n_points_init", n_points_init),
+                ("n_points", n_points),
+                ("n_points_refine", n_points_refine),
+            )
+            if val is not None
+        ]
+        _check_method_args(method, mismatched, check=check)
+        n = _validate_grid_counts(DEFAULT_N_GRID if n_grid is None else n_grid, n_par)
+        n_init = n if n_grid_init is None else _validate_grid_counts(n_grid_init, n_par)
+        n_refine = _validate_grid_counts(
+            DEFAULT_N_GRID_REFINE if n_grid_refine is None else n_grid_refine, n_par
         )
-    return np.array([(high - low) / n_points for low, high in params])
+        return _grid_round_search, _grid_cell_widths, n_init, n, n_refine
+    mismatched = [
+        name
+        for name, val in (
+            ("n_grid_init", n_grid_init),
+            ("n_grid", n_grid),
+            ("n_grid_refine", n_grid_refine),
+        )
+        if val is not None
+    ]
+    _check_method_args(method, mismatched, check=check)
+    if n_points is None:
+        raise ValueError("method='qmc' needs n_points, the number of points of a round")
+    n = ensure_power_of_two(n_points, name="n_points")
+    n_init = (
+        n if n_points_init is None else ensure_power_of_two(n_points_init, name="n_points_init")
+    )
+    n_refine = (
+        n
+        if n_points_refine is None
+        else ensure_power_of_two(n_points_refine, name="n_points_refine")
+    )
+    return _qmc_round_search, _qmc_cell_widths, n_init, n, n_refine
 
 
-def _next_params(
+def normalize_single_search(
+    method: str,
+    *,
+    n_par: int,
+    n_grid: int | list | None = None,
+    n_points: int | None = None,
+    check: str = "raise",
+) -> tuple[Callable, Callable, list[int] | int]:
+    """Single-round counterpart of :func:`normalize_search` (for
+    ``confidence_set``): returns ``(search, edge_margin, n)`` where
+    ``edge_margin(box, n)`` gives the per-axis censoring margin (0 on a grid,
+    one Sobol bin on a point set)."""
+    search, cell_widths, _, n, _ = normalize_search(
+        method, n_par=n_par, n_grid=n_grid, n_points=n_points, check=check
+    )
+    edge_margin = _grid_edge_margin if method == "grid" else cell_widths
+    return search, edge_margin, n
+
+
+def _next_box(
     res_arr: np.ndarray,
     gen_new_box: Callable,
     *,
-    method: str,
-    n_grid: int | list,
     n_par: int,
     w_index: int,
     d_cell: np.ndarray,
-) -> list | np.ndarray:
-    """The next round's parameter set: the box ``gen_new_box`` reads off the
-    last round — told the width of one cell of that round per axis — as the
-    axes laid on it (the grid) or as the box itself."""
-    box = _as_box(gen_new_box(res_arr, n_par=n_par, w_index=w_index, d_cell=d_cell))
-    return box_to_grid(box, n_grid) if method == "grid" else box
+) -> np.ndarray:
+    """The next round's box read off the last round's results and cell width."""
+    return _as_box(gen_new_box(res_arr, n_par=n_par, w_index=w_index, d_cell=d_cell))
 
 
 def _moved_within(
@@ -314,17 +425,19 @@ def _moved_within(
     return _settled(mean, mean_old, std / np.sqrt(n_eff), sigma=sigma, rtol=rtol, atol=atol)
 
 
-def zoom_in_search(
+def _run_zoom_in_search(
     func: Callable,
-    params: list,
+    box: np.ndarray,
     w_index: int,
     parser: Callable,
     gen_new_box: Callable,
     *,
-    method: str,
+    search: Callable,
+    cell_widths: Callable,
+    n_init: list[int] | int,
+    n: list[int] | int,
+    n_refine: list[int] | int,
     print_mean_std: Callable,
-    n_points: int | None = None,
-    n_grid: int | list = 10,
     num_process: int = 10,
     max_i: int = 10,
     rtol: float = 1e-3,
@@ -336,54 +449,24 @@ def zoom_in_search(
     stop_sigma: float = 2.0,
     stop_patience: int = 2,
     refine: bool = False,
-    n_grid_refine: int | list = 20,
     gen_new_box_refine: Callable | None = None,
     refine_seed: int | None = None,
 ) -> np.ndarray:
-    """Iterate a parameter search with the region regenerated from the
-    weighted fit, stopping when the zoom has settled or after ``max_i``
-    rounds.
-
-    ``method`` names the search, explicitly: ``'grid'`` evaluates the
-    cartesian product of ``n_grid`` values per axis (:func:`grid_search`),
-    ``'qmc'`` evaluates ``n_points`` quasi-random points of the round's box
-    (:func:`qmc_search`; required there, refused by the grid). ``params`` is
-    the first round in the search's own form: the axes of the grid, or the
-    box — one ``(low, high)`` pair per parameter — of the point set.
-
-    After every round ``gen_new_box(res_arr, n_par=..., w_index=...,
-    d_cell=...)`` returns the next region as a box, whatever the method —
-    ``d_cell`` is the width of one cell of the round just evaluated, per axis,
-    which lets a generator floor its box at a resolution it knows; the grid
-    is laid on the box with ``n_grid`` values per axis (one count, or one per
-    parameter). With
-    ``refine`` the loop ends with one more search on the box that
-    ``gen_new_box_refine`` (by default ``gen_new_box``) reads off the last
-    round, with ``n_grid_refine`` values per axis on the grid and the same
-    ``n_points`` on the point set. ``seed`` gives each round its own child
-    seed for the per-point draws and the scramble; ``refine_seed`` is the
-    refinement round's seed (None: a child of ``seed``, like any round).
-
-    Settled (:func:`_settled`): for ``stop_patience`` consecutive rounds, the
-    weighted center of every parameter moved by less than ``stop_sigma`` times
-    its standard error under the weights — the weighted std over the square
-    root of the effective number of points, ``(sum w)^2 / sum w^2`` — or by
-    less than ``atol + rtol * |center|`` where that is larger. Every round
-    draws fresh synthetic noise, so the center wanders round to round at that
-    scale even when the region has stopped moving; a plain relative tolerance
-    on the center does not fire at that noise, and a relative tolerance is
-    meaningless for a parameter whose center sits near zero. ``early_stop=False``
-    always runs the ``max_i`` rounds.
-    """
-    n_par = len(params)
-    search, n_points = _search_for(method, n_points)
-    params = _first_params(params, method)
+    """Method-agnostic zoom-in loop operating solely on ``(box, n)``."""
+    n_par = len(box)
     round_seeds = child_seeds(seed, 1 + max_i)
     if refine_seed is None:
         refine_seed = child_seeds(seed, 1)[0]
 
+    n_curr = n_init
     res_arr = search(
-        func, params, parser, num_process=num_process, batch_func=batch_func, seed=round_seeds[0]
+        func,
+        box,
+        n_curr,
+        parser,
+        num_process=num_process,
+        batch_func=batch_func,
+        seed=round_seeds[0],
     )
     res_mean, res_std = get_weighted_res(res_arr[:, :n_par].T, res_arr[:, w_index])
     if verbose:
@@ -393,19 +476,13 @@ def zoom_in_search(
     settled = False
 
     for i in range(max_i):
-        d_cell = _cell_widths(params, method, n_points)
-        params = _next_params(
-            res_arr,
-            gen_new_box,
-            method=method,
-            n_grid=n_grid,
-            n_par=n_par,
-            w_index=w_index,
-            d_cell=d_cell,
-        )
+        d_cell = cell_widths(box, n_curr)
+        box = _next_box(res_arr, gen_new_box, n_par=n_par, w_index=w_index, d_cell=d_cell)
+        n_curr = n
         res_arr = search(
             func,
-            params,
+            box,
+            n_curr,
             parser,
             num_process=num_process,
             batch_func=batch_func,
@@ -440,21 +517,131 @@ def zoom_in_search(
         print(f"settled: the center moved within {stop_sigma} se for {stop_patience} rounds")
 
     if refine:
-        d_cell = _cell_widths(params, method, n_points)
-        params = _next_params(
+        d_cell = cell_widths(box, n_curr)
+        box = _next_box(
             res_arr,
             gen_new_box_refine or gen_new_box,
-            method=method,
-            n_grid=n_grid_refine,
             n_par=n_par,
             w_index=w_index,
             d_cell=d_cell,
         )
         res_arr = search(
-            func, params, parser, num_process=num_process, batch_func=batch_func, seed=refine_seed
+            func,
+            box,
+            n_refine,
+            parser,
+            num_process=num_process,
+            batch_func=batch_func,
+            seed=refine_seed,
         )
 
     return res_arr
+
+
+def zoom_in_search(
+    func: Callable,
+    box: ArrayLike,
+    w_index: int,
+    parser: Callable,
+    gen_new_box: Callable,
+    *,
+    method: str,
+    print_mean_std: Callable,
+    n_grid_init: int | list | None = None,
+    n_grid: int | list | None = None,
+    n_grid_refine: int | list | None = None,
+    n_points_init: int | None = None,
+    n_points: int | None = None,
+    n_points_refine: int | None = None,
+    check: str = "raise",
+    num_process: int = 10,
+    max_i: int = 10,
+    rtol: float = 1e-3,
+    atol: float = 1e-3,
+    verbose: bool = False,
+    batch_func: Callable | None = None,
+    seed: int | None = None,
+    early_stop: bool = True,
+    stop_sigma: float = 2.0,
+    stop_patience: int = 2,
+    refine: bool = False,
+    gen_new_box_refine: Callable | None = None,
+    refine_seed: int | None = None,
+) -> np.ndarray:
+    """Iterate a parameter search with the region regenerated from the
+    weighted fit, stopping when the zoom has settled or after ``max_i``
+    rounds.
+
+    ``box`` is always one ``(low, high)`` pair per parameter, regardless of
+    ``method``. ``method`` names the search explicitly: ``'grid'`` lays a
+    cartesian grid on each round's box (``n_grid_init`` values per axis in
+    round 0, defaulting to ``n_grid``; ``n_grid`` in each zoom round, default
+    10; ``n_grid_refine`` in refinement, default 20), and ``'qmc'`` evaluates
+    a scrambled Sobol point set of each round's box (``n_points_init`` in
+    round 0 and ``n_points_refine`` in refinement, both defaulting to the
+    required ``n_points``; each rounded up to a power of two). Passing count
+    arguments that belong to the other method is handled by ``check``:
+    ``'raise'`` (default), ``'warn'``, or ``'skip'``.
+
+    After every round ``gen_new_box(res_arr, n_par=..., w_index=...,
+    d_cell=...)`` returns the next region as a box, whatever the method —
+    ``d_cell`` is the width of one cell of the round just evaluated, per axis,
+    which lets a generator floor its box at a resolution it knows. With
+    ``refine`` the loop ends with one more search on the box that
+    ``gen_new_box_refine`` (by default ``gen_new_box``) reads off the last
+    round. ``seed`` gives each round its own child seed for the per-point
+    draws and the scramble; ``refine_seed`` is the refinement round's seed
+    (None: a child of ``seed``, like any round).
+
+    Settled (:func:`_settled`): for ``stop_patience`` consecutive rounds, the
+    weighted center of every parameter moved by less than ``stop_sigma`` times
+    its standard error under the weights — the weighted std over the square
+    root of the effective number of points, ``(sum w)^2 / sum w^2`` — or by
+    less than ``atol + rtol * |center|`` where that is larger. Every round
+    draws fresh synthetic noise, so the center wanders round to round at that
+    scale even when the region has stopped moving; a plain relative tolerance
+    on the center does not fire at that noise, and a relative tolerance is
+    meaningless for a parameter whose center sits near zero. ``early_stop=False``
+    always runs the ``max_i`` rounds.
+    """
+    box = _as_box(box)
+    search, cell_widths, n_init, n, n_refine = normalize_search(
+        method,
+        n_par=len(box),
+        n_grid_init=n_grid_init,
+        n_grid=n_grid,
+        n_grid_refine=n_grid_refine,
+        n_points_init=n_points_init,
+        n_points=n_points,
+        n_points_refine=n_points_refine,
+        check=check,
+    )
+    return _run_zoom_in_search(
+        func,
+        box,
+        w_index,
+        parser,
+        gen_new_box,
+        search=search,
+        cell_widths=cell_widths,
+        n_init=n_init,
+        n=n,
+        n_refine=n_refine,
+        print_mean_std=print_mean_std,
+        num_process=num_process,
+        max_i=max_i,
+        rtol=rtol,
+        atol=atol,
+        verbose=verbose,
+        batch_func=batch_func,
+        seed=seed,
+        early_stop=early_stop,
+        stop_sigma=stop_sigma,
+        stop_patience=stop_patience,
+        refine=refine,
+        gen_new_box_refine=gen_new_box_refine,
+        refine_seed=refine_seed,
+    )
 
 
 def _per_parameter(value: int | float | list, n_par: int) -> list:

@@ -57,15 +57,16 @@ regressor = LogLinearKS(xflow, yflow, seed=0)
 params_mean, params_std, res_arr = regressor.fit(
     x_obs,
     y_obs,
-    params_list=[np.linspace(0.5, 1.5, 7), np.linspace(-0.1, 0.3, 7), np.linspace(0.1, 0.3, 5)],
+    box=[(0.5, 1.5), (-0.1, 0.3), (0.1, 0.3)],
+    n_grid_init=[7, 7, 5],
 )  # the p-weighted mean and width of the final grid (the width is not an interval), and every (k, b, sig, D, p)
-params_list = [
-    np.linspace(params_mean[0] - 0.5, params_mean[0] + 0.5, 11),
-    np.linspace(params_mean[1] - 0.4, params_mean[1] + 0.4, 11),
-    np.linspace(params_mean[2] - 0.1, params_mean[2] + 0.1, 6),
+cs_box = [
+    (params_mean[0] - 0.5, params_mean[0] + 0.5),
+    (params_mean[1] - 0.4, params_mean[1] + 0.4),
+    (params_mean[2] - 0.1, params_mean[2] + 0.1),
 ]
 cs = regressor.confidence_set(
-    x_obs, y_obs, params_list, permutations=200
+    x_obs, y_obs, cs_box, n_grid=[11, 11, 6], permutations=200
 )  # the exact 95% set {theta : p(theta) > 0.05}; cs.lower / cs.upper project it on the axes
 ```
 

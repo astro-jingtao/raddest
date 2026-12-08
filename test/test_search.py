@@ -17,9 +17,10 @@ from raddest.search import (
     gen_new_box_quantile,
     get_weighted_res,
     grid_search,
+    normalize_search,
+    normalize_single_search,
     qmc_search,
     quantile,
-    resolve_n_points,
     zoom_in_search,
 )
 
@@ -113,11 +114,12 @@ class TestZoomInSearch:
     def test_verbose_and_converge(self, capsys):
         res_arr = zoom_in_search(
             quad_compare,
-            AXES,
+            BOX,
             4,
             parser,
             gen_new_box_mean_std,
             method="grid",
+            n_grid_init=[3, 3, 2],
             print_mean_std=lambda m, s: print("mean", m, "std", s),
             num_process=2,
             max_i=3,
@@ -127,8 +129,6 @@ class TestZoomInSearch:
         assert "mean" in capsys.readouterr().out
 
     def test_max_iterations(self, capsys):
-        params = [np.linspace(1, 3, 2), np.linspace(0, 2, 2), np.linspace(0, 1, 2)]
-
         def drifting_box(res_arr, *, n_par, w_index, **kwargs):
             # each call shifts the box, so the weighted means keep moving
             # and the convergence check never passes
@@ -138,11 +138,13 @@ class TestZoomInSearch:
 
         res_arr = zoom_in_search(
             quad_compare,
-            params,
+            BOX,
             4,
             parser,
             drifting_box,
             method="grid",
+            n_grid_init=2,
+            n_grid=2,
             print_mean_std=lambda m, s: None,
             num_process=2,
             max_i=2,
@@ -160,20 +162,21 @@ class TestZoomInSearch:
 
         res_arr = zoom_in_search(
             quad_compare,
-            AXES,
+            BOX,
             4,
             parser,
             gen_new_box_mean_std,
             method="grid",
             print_mean_std=lambda m, s: None,
             max_i=2,
+            n_grid_init=[3, 3, 2],
             n_grid=[3, 4, 5],
             batch_func=recording_batch,
             refine=True,
             n_grid_refine=4,
             seed=0,
         )
-        # the first round is the given axes (3 x 3 x 2), every zoom round a
+        # the first round uses n_grid_init (3 x 3 x 2), every zoom round a
         # 3 x 4 x 5 grid on the box the generator returned, the refinement a
         # 4^3 grid on the box read off the last round
         assert [s.shape for s in searched] == [(18, 3), (60, 3), (60, 3), (64, 3)]
@@ -196,11 +199,12 @@ class TestZoomInEarlyStop:
 
         res_arr = zoom_in_search(
             quad_compare,
-            AXES,
+            BOX,
             4,
             parser,
             counting_gen_new_box,
             method="grid",
+            n_grid_init=[3, 3, 2],
             print_mean_std=lambda m, s: None,
             num_process=2,
             **kw,
@@ -237,14 +241,15 @@ class TestZoomInEarlyStop:
             r = (k - 2) ** 2 + b**2 + (c - 0.5) ** 2
             return r, np.clip(np.exp(-10 * r) + rng.normal(0, 0.05), 1e-6, None)
 
-        params = [np.linspace(1, 3, 3), np.linspace(-1, 1, 3), np.linspace(0, 1, 2)]
+        box = [(1, 3), (-1, 1), (0, 1)]
         res_arr = zoom_in_search(
             noisy_zero_compare,
-            params,
+            box,
             4,
             parser,
             gen_new_box_mean_std,
             method="grid",
+            n_grid_init=[3, 3, 2],
             print_mean_std=lambda m, s: None,
             num_process=2,
             max_i=30,
@@ -257,8 +262,6 @@ class TestZoomInEarlyStop:
         assert abs(best[1]) < 0.3
 
     def test_drifting_box_never_settles(self, capsys):
-        params = [np.linspace(1, 3, 2), np.linspace(0, 2, 2), np.linspace(0, 1, 2)]
-
         def drifting_box(res_arr, *, n_par, w_index, **kwargs):
             drifting_box.i = getattr(drifting_box, "i", 0) + 1
             off = 0.3 * drifting_box.i
@@ -266,11 +269,13 @@ class TestZoomInEarlyStop:
 
         zoom_in_search(
             quad_compare,
-            params,
+            BOX,
             4,
             parser,
             drifting_box,
             method="grid",
+            n_grid_init=2,
+            n_grid=2,
             print_mean_std=lambda m, s: None,
             num_process=2,
             max_i=2,
@@ -306,11 +311,12 @@ class TestZoomInSearchBatch:
     def test_zoom_in_batch_converges(self):
         res_arr = zoom_in_search(
             quad_compare,
-            AXES,
+            BOX,
             4,
             parser,
             gen_new_box_mean_std,
             method="grid",
+            n_grid_init=[3, 3, 2],
             print_mean_std=lambda m, s: None,
             max_i=3,
             batch_func=quad_batch,
@@ -407,40 +413,84 @@ class TestQmcSearch:
             )
 
 
-class TestResolveNPoints:
-    """The method is explicit: the grid refuses a point count, the point set
-    needs one."""
+class TestNormalizeSearch:
+    """Entry-point normalization of ``method``, the six counts, and
+    cross-method checking (``check='raise'|'warn'|'skip'``)."""
 
-    def test_the_grid_refuses_n_points(self):
-        assert resolve_n_points("grid", None) is None
-        with pytest.raises(ValueError, match="n_points is the point count of method='qmc'"):
-            resolve_n_points("grid", 64)
+    def test_grid_defaults_and_custom_counts(self):
+        _, cell_widths, n_init, n, n_refine = normalize_search("grid", n_par=3)
+        assert n_init == [10, 10, 10]
+        assert n == [10, 10, 10]
+        assert n_refine == [20, 20, 20]
+        # n_grid_init falls back to n_grid when omitted
+        _, _, n_init2, n2, n_refine2 = normalize_search("grid", n_par=3, n_grid=5)
+        assert n_init2 == n2 == [5, 5, 5]
+        assert n_refine2 == [20, 20, 20]
+        # single-point axis gives 0 cell width
+        np.testing.assert_array_equal(cell_widths(np.array(BOX), [1, 3, 5]), [0.0, 1.0, 0.25])
+        with pytest.raises(ValueError, match="expected one grid count per parameter"):
+            normalize_search("grid", n_par=3, n_grid=[3, 4])
+        with pytest.raises(ValueError, match="grid counts must be at least 1"):
+            normalize_search("grid", n_par=3, n_grid=[3, 0, 5])
+        with pytest.raises(ValueError, match="grid counts must be at least 1"):
+            normalize_search("grid", n_par=3, n_grid=True)
 
-    def test_the_point_set_needs_n_points_and_rounds_them(self):
-        assert resolve_n_points("qmc", 64) == 64
+    def test_qmc_defaults_and_custom_counts(self, capsys):
+        _, _, n_init, n, n_refine = normalize_search("qmc", n_par=3, n_points=64)
+        assert (n_init, n, n_refine) == (64, 64, 64)
+        _, _, n_init2, n2, n_refine2 = normalize_search(
+            "qmc", n_par=3, n_points_init=50, n_points=64, n_points_refine=100
+        )
+        assert (n_init2, n2, n_refine2) == (64, 64, 128)
+        out = capsys.readouterr().out
+        assert "n_points_init=50 is not a power of 2, rounding to 64" in out
+        assert "n_points_refine=100 is not a power of 2, rounding to 128" in out
         with pytest.raises(ValueError, match="method='qmc' needs n_points"):
-            resolve_n_points("qmc", None)
+            normalize_search("qmc", n_par=3)
         with pytest.raises(ValueError, match="n_points must be at least 1"):
-            resolve_n_points("qmc", 0)
+            normalize_search("qmc", n_par=3, n_points=0)
 
-    def test_an_unknown_method_is_refused(self):
+    def test_cross_method_check_modes(self):
+        with pytest.raises(ValueError, match="method='grid' does not use n_points"):
+            normalize_search("grid", n_par=3, n_points=64)
+        with pytest.raises(ValueError, match="method='qmc' does not use n_grid, n_grid_refine"):
+            normalize_search("qmc", n_par=3, n_points=64, n_grid=5, n_grid_refine=10)
+        with pytest.warns(UserWarning, match="method='grid' does not use n_points_refine"):
+            normalize_search("grid", n_par=3, n_points_refine=128, check="warn")
+        with pytest.warns(UserWarning, match="method='qmc' does not use n_grid_init"):
+            normalize_search("qmc", n_par=3, n_points=64, n_grid_init=4, check="warn")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            normalize_search("grid", n_par=3, n_points=64, check="skip")
+            normalize_search("qmc", n_par=3, n_points=64, n_grid=5, check="skip")
+        with pytest.raises(ValueError, match="check must be one of"):
+            normalize_search("grid", n_par=3, check="ignore")
         with pytest.raises(ValueError, match="method must be one of"):
-            resolve_n_points("sobol", 64)
+            normalize_search("sobol", n_par=3, n_points=64)
 
-    def test_zoom_in_search_takes_the_method_keyword_only_and_checks_it(self, capsys):
+    def test_single_search_edge_margins(self):
+        box = np.array(BOX, dtype=float)
+        _, margin_grid, n_grid = normalize_single_search("grid", n_par=3, n_grid=[4, 5, 6])
+        assert n_grid == [4, 5, 6]
+        np.testing.assert_array_equal(margin_grid(box, n_grid), [0.0, 0.0, 0.0])
+        _, margin_qmc, n_qmc = normalize_single_search("qmc", n_par=3, n_points=64)
+        assert n_qmc == 64
+        np.testing.assert_allclose(margin_qmc(box, n_qmc), [(hi - lo) / 64 for lo, hi in BOX])
+
+    def test_zoom_in_search_takes_box_and_method_keyword_only(self, capsys):
         with pytest.raises(TypeError, match="method"):
             zoom_in_search(
                 quad_compare,
-                AXES,
+                BOX,
                 4,
                 parser,
                 gen_new_box_mean_std,
                 print_mean_std=lambda m, s: None,
             )
-        with pytest.raises(ValueError, match="n_points is the point count of method='qmc'"):
+        with pytest.raises(ValueError, match="method='grid' does not use n_points"):
             zoom_in_search(
                 quad_compare,
-                AXES,
+                BOX,
                 4,
                 parser,
                 gen_new_box_mean_std,
@@ -460,7 +510,7 @@ class TestResolveNPoints:
                 print_mean_std=lambda m, s: None,
                 batch_func=quad_batch,
             )
-        # each search takes its own first-round form: no axis stands for a box
+        # every method takes a box, never grid axes
         with pytest.raises(ValueError, match=r"one \(low, high\) pair per parameter"):
             zoom_in_search(
                 quad_compare,
@@ -468,8 +518,7 @@ class TestResolveNPoints:
                 4,
                 parser,
                 gen_new_box_mean_std,
-                method="qmc",
-                n_points=64,
+                method="grid",
                 print_mean_std=lambda m, s: None,
                 batch_func=quad_batch,
             )
@@ -552,15 +601,16 @@ class TestZoomInSearchQmc:
         for seen, box in zip(seen_cells, boxes):
             np.testing.assert_allclose(seen, [(high - low) / 64 for low, high in box])
 
-    def test_the_refinement_is_a_point_set_of_the_refine_box(self):
-        boxes = []
+    def test_init_and_refine_point_counts_are_independent(self):
+        boxes = [BOX]
+        seen_cells = []
+        searched = []
 
         def recording_gen(res_arr, **kwargs):
+            seen_cells.append(np.array(kwargs["d_cell"]))
             box = gen_new_box_mean_std(res_arr, **kwargs)
             boxes.append([(low, high) for low, high in box])
             return box
-
-        searched = []
 
         def recording_batch(points):
             searched.append(np.array(points, dtype=float))
@@ -573,19 +623,23 @@ class TestZoomInSearchQmc:
             parser,
             recording_gen,
             method="qmc",
+            n_points_init=32,
             n_points=64,
+            n_points_refine=128,
             print_mean_std=lambda m, s: None,
             max_i=2,
             batch_func=recording_batch,
             refine=True,
-            n_grid_refine=3,  # the grid's knob: unused by the point set
             seed=0,
         )
-        # the first round on the given box, two zoom rounds, then the
-        # refinement: each on its box
-        assert len(boxes) == 3
-        assert len(searched) == 4
-        assert res.shape == (64, 5)
+        # round 0 uses n_points_init (32), zoom rounds use n_points (64),
+        # refinement uses n_points_refine (128)
+        assert [s.shape for s in searched] == [(32, 3), (64, 3), (64, 3), (128, 3)]
+        assert res.shape == (128, 5)
+        # cell width after round 0 reflects n_points_init=32; after zoom rounds n_points=64
+        np.testing.assert_allclose(seen_cells[0], [(hi - lo) / 32 for lo, hi in boxes[0]])
+        np.testing.assert_allclose(seen_cells[1], [(hi - lo) / 64 for lo, hi in boxes[1]])
+        np.testing.assert_allclose(seen_cells[2], [(hi - lo) / 64 for lo, hi in boxes[2]])
         low = [lo for lo, _ in boxes[-1]]
         high = [hi for _, hi in boxes[-1]]
         assert (res[:, :3] >= low).all()

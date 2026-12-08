@@ -86,15 +86,17 @@ class TestSame:
 
 class TestConfidenceSet:
     @staticmethod
-    def _set(res_arr, params, method="grid", n_points=None, alpha=0.05) -> ConfidenceSet:
-        return _confidence_set(res_arr, params, alpha=alpha, method=method, n_points=n_points)
+    def _set(res_arr, box, edge_margin=None, alpha=0.05) -> ConfidenceSet:
+        if edge_margin is None:
+            edge_margin = np.zeros(len(box))
+        return _confidence_set(res_arr, box, alpha=alpha, edge_margin=edge_margin)
 
     def test_an_empty_set_has_no_projections(self):
         # every p-value at the permutation floor: nothing is a member, so no
         # axis has an extent, nothing is censored, and the set says it is empty
         axis = np.linspace(0.0, 1.0, 3)
         res_arr = np.array([[a, b, 1.0, 1 / 201] for a in axis for b in axis])
-        cs = self._set(res_arr, [axis, axis])
+        cs = self._set(res_arr, [(0.0, 1.0), (0.0, 1.0)])
         assert cs.empty
         assert not cs.member.any()
         assert np.isnan(cs.lower).all()
@@ -106,7 +108,7 @@ class TestConfidenceSet:
         res_arr = np.array(
             [[a, b, 1.0, float(0.25 <= a <= 0.75 and b >= 0.25)] for a in axis for b in axis]
         )
-        cs = self._set(res_arr, [axis, axis])
+        cs = self._set(res_arr, [(0.0, 1.0), (0.0, 1.0)])
         np.testing.assert_array_equal(cs.member, res_arr[:, 3] > 0.05)
         np.testing.assert_allclose(cs.lower, [0.25, 0.25])
         np.testing.assert_allclose(cs.upper, [0.75, 1.0])
@@ -119,16 +121,17 @@ class TestConfidenceSet:
         # a member in the outermost cell of the box — within one cell width
         # (the box's width over n_points) of its edge — censors the axis
         box = [(0.0, 1.0), (0.0, 2.0)]
+        margin = [0.25, 0.5]
         points = np.array([[0.05, 0.2], [0.5, 1.0], [0.9, 1.9], [0.4, 0.1], [0.95, 0.9]])
         p = np.array([1.0, 1.0, 1.0, 0.001, 0.001])
         res_arr = np.column_stack([points, np.ones(5), p])
-        cs = self._set(res_arr, box, method="qmc", n_points=4)
+        cs = self._set(res_arr, box, edge_margin=margin)
         np.testing.assert_array_equal(cs.member, [True, True, True, False, False])
         np.testing.assert_allclose(cs.lower, [0.05, 0.2])
         np.testing.assert_allclose(cs.upper, [0.9, 1.9])
         np.testing.assert_array_equal(cs.censored, [True, True])
         # one member in the middle of the box: nothing censored
-        cs = self._set(res_arr[[1]], box, method="qmc", n_points=4)
+        cs = self._set(res_arr[[1]], box, edge_margin=margin)
         np.testing.assert_allclose(cs.lower, [0.5, 1.0])
         np.testing.assert_allclose(cs.upper, [0.5, 1.0])
         np.testing.assert_array_equal(cs.censored, [False, False])

@@ -16,6 +16,7 @@ from numpy.typing import ArrayLike
 from raddest.reg.constructor import construct_generator_cond, ks2d2s_permutation
 from raddest.reg.energy import energy_test
 from raddest.reg.mock import gen_xy_obs_prepare
+from raddest.search import CHECK_MODES, _as_box
 from raddest.tools import fresh_seed, spawn_rngs
 
 if TYPE_CHECKING:
@@ -106,9 +107,6 @@ class MLFitRecord(NamedTuple):
     design: dict
 
 
-CHECK_MODES = ("skip", "warn", "raise")
-
-
 def _check_mode(check: str) -> None:
     if check not in CHECK_MODES:
         raise ValueError(f"check must be one of {CHECK_MODES}, not {check!r}")
@@ -188,20 +186,19 @@ def _refuse_explicit(method: str, given: dict[str, tuple[object, object]]) -> No
 
 def _confidence_set(
     res_arr: np.ndarray,
-    params: list,
+    box: ArrayLike,
     alpha: float,
     *,
-    method: str,
-    n_points: int | None,
+    edge_margin: ArrayLike,
 ) -> ConfidenceSet:
     """The confidence set read off one evaluated parameter set: the members
     are the points with ``p > alpha``; each axis projection is the extent of
     the members along that axis. ``censored`` marks the axes on which the set
-    reaches the edge of what was searched — the first or last value of a
-    grid axis, or the outermost cell of a point set's box (one cell wide: the
-    box's width over ``n_points`` on that axis). ``params`` is the set in its
-    method's form: the axes of the grid, or the box of the point set."""
-    n_par = len(params)
+    reaches within ``edge_margin`` of ``box``'s bounds — 0 on a grid (the
+    exact endpoints), or one Sobol bin width on a point set."""
+    box = _as_box(box)
+    edge_margin = np.asarray(edge_margin, dtype=float)
+    n_par = len(box)
     points, stat, p = res_arr[:, :n_par], res_arr[:, n_par], res_arr[:, n_par + 1]
     member = p > alpha
     lower = np.full(n_par, np.nan)
@@ -213,13 +210,9 @@ def _confidence_set(
         if reached.size == 0:
             continue
         lower[j], upper[j] = reached.min(), reached.max()
-        if method == "grid":
-            axis = np.asarray(params[j], dtype=float)
-            censored[j] = bool(lower[j] == axis[0] or upper[j] == axis[-1])
-        else:
-            low, high = params[j]
-            cell = (high - low) / n_points
-            censored[j] = bool(lower[j] <= low + cell or upper[j] >= high - cell)
+        low, high = box[j]
+        margin = float(edge_margin[j])
+        censored[j] = bool(lower[j] <= low + margin or upper[j] >= high - margin)
     return ConfidenceSet(points, stat, p, member, lower, upper, censored, empty)
 
 

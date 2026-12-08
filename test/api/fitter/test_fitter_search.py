@@ -101,7 +101,7 @@ class TestRegressorSearchLayering:
         )
         assert regressor.compare_constructor is None
         with pytest.raises(ValueError, match="binds no compare_constructor"):
-            regressor.fit(None, None, params_list=[[1.0]], N=10)
+            regressor.fit(None, None, box=[(0.5, 1.5)], N=10)
 
     def test_ks_layer_binds_the_ks_compare(self, session_flows):
         xflow, yflow = session_flows
@@ -127,7 +127,7 @@ class TestRegressorSearchLayering:
         assert regressor.compare_batch_constructor is None
         regressor.backend = "jax"
         with pytest.raises(ValueError, match="defines no jax search backend"):
-            regressor.fit(None, None, params_list=[[1.0]], N=10)
+            regressor.fit(None, None, box=[(0.5, 1.5)], N=10)
 
     def test_energy_regressor_is_grid_not_ks(self):
         assert issubclass(RegressorEnergyPT, RegressorSearch)
@@ -166,7 +166,7 @@ class TestEnergyPTHierarchy:
                 )
 
         with pytest.raises(ValueError, match="func_x2y_jax"):
-            NoJaxPT().fit(None, None, params_list=[[1.0]], N=10)
+            NoJaxPT().fit(None, None, box=[(0.5, 1.5)], N=10)
 
 
 @pytest.mark.slow
@@ -197,17 +197,14 @@ class TestBackendFitParity:
 
     def test_jax_backend_fit_matches_numpy_backend_fit(self, fitted_regressors):
         regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
-        params_list = [
-            np.linspace(1.6, 2.4, 2),
-            np.linspace(0.1, 0.9, 2),
-            np.linspace(0.05, 0.15, 2),
-        ]
+        box = [(1.6, 2.4), (0.1, 0.9), (0.05, 0.15)]
 
         np.random.seed(7)
         mean_np, std_np, res_np = regressor_pt.fit(
             x_obs,
             y_obs,
-            params_list=params_list,
+            box=box,
+            n_grid_init=2,
             N=300,
             num_process=2,
             max_i=1,
@@ -216,7 +213,8 @@ class TestBackendFitParity:
         mean_jax, std_jax, res_jax = regressor_pt_jax.fit(
             x_obs,
             y_obs,
-            params_list=params_list,
+            box=box,
+            n_grid_init=2,
             N=300,
             num_process=1,
             max_i=1,
@@ -267,11 +265,7 @@ class TestBackendFitParity:
 
     def test_the_constructor_seed_makes_the_numpy_grid_reproducible(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
-        params_list = [
-            np.linspace(1.8, 2.2, 2),
-            np.linspace(0.3, 0.7, 2),
-            np.linspace(0.05, 0.15, 2),
-        ]
+        box = [(1.8, 2.2), (0.3, 0.7), (0.05, 0.15)]
 
         def fit(seed, global_seed):
             np.random.seed(global_seed)
@@ -281,7 +275,8 @@ class TestBackendFitParity:
             return regressor.fit(
                 x_obs,
                 y_obs,
-                params_list=params_list,
+                box=box,
+                n_grid_init=2,
                 N=300,
                 num_process=1,
                 max_i=1,
@@ -294,16 +289,12 @@ class TestBackendFitParity:
         assert not np.allclose(fit(5, 3)[:, 4], fit(6, 3)[:, 4])
         # the fit takes no seed: the constructor's is the only entrance
         with pytest.raises(TypeError, match="seed"):
-            regressor_pt.fit(x_obs, y_obs, params_list=params_list, N=50, seed=0)
+            regressor_pt.fit(x_obs, y_obs, box=box, n_grid_init=2, N=50, seed=0)
 
     def test_scale_preset_weights_both_backends(self, fitted_regressors):
         regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
-        params_list = [
-            np.linspace(1.8, 2.2, 2),
-            np.linspace(0.3, 0.7, 2),
-            np.linspace(0.05, 0.15, 2),
-        ]
-        kw = {"params_list": params_list, "N": 300, "max_i": 1, "refine": False}
+        box = [(1.8, 2.2), (0.3, 0.7), (0.05, 0.15)]
+        kw = {"box": box, "n_grid_init": 2, "N": 300, "max_i": 1, "refine": False}
         for reg in (regressor_pt, regressor_pt_jax):
             reg_uv = type(reg)(
                 reg.xflow,
@@ -325,12 +316,8 @@ class TestBackendFitParity:
     @pytest.mark.parametrize("law", ["rank_one", "three_moment", "quadratic"])
     def test_law_weight_guides_both_backends_and_is_no_confidence_set(self, fitted_regressors, law):
         regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
-        params_list = [
-            np.linspace(1.8, 2.2, 3),
-            np.linspace(0.3, 0.7, 3),
-            np.linspace(0.05, 0.15, 2),
-        ]
-        kw = {"params_list": params_list, "N": 300, "max_i": 1, "refine": False}
+        box = [(1.8, 2.2), (0.3, 0.7), (0.05, 0.15)]
+        kw = {"box": box, "n_grid_init": [3, 3, 2], "N": 300, "max_i": 1, "refine": False}
         for reg in (regressor_pt, regressor_pt_jax):
             reg_law = type(reg)(
                 reg.xflow,
@@ -350,24 +337,21 @@ class TestBackendFitParity:
             # floor of 30 permutations, which the law resolves
             assert res_law[:, 4].min() < 1 / 31
             with pytest.raises(ValueError, match="confidence_set"):
-                reg_law.confidence_set(x_obs, y_obs, params_list, N=100)
+                reg_law.confidence_set(x_obs, y_obs, box, n_grid=[3, 3, 2], N=100)
         with pytest.raises(ValueError, match="weight"):
             LogLinearEnergyPT(regressor_pt.xflow, regressor_pt.yflow, weight="z")
 
     def test_the_constructor_seed_reaches_the_ks_compare(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
-        params_list = [
-            np.linspace(1.8, 2.2, 2),
-            np.linspace(0.3, 0.7, 2),
-            np.linspace(0.05, 0.15, 2),
-        ]
+        box = [(1.8, 2.2), (0.3, 0.7), (0.05, 0.15)]
 
         def fit(seed):
             regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=seed)
             return regressor_ks.fit(
                 x_obs,
                 y_obs,
-                params_list=params_list,
+                box=box,
+                n_grid_init=2,
                 N=300,
                 num_process=1,
                 max_i=0,
@@ -424,11 +408,7 @@ class TestGridFitClipBounds:
     """``fit`` hands the configured y range to the numpy compare constructor,
     the same bounds ``sample`` and the jax backend clip the synthetic y to."""
 
-    PARAMS_LIST = [
-        np.linspace(1.6, 2.4, 2),
-        np.linspace(0.1, 0.9, 2),
-        np.linspace(0.05, 0.15, 2),
-    ]
+    FIT_BOX = [(1.6, 2.4), (0.1, 0.9), (0.05, 0.15)]
 
     @staticmethod
     def _recorded_bounds(regressor, x_obs, y_obs, **fit_kwargs) -> tuple:
@@ -444,7 +424,8 @@ class TestGridFitClipBounds:
         regressor.fit(
             x_obs,
             y_obs,
-            params_list=TestGridFitClipBounds.PARAMS_LIST,
+            box=TestGridFitClipBounds.FIT_BOX,
+            n_grid_init=2,
             N=50,
             num_process=1,
             max_i=1,
@@ -471,44 +452,44 @@ class TestGridFitClipBounds:
 
 
 class TestEnergyPTConfidenceSet:
-    PARAMS_LIST = [np.linspace(0.5, 3.5, 5), np.linspace(-0.5, 1.5, 5), np.linspace(0.02, 0.4, 5)]
-
     def test_set_projections_and_censoring(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         truth = (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
-        kw = {"alpha": 0.05, "N": 200, "num_process": 2}
-        cs = regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        kw = {"n_grid": 5, "alpha": 0.05, "N": 200, "num_process": 2}
+        cs = regressor_pt.confidence_set(x_obs, y_obs, BOX, **kw)
         assert cs.params.shape == (125, 3)
         assert cs.member.shape == cs.stat.shape == cs.p.shape == (125,)
         assert np.array_equal(cs.member, cs.p > 0.05)
         assert not cs.empty
         assert np.all(cs.lower <= cs.upper)
         for j in range(3):
-            assert cs.lower[j] >= self.PARAMS_LIST[j][0]
-            assert cs.upper[j] <= self.PARAMS_LIST[j][-1]
+            assert cs.lower[j] >= BOX[j][0]
+            assert cs.upper[j] <= BOX[j][1]
             assert cs.lower[j] <= truth[j] <= cs.upper[j]
         # k and b are resolved well inside the grid; the scatter axis has
         # little power here (the raw-scale test looks mostly at x), so the
         # set may run to the lowest sig value — censored there is honest
         assert not cs.censored[:2].any()
         # reproducible under the regressor's seed on the numpy backend
-        again = regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        again = regressor_pt.confidence_set(x_obs, y_obs, BOX, **kw)
         np.testing.assert_array_equal(cs.p, again.p)
         # a grid narrower than the set is censored on every axis (the b range
         # 0.4-0.6 sat at the edge of the set on this fixture: a marginal
         # p-value at its ends flipped with the GPU's run-to-run noise)
-        narrow = [np.linspace(1.9, 2.1, 3), np.linspace(0.45, 0.55, 3), np.linspace(0.08, 0.12, 3)]
-        cs_narrow = regressor_pt.confidence_set(x_obs, y_obs, narrow, N=200, num_process=2)
+        narrow = [(1.9, 2.1), (0.45, 0.55), (0.08, 0.12)]
+        cs_narrow = regressor_pt.confidence_set(
+            x_obs, y_obs, narrow, n_grid=3, N=200, num_process=2
+        )
         assert cs_narrow.censored.all()
         with pytest.raises(ValueError, match="alpha"):
-            regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, alpha=1.0)
+            regressor_pt.confidence_set(x_obs, y_obs, BOX, n_grid=5, alpha=1.0)
         # the set takes no seed: the constructor's is the only entrance
         with pytest.raises(TypeError, match="seed"):
-            regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, N=50, seed=0)
+            regressor_pt.confidence_set(x_obs, y_obs, BOX, n_grid=5, N=50, seed=0)
 
     def test_jax_backend(self, fitted_regressors):
         _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
-        cs = regressor_pt_jax.confidence_set(x_obs, y_obs, self.PARAMS_LIST, N=200)
+        cs = regressor_pt_jax.confidence_set(x_obs, y_obs, BOX, n_grid=5, N=200)
         assert cs.params.shape == (125, 3)
         assert np.array_equal(cs.member, cs.p > 0.05)
         assert not cs.empty
@@ -547,26 +528,23 @@ class TestEnergyPTConfidenceSet:
         np.testing.assert_array_equal(
             cs_np.p, regressor_pt.confidence_set(x_obs, y_obs, BOX, **small).p
         )
-        # the method is explicit: the grid refuses n_points, the point set
-        # refuses a grid's axes
-        with pytest.raises(ValueError, match="n_points is the point count of method='qmc'"):
-            regressor_pt.confidence_set(x_obs, y_obs, self.PARAMS_LIST, n_points=128, N=50)
-        with pytest.raises(ValueError, match=r"one \(low, high\) pair per parameter"):
+        # the method is explicit: cross-method counts are checked
+        with pytest.raises(ValueError, match="method='grid' does not use n_points"):
+            regressor_pt.confidence_set(x_obs, y_obs, BOX, n_points=128, N=50)
+        with pytest.raises(ValueError, match="method='qmc' does not use n_grid"):
             regressor_pt.confidence_set(
-                x_obs, y_obs, self.PARAMS_LIST, method="qmc", n_points=128, N=50
+                x_obs, y_obs, BOX, method="qmc", n_points=128, n_grid=5, N=50
             )
 
 
 @pytest.mark.slow
 class TestKSConfidenceSet:
-    PARAMS_LIST = [np.linspace(0.5, 3.5, 5), np.linspace(-0.5, 1.5, 5), np.linspace(0.02, 0.4, 5)]
-
     def test_set_projections_and_censoring(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         truth = (TRUE_PARAMS["k"], TRUE_PARAMS["b"], TRUE_PARAMS["sig"])
         regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0)
-        kw = {"alpha": 0.05, "N": 200, "permutations": 50, "num_process": 2}
-        cs = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        kw = {"n_grid": 5, "alpha": 0.05, "N": 200, "permutations": 50, "num_process": 2}
+        cs = regressor_ks.confidence_set(x_obs, y_obs, BOX, **kw)
         assert cs.params.shape == (125, 3)
         assert cs.member.shape == cs.stat.shape == cs.p.shape == (125,)
         assert np.array_equal(cs.member, cs.p > 0.05)
@@ -574,35 +552,37 @@ class TestKSConfidenceSet:
         assert np.all(cs.lower <= cs.upper)
         assert np.all(cs.stat >= 0)
         for j in range(3):
-            assert cs.lower[j] >= self.PARAMS_LIST[j][0]
-            assert cs.upper[j] <= self.PARAMS_LIST[j][-1]
+            assert cs.lower[j] >= BOX[j][0]
+            assert cs.upper[j] <= BOX[j][1]
             assert cs.lower[j] <= truth[j] <= cs.upper[j]
         # the p-values are those of a 50-permutation test: k / 51
         assert np.allclose(cs.p * 51, np.round(cs.p * 51), atol=1e-9)
         assert cs.p.min() >= 1 / 51
         # reproducible under the regressor's seed
-        again = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        again = regressor_ks.confidence_set(x_obs, y_obs, BOX, **kw)
         np.testing.assert_array_equal(cs.p, again.p)
         np.testing.assert_array_equal(cs.stat, again.stat)
         # a grid narrower than the set is censored on every axis
-        narrow = [np.linspace(1.9, 2.1, 3), np.linspace(0.45, 0.55, 3), np.linspace(0.08, 0.12, 3)]
+        narrow = [(1.9, 2.1), (0.45, 0.55), (0.08, 0.12)]
         cs_narrow = regressor_ks.confidence_set(
-            x_obs, y_obs, narrow, N=200, permutations=50, num_process=2
+            x_obs, y_obs, narrow, n_grid=3, N=200, permutations=50, num_process=2
         )
         assert cs_narrow.censored.all()
         with pytest.raises(ValueError, match="alpha"):
-            regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, alpha=1.0)
+            regressor_ks.confidence_set(x_obs, y_obs, BOX, n_grid=5, alpha=1.0)
         with pytest.raises(ValueError, match="permutations"):
-            regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, permutations=0)
+            regressor_ks.confidence_set(x_obs, y_obs, BOX, n_grid=5, permutations=0)
         # the set takes no seed: the constructor's is the only entrance
         with pytest.raises(TypeError, match="seed"):
-            regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, N=50, seed=0)
+            regressor_ks.confidence_set(x_obs, y_obs, BOX, n_grid=5, N=50, seed=0)
 
     def test_the_permutation_count_reaches_every_grid_point(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0)
-        grid = [np.linspace(1.9, 2.1, 2), np.linspace(0.45, 0.55, 2), np.linspace(0.08, 0.12, 2)]
-        cs = regressor_ks.confidence_set(x_obs, y_obs, grid, N=100, permutations=4, num_process=1)
+        narrow = [(1.9, 2.1), (0.45, 0.55), (0.08, 0.12)]
+        cs = regressor_ks.confidence_set(
+            x_obs, y_obs, narrow, n_grid=2, N=100, permutations=4, num_process=1
+        )
         assert set(np.round(cs.p, 10)) <= {0.2, 0.4, 0.6, 0.8, 1.0}
         # the whole KS family carries the inversion
         assert hasattr(LinearKS(None, None), "confidence_set")
@@ -623,32 +603,29 @@ class TestKSConfidenceSet:
     def test_jax_backend(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         regressor_ks = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0, backend="jax")
-        kw = {"alpha": 0.05, "N": 200, "permutations": 50}
-        cs = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        kw = {"n_grid": 5, "alpha": 0.05, "N": 200, "permutations": 50}
+        cs = regressor_ks.confidence_set(x_obs, y_obs, BOX, **kw)
         assert cs.params.shape == (125, 3)
         assert np.array_equal(cs.member, cs.p > 0.05)
         assert not cs.empty
         assert np.all(cs.stat >= 0)
         assert np.allclose(cs.p * 51, np.round(cs.p * 51), atol=1e-9)
         assert cs.p.min() >= 1 / 51
-        again = regressor_ks.confidence_set(x_obs, y_obs, self.PARAMS_LIST, **kw)
+        again = regressor_ks.confidence_set(x_obs, y_obs, BOX, **kw)
         np.testing.assert_array_equal(cs.p, again.p)
         np.testing.assert_array_equal(cs.stat, again.stat)
         # both backends invert the same test on their own synthetic samples:
         # the members agree except near the boundary
         cs_np = LogLinearKS(regressor_pt.xflow, regressor_pt.yflow, seed=0).confidence_set(
-            x_obs, y_obs, self.PARAMS_LIST, **kw, num_process=2
+            x_obs, y_obs, BOX, **kw, num_process=2
         )
         assert np.mean(cs.member == cs_np.member) >= 0.85
         # fit's zoom-in runs on the same backend, weighted by the analytic p
         params_mean, params_std, res_arr = regressor_ks.fit(
             x_obs,
             y_obs,
-            params_list=[
-                np.linspace(1.0, 3.0, 4),
-                np.linspace(-0.5, 1.5, 4),
-                np.linspace(0.05, 0.2, 3),
-            ],
+            box=[(1.0, 3.0), (-0.5, 1.5), (0.05, 0.2)],
+            n_grid_init=[4, 4, 3],
             N=200,
             max_i=1,
             refine=False,
@@ -696,22 +673,28 @@ class TestKSConfidenceSet:
 
 @pytest.mark.slow
 class TestEarlyStop:
-    """The early stop of the grid fit's zoom-in."""
+    """The early stop of the search fit's zoom-in."""
 
-    PARAMS_LIST = [np.linspace(1.5, 2.5, 4), np.linspace(0.2, 0.8, 4), np.linspace(0.05, 0.2, 3)]
+    FIT_BOX = [(1.5, 2.5), (0.2, 0.8), (0.05, 0.2)]
 
     def test_early_stop_knobs(self, fitted_regressors, capsys):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         reg = LogLinearEnergyPT(
             regressor_pt.xflow, regressor_pt.yflow, permutations=20, backend="jax", seed=0
         )
-        kw = {"params_list": self.PARAMS_LIST, "N": 100, "refine": False, "verbose": True}
+        kw = {
+            "box": self.FIT_BOX,
+            "n_grid_init": [4, 4, 3],
+            "N": 100,
+            "refine": False,
+            "verbose": True,
+        }
         reg.fit(x_obs, y_obs, max_i=2, early_stop=False, **kw)
         assert "max iteration reached" in capsys.readouterr().out
         # a patience the loop cannot reach never settles
         reg.fit(x_obs, y_obs, max_i=2, stop_patience=5, **kw)
         assert "max iteration reached" in capsys.readouterr().out
-        # the default either settles or reaches max_i; both end with a grid
+        # the default either settles or reaches max_i; both end with a search
         mean, _, res = reg.fit(x_obs, y_obs, max_i=6, **kw)
         out = capsys.readouterr().out
         assert ("settled" in out) or ("max iteration reached" in out)
@@ -720,17 +703,16 @@ class TestEarlyStop:
 
 
 @pytest.mark.slow
-class TestGridFitQmc:
+class TestSearchFitQmc:
     """``fit(method='qmc')``: every search of the zoom-in and the refinement
     evaluates a scrambled Sobol point set of the round's box in place of a
     grid."""
 
-    AXES = [np.linspace(1.5, 2.5, 4), np.linspace(0.2, 0.8, 4), np.linspace(0.05, 0.2, 3)]
     BOX = [(1.5, 2.5), (0.2, 0.8), (0.05, 0.2)]
 
     def test_the_first_round_is_the_same_point_set_on_both_backends(self, fitted_regressors):
         regressor_pt, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
-        kw = {"params_list": self.BOX, "N": 100, "max_i": 0, "refine": False}
+        kw = {"box": self.BOX, "N": 100, "max_i": 0, "refine": False}
         res_np = regressor_pt.fit(x_obs, y_obs, method="qmc", n_points=64, num_process=2, **kw)[2]
         res_jax = regressor_pt_jax.fit(x_obs, y_obs, method="qmc", n_points=64, **kw)[2]
         assert res_np.shape == res_jax.shape == (64, 5)
@@ -743,25 +725,33 @@ class TestGridFitQmc:
         assert (res_np[:, :3] <= high).all()
         assert np.corrcoef(res_np[:, 3], res_jax[:, 3])[0, 1] > 0.9
 
-    def test_the_grid_is_the_default_and_refuses_n_points(self, fitted_regressors):
+    def test_the_grid_is_the_default_and_checks_mismatched_counts(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
-        kw = {"params_list": self.AXES, "N": 50, "max_i": 0, "refine": False, "num_process": 2}
+        kw = {
+            "box": self.BOX,
+            "n_grid_init": [4, 4, 3],
+            "N": 50,
+            "max_i": 0,
+            "refine": False,
+            "num_process": 2,
+        }
         res = regressor_pt.fit(x_obs, y_obs, **kw)[2]
         assert res.shape == (48, 5)
         np.testing.assert_array_equal(res, regressor_pt.fit(x_obs, y_obs, method="grid", **kw)[2])
-        with pytest.raises(ValueError, match="n_points is the point count of method='qmc'"):
+        with pytest.raises(ValueError, match="method='grid' does not use n_points"):
             regressor_pt.fit(x_obs, y_obs, n_points=64, **kw)
+        with pytest.warns(UserWarning, match="method='grid' does not use n_points"):
+            regressor_pt.fit(x_obs, y_obs, n_points=64, check="warn", **kw)
         with pytest.raises(ValueError, match="method must be one of"):
             regressor_pt.fit(x_obs, y_obs, method="sobol", n_points=64, **kw)
 
     def test_the_point_set_takes_a_box_and_needs_n_points(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
-        kw = {"params_list": self.AXES, "N": 50, "max_i": 0, "refine": False, "num_process": 2}
+        kw = {"box": self.BOX, "N": 50, "max_i": 0, "refine": False, "num_process": 2}
         with pytest.raises(ValueError, match="method='qmc' needs n_points"):
             regressor_pt.fit(x_obs, y_obs, method="qmc", **kw)
-        # the axes of a grid do not stand for a box
-        with pytest.raises(ValueError, match="one \\(low, high\\) pair per parameter"):
-            regressor_pt.fit(x_obs, y_obs, method="qmc", n_points=64, **kw)
+        with pytest.raises(ValueError, match="method='qmc' does not use n_grid"):
+            regressor_pt.fit(x_obs, y_obs, method="qmc", n_points=64, n_grid=3, **kw)
 
     def test_reproducible_under_the_regressor_seed(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
@@ -773,7 +763,7 @@ class TestGridFitQmc:
             return regressor.fit(
                 x_obs,
                 y_obs,
-                params_list=self.BOX,
+                box=self.BOX,
                 method="qmc",
                 n_points=64,
                 N=100,
@@ -785,7 +775,7 @@ class TestGridFitQmc:
         np.testing.assert_array_equal(fit(5), fit(5))
         assert not np.allclose(fit(5)[:, :3], fit(6)[:, :3])
 
-    def test_the_refinement_searches_the_refine_box(self, fitted_regressors):
+    def test_the_refinement_searches_the_refine_box_with_n_points_refine(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
         regressor = LogLinearEnergyPT(
             regressor_pt.xflow, regressor_pt.yflow, permutations=20, backend="jax", seed=0
@@ -802,17 +792,17 @@ class TestGridFitQmc:
         res = regressor.fit(
             x_obs,
             y_obs,
-            params_list=self.BOX,
+            box=self.BOX,
             method="qmc",
+            n_points_init=32,
             n_points=64,
+            n_points_refine=128,
             N=100,
             max_i=2,
-            n_grid=3,  # the grid's knob: unused by the point set
         )[2]
-        # two zoom rounds, then the refinement; every search has n_points
-        # points whatever the grid's density
+        # two zoom rounds, then the refinement with its own n_points_refine
         assert len(boxes) == 3
-        assert res.shape == (64, 5)
+        assert res.shape == (128, 5)
         low = [lo for lo, _ in boxes[-1]]
         high = [hi for _, hi in boxes[-1]]
         assert (res[:, :3] >= low).all()
@@ -821,7 +811,7 @@ class TestGridFitQmc:
     def test_a_count_that_is_not_a_power_of_two_is_rounded_up(self, fitted_regressors, capsys):
         _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
         res = regressor_pt_jax.fit(
-            x_obs, y_obs, params_list=self.BOX, method="qmc", n_points=100, N=100, max_i=2
+            x_obs, y_obs, box=self.BOX, method="qmc", n_points=100, N=100, max_i=2
         )[2]
         assert res.shape == (128, 5)
         # the notice is printed once per fit, before the first round
@@ -834,7 +824,7 @@ class TestGridFitQmc:
         mean, std, res = regressor_pt_jax.fit(
             x_obs,
             y_obs,
-            params_list=self.BOX,
+            box=self.BOX,
             method="qmc",
             n_points=256,
             N=300,
@@ -850,4 +840,4 @@ class TestGridFitQmc:
     def test_n_points_below_one_raises(self, fitted_regressors):
         _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
         with pytest.raises(ValueError, match="n_points must be at least 1"):
-            regressor_pt_jax.fit(x_obs, y_obs, params_list=self.BOX, N=50, method="qmc", n_points=0)
+            regressor_pt_jax.fit(x_obs, y_obs, box=self.BOX, N=50, method="qmc", n_points=0)

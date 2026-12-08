@@ -10,10 +10,12 @@ Each parameter point — of a grid, or of a quasi-random point set under `method
 from raddest.api.fitter import LogLinearEnergyPT
 
 regressor = LogLinearEnergyPT(xflow, yflow, permutations=200, backend="jax")
-params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=params_list, N=1000)
+params_mean, params_std, res_arr = regressor.fit(
+    x_obs, y_obs, box=box, n_grid_init=[7, 7, 5], N=1000
+)
 ```
 
-`params_list` is the first round in the form of `method`: the axes of a grid, or the `(low, high)` bounds of a point set's box with `method="qmc", n_points=256` ([ks_usage.md](ks_usage.md)).
+`box` is always one `(low, high)` pair per parameter regardless of `method`: `method='grid'` (the default) uses `n_grid_init` / `n_grid` / `n_grid_refine`, and `method='qmc'` uses `n_points_init` / `n_points` / `n_points_refine` ([ks_usage.md](ks_usage.md)).
 
 ### The weight
 
@@ -67,7 +69,7 @@ The sandwich of a fit at any `n_seeds` follows from one evaluation: `SandwichCov
 
 ## Uncertainty of a gradient fit: three methods
 
-Three methods answer three different questions. `regressor.covariance(x_obs, y_obs, params_hat)` returns the two-sample sandwich covariance of the estimate — its data part and simulation part separately — for the cost of one loss evaluation. `regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` refits `B` times on resampled data with a fresh synthetic side per replicate (`'pairs'` resamples the observed pairs, `'parametric'` draws new data from the fitted model) and returns the replicates and the normal interval around the estimate; it costs `B` fits. `LogLinearEnergyPT(xflow, yflow, weight='permutation').confidence_set(x_obs, y_obs, params_list, alpha=0.05)` inverts the energy permutation test on a grid around the estimate: the exact joint confidence set `{theta : p(theta) > alpha}` under the model, with its axis projections as marginal intervals; the inversion takes no `n_seeds`, and `N` sets the set's width through the test's power up to the data limit. [test_inversion.md](test_inversion.md) describes both sets and [energy_theory.md](energy_theory.md) derives the three methods.
+Three methods answer three different questions. `regressor.covariance(x_obs, y_obs, params_hat)` returns the two-sample sandwich covariance of the estimate — its data part and simulation part separately — for the cost of one loss evaluation. `regressor.bootstrap(x_obs, y_obs, params_hat, B=100, method='pairs')` refits `B` times on resampled data with a fresh synthetic side per replicate (`'pairs'` resamples the observed pairs, `'parametric'` draws new data from the fitted model) and returns the replicates and the normal interval around the estimate; it costs `B` fits. `LogLinearEnergyPT(xflow, yflow, weight='permutation').confidence_set(x_obs, y_obs, box, n_grid=[11, 11, 6], alpha=0.05)` inverts the energy permutation test on a grid around the estimate: the exact joint confidence set `{theta : p(theta) > alpha}` under the model, with its axis projections as marginal intervals; the inversion takes no `n_seeds`, and `N` sets the set's width through the test's power up to the data limit. [test_inversion.md](test_inversion.md) describes both sets and [energy_theory.md](energy_theory.md) derives the three methods.
 
 ## Goodness of fit: `energy_test`
 

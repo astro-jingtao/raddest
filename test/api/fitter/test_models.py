@@ -330,11 +330,8 @@ class TestLogLinearKSFit:
         params_mean, _params_std, res_arr = regressor.fit(
             x_obs,
             y_obs,
-            params_list=[
-                np.linspace(1.5, 2.5, 3),
-                np.linspace(0.0, 1.0, 3),
-                np.linspace(0.05, 0.15, 2),
-            ],
+            box=[(1.5, 2.5), (0.0, 1.0), (0.05, 0.15)],
+            n_grid_init=[3, 3, 2],
             N=200,
             num_process=2,
             max_i=1,
@@ -482,16 +479,13 @@ class TestLogLinearEnergyPT:
     def test_fit_recovers_params(self, fitted_regressors):
         regressor_pt, _, _, x_obs, _, y_obs, _ = fitted_regressors
 
-        params_list = [
-            np.linspace(1.0, 3.0, 4),
-            np.linspace(-0.5, 1.5, 4),
-            np.linspace(0.05, 0.2, 3),
-        ]
+        box = [(1.0, 3.0), (-0.5, 1.5), (0.05, 0.2)]
 
         params_mean, params_std, res_arr = regressor_pt.fit(
             x_obs,
             y_obs,
-            params_list=params_list,
+            box=box,
+            n_grid_init=[4, 4, 3],
             N=300,
             num_process=2,
             max_i=1,
@@ -641,16 +635,13 @@ class TestLogLinearEnergyPTJaxBackend:
     def test_fit_recovers_params(self, fitted_regressors):
         _, regressor_pt_jax, _, x_obs, _, y_obs, _ = fitted_regressors
 
-        params_list = [
-            np.linspace(1.0, 3.0, 4),
-            np.linspace(-0.5, 1.5, 4),
-            np.linspace(0.05, 0.2, 3),
-        ]
+        box = [(1.0, 3.0), (-0.5, 1.5), (0.05, 0.2)]
 
         params_mean, params_std, res_arr = regressor_pt_jax.fit(
             x_obs,
             y_obs,
-            params_list=params_list,
+            box=box,
+            n_grid_init=[4, 4, 3],
             N=300,
             num_process=1,
             max_i=1,
@@ -683,7 +674,8 @@ class TestLogLinearEnergyPTJaxBackend:
         params_mean, _, res_arr = regressor_pt_jax.fit(
             x_obs,
             y_obs,
-            params_list=[[1.5, 2.5], [0.0, 1.0], [0.05, 0.2]],
+            box=[(1.5, 2.5), (0.0, 1.0), (0.05, 0.2)],
+            n_grid_init=2,
             N=200,
             max_i=1,
             refine=False,

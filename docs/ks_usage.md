@@ -1,24 +1,26 @@
 # The KS grid: usage
 
-The KS grid regressors (`LogLinearKS`, `LinearKS`) estimate the parameters by zooming a search of synthetic samples weighted by the p-value of a two-sample KS test against the data — a grid by default, a quasi-random point set on request — and invert that test's permutation p-value for a joint confidence set. This guide covers what is specific to them: the weight, the zoom-in, the two searches, the two backends, `ks_test`, and what the KS statistic does and does not see. The flows, the seeds and the confidence set are documented once in [usage.md](usage.md) and [test_inversion.md](test_inversion.md); the energy-distance counterpart of every statement here is in [energy_usage.md](energy_usage.md).
+The KS search regressors (`LogLinearKS`, `LinearKS`) estimate the parameters by zooming a search of synthetic samples weighted by the p-value of a two-sample KS test against the data — a grid by default, a quasi-random point set on request — and invert that test's permutation p-value for a joint confidence set. This guide covers what is specific to them: the weight, the zoom-in, the two searches, the two backends, `ks_test`, and what the KS statistic does and does not see. The flows, the seeds and the confidence set are documented once in [usage.md](usage.md) and [test_inversion.md](test_inversion.md); the energy-distance counterpart of every statement here is in [energy_usage.md](energy_usage.md).
 
 ```python
-import numpy as np
 from raddest.api.fitter import LogLinearKS
 
 regressor = LogLinearKS(xflow, yflow, seed=0, backend="jax")
 params_mean, params_std, res_arr = regressor.fit(
     x_obs,
     y_obs,
-    params_list=[np.linspace(1.5, 2.5, 7), np.linspace(0.2, 0.8, 7), np.linspace(0.05, 0.2, 5)],
+    box=[(1.5, 2.5), (0.2, 0.8), (0.05, 0.2)],
+    n_grid_init=[7, 7, 5],
     N=1000,
 )
-params_list = [
-    np.linspace(params_mean[0] - 0.3, params_mean[0] + 0.3, 11),
-    np.linspace(params_mean[1] - 0.15, params_mean[1] + 0.15, 11),
-    np.linspace(params_mean[2] - 0.05, params_mean[2] + 0.05, 6),
+cs_box = [
+    (params_mean[0] - 0.3, params_mean[0] + 0.3),
+    (params_mean[1] - 0.15, params_mean[1] + 0.15),
+    (params_mean[2] - 0.05, params_mean[2] + 0.05),
 ]
-cs = regressor.confidence_set(x_obs, y_obs, params_list, alpha=0.05, N=1000, permutations=200)
+cs = regressor.confidence_set(
+    x_obs, y_obs, cs_box, n_grid=[11, 11, 6], alpha=0.05, N=1000, permutations=200
+)
 ```
 
 `res_arr` rows are `(k, b, sig, D, p)` — the parameter point, its KS statistic and its p-value; `params_mean` / `params_std` are the p-weighted mean and width of the final round's points, and `params_std` is a width, not a confidence interval ([test_inversion.md](test_inversion.md) is where intervals come from).
@@ -33,15 +35,20 @@ Each round the searched region is regenerated around the p-weighted mean of the 
 
 ## Two searches: a grid or a point set
 
-`method` names what every round evaluates, and nothing else decides it. `method='grid'` (the default) evaluates the cartesian product of one axis of values per parameter: the `params_list` above is a 7 × 7 ×5 grid, 245 points. `method='qmc'` with `n_points=256` evaluates 256 scrambled Sobol points of a box, given as one `(low, high)` pair per parameter:
+`box` is always one `(low, high)` pair per parameter, whatever `method` is chosen. `method` names what every round evaluates, and nothing else decides it. `method='grid'` (the default) lays a cartesian grid on each round's box (`n_grid_init` in round 0, defaulting to `n_grid`; `n_grid` in zoom rounds, default 10; `n_grid_refine` in refinement, default 20): the `n_grid_init=[7, 7, 5]` above is a 7 × 7 × 5 grid, 245 points. `method='qmc'` evaluates scrambled Sobol points of each round's box (`n_points_init` in round 0 and `n_points_refine` in refinement, both defaulting to the required `n_points`):
 
 ```python
 params_mean, params_std, res_arr = regressor.fit(
-    x_obs, y_obs, params_list=[(1.5, 2.5), (0.2, 0.8), (0.05, 0.2)], method="qmc", n_points=256
+    x_obs,
+    y_obs,
+    box=[(1.5, 2.5), (0.2, 0.8), (0.05, 0.2)],
+    method="qmc",
+    n_points=256,
+    n_points_refine=512,
 )
 ```
 
-Every zoom-in round and the refinement evaluate `n_points` points of the round's box; a count that is not a power of two is rounded up to one, with a printed notice. At a power of two each parameter takes `n_points` distinct, evenly spread values and the points cover the joint box uniformly. So one round costs 256 evaluations and resolves each of the three parameters as finely as a 256-value axis would, where a grid with 256 values on every axis would cost `256 ** 3`, about 16.8 million evaluations: the point set gives up the cartesian product (it never evaluates every combination) for a fine scan of each parameter at a cost that does not grow with the number of parameters. Use the grid up to about four parameters and the point set beyond, or wherever a grid of the wanted density does not fit the budget. `confidence_set` takes the same `method` and `n_points` ([test_inversion.md](test_inversion.md)).
+Each QMC count that is not a power of two is rounded up to one, with a printed notice. Passing grid counts with `method='qmc'` or point counts with `method='grid'` is checked by `check` (`'raise'` by default, `'warn'`, or `'skip'`). At a power of two each parameter takes `n_points` distinct, evenly spread values and the points cover the joint box uniformly. So one round costs 256 evaluations and resolves each of the three parameters as finely as a 256-value axis would, where a grid with 256 values on every axis would cost `256 ** 3`, about 16.8 million evaluations: the point set gives up the cartesian product (it never evaluates every combination) for a fine scan of each parameter at a cost that does not grow with the number of parameters. Use the grid up to about four parameters and the point set beyond, or wherever a grid of the wanted density does not fit the budget. `confidence_set` takes the same `box`, `method`, `n_grid`, `n_points`, and `check` ([test_inversion.md](test_inversion.md)).
 
 ## The two backends
 
@@ -58,7 +65,7 @@ os.environ["MKL_NUM_THREADS"] = str(os.cpu_count() // 10)  # before the first nu
 import joblib
 
 with joblib.parallel_backend("threading", n_jobs=10):
-    params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=params_list)
+    params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, box=box, n_grid_init=[7, 7, 5])
 ```
 
 ## `ks_test`

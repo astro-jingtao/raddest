@@ -62,17 +62,21 @@ The set is exact at every $N$, and $N$ sets its width through the test's power: 
 regressor = LogLinearKS(
     xflow, yflow, seed=0, backend="jax"
 )  # or LogLinearEnergyPT(..., weight="permutation", backend="jax")
-params_mean, params_std, res_arr = regressor.fit(x_obs, y_obs, params_list=params_list, N=1000)
-params_list = [
-    np.linspace(params_mean[0] - 0.5, params_mean[0] + 0.5, 11),
-    np.linspace(params_mean[1] - 0.4, params_mean[1] + 0.4, 11),
-    np.linspace(params_mean[2] - 0.1, params_mean[2] + 0.1, 6),
+params_mean, params_std, res_arr = regressor.fit(
+    x_obs, y_obs, box=box, n_grid_init=[7, 7, 5], N=1000
+)
+cs_box = [
+    (params_mean[0] - 0.5, params_mean[0] + 0.5),
+    (params_mean[1] - 0.4, params_mean[1] + 0.4),
+    (params_mean[2] - 0.1, params_mean[2] + 0.1),
 ]
-cs = regressor.confidence_set(x_obs, y_obs, params_list, alpha=0.05, N=1000, permutations=200)
+cs = regressor.confidence_set(
+    x_obs, y_obs, cs_box, n_grid=[11, 11, 6], alpha=0.05, N=1000, permutations=200
+)
 cs.lower, cs.upper, cs.censored, cs.empty
 ```
 
-Span the points around the estimate (the fit's `params_std` is a width of the final round, not an interval, but it scales the span); take $N$ of about $M$ and `permutations` well above $1/\alpha - 1$; read the projections, and if `censored` is set on an axis widen the region there and rerun. For a point set instead of the grid, pass `params_list=[(low, high), ...]` with `method="qmc", n_points=256`. `num_process` is the numpy backend's worker count and is ignored on jax. The regressor's `seed` fixes the synthetic side, so the same call on the same regressor returns the same set.
+Span `cs_box` around the estimate (the fit's `params_std` is a width of the final round, not an interval, but it scales the span); take $N$ of about $M$ and `permutations` well above $1/\alpha - 1$; read the projections, and if `censored` is set on an axis widen the region there and rerun. For a point set instead of the grid, pass the same `cs_box` with `method="qmc", n_points=256`. `num_process` is the numpy backend's worker count and is ignored on jax. The regressor's `seed` fixes the synthetic side, so the same call on the same regressor returns the same set.
 
 ## 6. References
 
