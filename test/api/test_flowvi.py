@@ -1,6 +1,9 @@
+import importlib
+import importlib.machinery
 import os
 import pickle
 import shutil
+import sys
 
 import jax.numpy as jnp
 import numpy as np
@@ -8,7 +11,7 @@ import optax
 import pytest
 from pzflow import Flow
 
-from raddest.api.flowvi import FlowVI, _load_flow
+from raddest.api.flowvi import FlowVI, _load_flow, _numpy_core_compat
 from raddest.transfer import NegLogPlus, XShiftNegLogPlus
 from raddest.x_xerr import flow_params_init
 
@@ -177,6 +180,52 @@ class TestFlowVILoadPzflow4Format:
             np.quantile(x_err_gen, [0.05, 0.5, 0.95]), [0.0776, 0.1027, 0.1265], rtol=0.05
         )
         assert np.all(x_obs_gen != x_gen)
+
+    def test_loads_when_numpy_lacks_underscore_core(self, monkeypatch):
+        """NumPy 1.26.0-1.26.3 and earlier lack numpy._core; FlowVI.load
+        temporarily aliases missing numpy._core.* modules to numpy.core.* and
+        restores sys.modules afterwards."""
+        orig_find_spec = importlib.machinery.PathFinder.find_spec
+
+        @classmethod
+        def hide_numpy_underscore_core(cls, fullname, path=None, target=None):
+            if fullname == "numpy._core" or fullname.startswith("numpy._core."):
+                return None
+            return orig_find_spec(fullname, path, target)
+
+        saved_modules = {
+            k: sys.modules.pop(k)
+            for k in list(sys.modules)
+            if k == "numpy._core" or k.startswith("numpy._core.")
+        }
+        had_attr = hasattr(np, "_core")
+        saved_attr = getattr(np, "_core", None)
+        if had_attr:
+            delattr(np, "_core")
+
+        monkeypatch.setattr(importlib.machinery.PathFinder, "find_spec", hide_numpy_underscore_core)
+        try:
+            flow_vi = FlowVI.load(self.FIXTURE)
+            assert flow_vi.fitted
+            assert flow_vi.flow.latent.info[0] == "CentBeta13"
+            assert flow_vi.x_min == 0.5
+            assert "numpy._core" not in sys.modules
+            assert "numpy._core.multiarray" not in sys.modules
+            assert not hasattr(np, "_core")
+            assert np.core.__name__ == "numpy.core"
+
+            with _numpy_core_compat():
+                numeric = importlib.import_module("numpy._core.numeric")
+                assert hasattr(numeric, "_frombuffer")
+                with pytest.raises(ModuleNotFoundError):
+                    importlib.import_module("numpy._core.does_not_exist")
+                with pytest.raises(ModuleNotFoundError):
+                    importlib.import_module("_raddest_definitely_missing_mod")
+            assert "numpy._core.numeric" not in sys.modules
+        finally:
+            sys.modules.update(saved_modules)
+            if had_attr:
+                np._core = saved_attr
 
 
 class TestLoadFlow:

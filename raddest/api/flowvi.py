@@ -3,9 +3,17 @@ with an optional variable transform and the fit/sample/test interface."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
+import importlib
+import importlib.abc
+import importlib.machinery
+import importlib.util
 import os
 import pickle
 import shutil
+import sys
+import types
 from typing import Literal
 
 import jax.numpy as jnp
@@ -24,6 +32,70 @@ from raddest.transfer import Transfer
 from raddest.x_xerr import construct_nf_fit_func, construct_x_xerr_w, gen_xobs_trans, nf_fit_general
 
 
+class _NumpyCoreAliasLoader(importlib.abc.Loader):
+    """Populate a temporary ``numpy._core`` alias module from ``numpy.core``."""
+
+    def __init__(self, target_name: str) -> None:
+        self.target_name = target_name
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        return None
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        target = importlib.import_module(self.target_name)
+        for attr in dir(target):
+            if not attr.startswith("__"):
+                setattr(module, attr, getattr(target, attr))
+
+
+class _NumpyCoreAliasFinder(importlib.abc.MetaPathFinder):
+    """Fallback finder mapping missing ``numpy._core`` modules to ``numpy.core``."""
+
+    def __init__(self) -> None:
+        self.created: list[str] = []
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: object,
+        target: object = None,
+    ) -> importlib.machinery.ModuleSpec | None:
+        if fullname == "numpy._core":
+            target_name = "numpy.core"
+        elif fullname.startswith("numpy._core."):
+            target_name = "numpy.core." + fullname[len("numpy._core.") :]
+        else:
+            return None
+        target_spec = importlib.util.find_spec(target_name)
+        if target_spec is None:
+            return None
+        is_pkg = target_spec.submodule_search_locations is not None
+        self.created.append(fullname)
+        spec = importlib.machinery.ModuleSpec(
+            fullname, _NumpyCoreAliasLoader(target_name), is_package=is_pkg
+        )
+        if is_pkg:
+            spec.submodule_search_locations = []
+        return spec
+
+
+@contextlib.contextmanager
+def _numpy_core_compat() -> Iterator[None]:
+    """Temporarily resolve missing ``numpy._core.*`` imports to ``numpy.core.*``
+    so pickles saved under NumPy 2 load on NumPy 1.x without mutating
+    ``numpy.core`` or leaving alias entries in ``sys.modules``."""
+    finder = _NumpyCoreAliasFinder()
+    sys.meta_path.append(finder)
+    try:
+        yield
+    finally:
+        sys.meta_path.remove(finder)
+        for name in reversed(finder.created):
+            sys.modules.pop(name, None)
+            parent_name, _, child = name.rpartition(".")
+            sys.modules[parent_name].__dict__.pop(child, None)
+
+
 def _load_flow(flow_path: str) -> Flow:
     """Read a saved pzflow flow file in either major's format.
 
@@ -33,19 +105,21 @@ def _load_flow(flow_path: str) -> Flow:
     the dictionary only and fails on the pickled object with ``TypeError``;
     that object is then unpickled here — its instance dictionary is the state
     dictionary — and the flow is rebuilt through ``Flow(_dictionary=...)``.
-    Unpickling needs the flow's arrays to load on the installed jax and numpy
-    (the file references their pickle helpers).
+    Missing ``numpy._core.*`` pickle references (from files written under
+    NumPy 2 and loaded on NumPy 1.x) are aliased to ``numpy.core.*`` for the
+    duration of the load.
     """
-    if hasattr(Flow, "from_file"):
-        return Flow.from_file(flow_path)
-    try:
-        return Flow(file=flow_path)
-    except TypeError:
-        with open(flow_path, "rb") as handle:
-            saved = pickle.load(handle)
-        if not isinstance(saved, Flow):
-            raise
-        return Flow(_dictionary=vars(saved))
+    with _numpy_core_compat():
+        if hasattr(Flow, "from_file"):
+            return Flow.from_file(flow_path)
+        try:
+            return Flow(file=flow_path)
+        except TypeError:
+            with open(flow_path, "rb") as handle:
+                saved = pickle.load(handle)
+            if not isinstance(saved, Flow):
+                raise
+            return Flow(_dictionary=vars(saved))
 
 
 class FlowVI:
@@ -107,15 +181,16 @@ class FlowVI:
         A folder saved under either pzflow major loads under either: the
         flow file is read through :func:`_load_flow`.
         """
-        att = joblib.load(os.path.join(path, "attribute"))
-        if att["flow"]:
-            att["flow"] = _load_flow(os.path.join(path, "flow"))
+        with _numpy_core_compat():
+            att = joblib.load(os.path.join(path, "attribute"))
+            if att["flow"]:
+                att["flow"] = _load_flow(os.path.join(path, "flow"))
 
-        if att["transfer"]:
-            transfer = Transfer.load(os.path.join(path, "transfer"))
-            att["transfer"] = transfer
-        else:
-            transfer = None
+            if att["transfer"]:
+                transfer = Transfer.load(os.path.join(path, "transfer"))
+                att["transfer"] = transfer
+            else:
+                transfer = None
 
         is_fitted = att.pop("fitted")
         loss = att.pop("loss") if "loss" in att else None  # for backward compatibility
